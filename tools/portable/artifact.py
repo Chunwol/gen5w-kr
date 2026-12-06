@@ -27,7 +27,7 @@ def dex(data, fixtures=False):
     for i in range(count):
         name = types[struct.unpack_from('<I', data, off+i*32)[0]]
         assert name.startswith('Lkr/gen5w/') or (fixtures and re.fullmatch(
-            r'L(?:Hook|Loader|Bootstrap|AdapterDiscovery|BootPath)VmTest(?:\$[^/;]+)?;', name)), 'foreign class: '+name
+            r'L(?:Hook|Loader|Bootstrap|AdapterDiscovery|BootPath|DisplayLayout|DisplayNative|ProjectionConsent)VmTest(?:\$[^/;]+)?;', name)), 'foreign class: '+name
 
 
 def elf(data, shared=False):
@@ -72,7 +72,7 @@ def audit(files):
                'app/wireless-host.apk', 'app/gen5w-core.apk', 'dalvik/engine.jar',
                'dalvik/adapter.jar', 'dalvik/hook-vm-test.jar', 'dalvik/libgen5whook.so', 'dalvik/abi.sha256'}
     allowed.update(n+'.sh' for n in ('prepare', 'overlay', 'portable', 'check', 'runtime', 'ap', 'framework', 'persistent-migrate', 'persistent-start', 'wrap-dipo',
-                   'wrap-gpm', 'wrap-navi', 'wrap-common', 'wrap-probe', 'session', 'diagnostics', 'debug', 'ui', 'boot', 'rescue', 'rescue-watch', 'bootguard', 'bootguard-restore', 'state-reset',
+                   'wrap-gpm', 'wrap-navi', 'wrap-pp', 'projection-stock', 'wrap-common', 'wrap-probe', 'session', 'diagnostics', 'debug', 'ui', 'boot', 'rescue', 'rescue-watch', 'bootguard', 'bootguard-restore', 'state-reset',
                    'package-pre', 'package-post', 'package-preun', 'service', 'wifi-backend', 'dongle', 'network-adb', 'core-ready'))
     allowed.update('permissions/'+n+'.xml' for n in ('com.hkmc.software.connectivity.carplay_wireless',
                    'com.hkmc.software.connectivity.androidauto_wireless', 'com.hkmc.software.wifihotspot'))
@@ -81,6 +81,7 @@ def audit(files):
     allowed.update('drivelog/'+n+'.sh' for n in ('service', 'common', 'install-hold'))
     allowed.add('bin/sha256-check')
     allowed.add('bin/aa-native-patch')
+    allowed.add('bin/iap2-lane-patch')
     required = allowed - {'bin/audio-patch', 'bin/audio-patch-v035', 'bin/audio-region-patch', 'audio/recipe.sh', 'audio/recipe-v035.sh', 'bin/sha256-check'}
     assert required <= set(files), 'missing package member: '+str(required-set(files))
     # USB Wi-Fi dongle payload: a fixed set of names under dongle/ only.

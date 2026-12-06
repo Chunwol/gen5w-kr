@@ -23,6 +23,7 @@ GETPROP=${DL_GETPROP:-getprop}
 LOGCAT=${DL_LOGCAT:-logcat}
 DF=${DL_DF:-df}
 AM=${DL_AM:-am}
+NEMDIR=${IT_DATA:-/data}/nemesis
 DL_DIR=GEN5W-DRIVELOG
 DL_WIRE_SEGMENTS=16
 DL_WIRE_LINE=300
@@ -42,7 +43,7 @@ fi
 # Camera / BT delete / BT music (Codex-8 audit): RearCamera CameraPreviewReceiver/Launcher
 # (RearCamera-Receiver, RearCamera-App), HKMC_BtSettings BluetoothDeleteDevicesActivity,
 # PhoneProjection WirelessPhoneProjectionService (getSimpleName tag).
-DL_FILTER='Gen5wDrive:I Gen5wCore:V Gen5wNavi:V Gen5wWireless:V gen5w-wireless:V PhoneProjection:V Iap2Service:V CarPlay_:V CarPlayService:V DipoService:D SplitScreenManager:D SplitScreen:D SplitScreenBase:D ModeManagerService:V MicomAudioService:I PgsService:I CameraEventLogger:I Iap2SendNotiThread:D MobisExternalCommunicator:D DiPOManager:V BTCMService:V BTCMStateMachine:V HfDeviceService:V BluetoothHfDevice:V A2dpStateMachine:V BluetoothA2dp:D BluetoothManagerService:I BluetoothDeleteDevicesActivity:I WirelessPhoneProjectionService:V RearCamera-App:I RearCamera-Receiver:I WifiService:I WifiStateMachine:I SoftapController:V NetworkManagementService:I Tethering:I iAP2:V IAP2:V AndroidRuntime:E System.err:W *:S'
+DL_FILTER='Gen5wDrive:I Gen5wDisplay:I Gen5wCore:V Gen5wNavi:V Gen5wWireless:V gen5w-wireless:V PhoneProjection:V Iap2Service:V CarPlay_:V CarPlayService:V DipoService:D SplitScreenManager:D SplitScreen:D SplitScreenBase:D ModeManagerService:V MicomAudioService:I PgsService:I CameraEventLogger:I Iap2SendNotiThread:D MobisExternalCommunicator:D DiPOManager:V BTCMService:V BTCMStateMachine:V HfDeviceService:V BluetoothHfDevice:V A2dpStateMachine:V BluetoothA2dp:D BluetoothManagerService:I BluetoothDeleteDevicesActivity:I WirelessPhoneProjectionService:V RearCamera-App:I RearCamera-Receiver:I WifiService:I WifiStateMachine:I SoftapController:V NetworkManagementService:I Tethering:I iAP2:V IAP2:V AndroidRuntime:E libc:F DEBUG:I ActivityManager:I lowmemorykiller:I dalvikvm:W TccCarPlay:I TccCarPlay_iAP:I System.err:W *:S'
 
 until [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 5; done
 
@@ -55,8 +56,9 @@ dl_note() {
 dl_toast() {
     "$AM" broadcast -a com.hkmc.intent.action.TOAST -e com.hkmc.intent.extra.TOAST_MESSAGE "Gen5W KR: $1" --ez com.hkmc.intent.extra.TOAST_POPUPSHOWING true >/dev/null 2>&1 || :
 }
-# Default on; an explicit marker on the USB turns it off for that USB.
+# Default on; an explicit marker on the USB or in UI flags turns it off.
 dl_enabled() {
+    [ ! -e "$NEMDIR/gen5wkr.ui-drivelog-off" ] && [ ! -L "$NEMDIR/gen5wkr.ui-drivelog-off" ] || return 1
     [ -d "$1" ] && [ ! -L "$1" ] || return 1
     [ ! -e "$1/GEN5W-LOG-OFF" ] && [ ! -L "$1/GEN5W-LOG-OFF" ] || return 1
     [ ! -e "$1/GEN5W-DEBUG-OFF" ] && [ ! -L "$1/GEN5W-DEBUG-OFF" ] || return 1
@@ -88,23 +90,32 @@ dl_ring_write() { # kind text
     len=$((${#text} + 1))
     if [ $((size + len)) -gt "$DL_SEGMENT_BYTES" ]; then
         cursor=$(((cursor + 1) % segs))
-        print -r -- "$cursor" > "$DL_DIR/.$kind" || return 1
+        print -r -- "$cursor" > "$DL_DIR/.$kind" 2>/dev/null || return 1
         file=$(dl_seg_name "$kind" "$cursor")
         [ ! -L "$file" ] || return 1
-        : > "$file" || return 1
+        : > "$file" 2>/dev/null || return 1
         size=0
     else
         file=$(dl_seg_name "$kind" "$cursor")
     fi
-    print -r -- "$text" >> "$file" || return 1
+    print -r -- "$text" >> "$file" 2>/dev/null || return 1
     size=$((size + len))
     eval "_dl_${kind}_cursor=\$cursor _dl_${kind}_size=\$size"
+}
+dl_mount_ro() {
+    typeset _s _m _t _opts _rest
+    [ -f "$MOUNTS" ] && [ ! -L "$MOUNTS" ] || return 1
+    while IFS=' ' read -r _s _m _t _opts _rest; do
+        [ "$_m" = "$1" ] || continue
+        case ",$_opts," in *,ro,*) return 0;; esac
+    done < "$MOUNTS"
+    return 1
 }
 dl_prepare_dir() {
     [ ! -L "$DL_DIR" ] || return 1
     if [ ! -e "$DL_DIR" ]; then
         mkdir "$DL_DIR" 2>/dev/null || return 1
-        print -r -- 'gen5w-drive-log-v2' > "$DL_DIR/.owner" || return 1
+        print -r -- 'gen5w-drive-log-v2' > "$DL_DIR/.owner" 2>/dev/null || return 1
     fi
     [ -d "$DL_DIR" ] && [ -f "$DL_DIR/.owner" ] && [ ! -L "$DL_DIR/.owner" ] || return 1
     case "$(cat "$DL_DIR/.owner" 2>/dev/null)" in gen5w-drive-log-v1|gen5w-drive-log-v2) ;; *) return 1;; esac
@@ -145,7 +156,7 @@ while :; do
         # DL_FILTER is split into arguments; never glob-expand its '*:S'.
         set -f
         # -v time keeps the wall clock on wire lines; Gen5wDrive records carry uptime.
-        "$LOGCAT" -v time $DL_FILTER 2>/dev/null | while :; do
+        "$LOGCAT" -v time -b main -b system $DL_FILTER 2>/dev/null | while :; do
             _dl_wait_start=$(dl_uptime_ms) || exit 5
             _dl_line=
             if IFS= read -t 2 -r _dl_line; then
@@ -191,12 +202,23 @@ while :; do
     )
     _dl_rc=$?
     _dl_note= _dl_toasted=
+    if [ "$_dl_rc" = 2 ] || [ "$_dl_rc" = 4 ]; then
+        if [ -n "$("$GETPROP" sys.powerctl 2>/dev/null)" ]; then
+            _dl_rc=7
+        elif ! dl_mount_info "$USB" "$MOUNTS" "$SYS" >/dev/null 2>&1; then
+            _dl_rc=5
+        elif dl_mount_ro "$_dl_path" || dl_mount_ro "$USB"; then
+            _dl_rc=8
+        fi
+    fi
     case "$_dl_rc" in
         2) dl_note 'stopped: cannot prepare GEN5W-DRIVELOG on the USB';;
         3) dl_note 'stopped: USB free space unknown or below 64 MiB';;
         4) dl_note 'stopped: write to USB failed';;
         5) dl_note 'stopped: USB removed, changed or turned off';;
         6) dl_note 'stopped: log reader ended';;
+        7) dl_note 'stopped: system shutting down';;
+        8) dl_note 'stopped: USB mounted read-only';;
         *) dl_note "stopped: rc=$_dl_rc";;
     esac
     case "$_dl_rc" in
@@ -204,9 +226,11 @@ while :; do
         3) dl_toast 'USB 로그 중단 - USB 여유 공간 부족(64MB 미만)';;
         6) dl_toast 'USB 로그 중단 - 로그 읽기 종료';;
     esac
-    # A USB that stopped for a fault is retried only after it is re-plugged.
+    # A USB that stopped for a fault is retried only after it is re-plugged (or remounted rw).
     if [ "$_dl_rc" = 2 ] || [ "$_dl_rc" = 3 ] || [ "$_dl_rc" = 4 ]; then
         while _dl_again=$(dl_mount_info "$USB" "$MOUNTS" "$SYS") && [ "$_dl_again" = "$_dl_identity" ]; do sleep 5; done
+    elif [ "$_dl_rc" = 8 ]; then
+        while _dl_again=$(dl_mount_info "$USB" "$MOUNTS" "$SYS") && [ "$_dl_again" = "$_dl_identity" ] && { dl_mount_ro "$_dl_path" || dl_mount_ro "$USB"; }; do sleep 5; done
     fi
     sleep 5
 done

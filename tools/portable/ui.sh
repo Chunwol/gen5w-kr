@@ -53,7 +53,12 @@ WIRELESS_OFF=$NEMDIR/gen5wkr.ui-wireless-off
 # Read by the bundled stock-warning timer and Bluelink reminder services.
 TIMER_OFF=$NEMDIR/gen5wkr.ui-timer-off
 BLUELINK_OFF=$NEMDIR/gen5wkr.ui-bluelink-off
+CP_CONSENT_OFF=$NEMDIR/gen5wkr.ui-cp-consent-off
+CP_AUTOLAUNCH_OFF=$NEMDIR/gen5wkr.ui-cp-autolaunch-off
+CP_DISPLAY_OFF=$NEMDIR/gen5wkr.ui-cp-display-off
+DRIVELOG_OFF=$NEMDIR/gen5wkr.ui-drivelog-off
 DEBUG_ON=$NEMDIR/gen5wkr.debug-on
+AA_DYNAMIC=$NEMDIR/gen5wkr.aa-dynamic
 SAVED=$NEMDIR/gen5wkr.ui-portable-saved
 REMOVED=$NEMDIR/gen5wkr.ui-portable-removed
 RECOVERY=$NEMDIR/gen5wkr.ui-portable-recovery
@@ -81,8 +86,8 @@ PRIV='^G5W_NO_PRIVACY_FILTER_NEVER_MATCHES^'
 op() {
     if [ -n "$ROOT" ]; then "$ADAPTER" "$@"; return $?; fi
     case "$1" in
-    snapshot) "$HELPER" supervise 60 /system/bin/true /system/bin/sh "$2" active "$3";;
-    errors) "$HELPER" supervise 8 /system/bin/true /system/bin/sh -c 'ulimit -f 4096; exec /system/bin/logcat -d -v time -t 250 -b main -b system "*:E" Gen5wCore:W Gen5wNavi:W Gen5wDiag:W Gen5wTrace:W Gen5wWireless:W TccCarPlay:W CarPlayService:W Iap2Service:W DipoService:W AudioFlinger:W AudioPolicyManager:W audio_a2dp_hw:W AndroidRuntime:E System.err:W';;
+    snapshot) "$HELPER" supervise 90 /system/bin/true /system/bin/sh "$2" active "$3";;
+    errors) "$HELPER" supervise 15 /system/bin/true /system/bin/sh -c 'ulimit -f 8192; /system/bin/logcat -d -v time -b main "*:E" Gen5wCore:W Gen5wNavi:W Gen5wDiag:W Gen5wWireless:W TccCarPlay:W CarPlayService:W Iap2Service:W DipoService:W AudioFlinger:W AudioPolicyManager:W audio_a2dp_hw:W AndroidRuntime:E System.err:W 2>/dev/null; /system/bin/logcat -d -v time -b system "*:E" AndroidRuntime:E System.err:W 2>/dev/null; exit 0';;
     get) getprop "$2";;
     settings-get) "$HELPER" supervise 15 /system/bin/true /system/bin/sh /system/bin/settings get system "$2";;
     settings-put) "$HELPER" supervise 15 /system/bin/true /system/bin/sh /system/bin/settings put system "$2" "$3";;
@@ -96,6 +101,7 @@ op() {
     broadcast-pp-status)
         "$HELPER" supervise 10 /system/bin/true /system/bin/sh /system/bin/am broadcast -a "$2" --ez status "$3" &&
         "$HELPER" supervise 10 /system/bin/true /system/bin/sh /system/bin/am broadcast -a com_phoneprojection_status_change;;
+    set-prop) [ -z "$ROOT" ] && "$HELPER" supervise 5 /system/bin/true /system/bin/setprop "$2" "$3" >/dev/null 2>&1 || :;;
     disable) /system/bin/sh "$2" disable;;
     sync) sync;;
     *) return 1;;
@@ -161,13 +167,13 @@ prepare() {
         [ ! -e "$UI_DIR/$f" ] || [ -f "$UI_DIR/$f" ] || return 1
     done
     rm -f "$UI_DIR/filter.tmp" "$UI_DIR/tail.tmp" "$UI_DIR/errors.raw" "$UI_DIR/errors.cap" "$UI_DIR/errors.match" 2>/dev/null || :
-    for f in "$WIRELESS_OFF" "$SAVED" "$SAVED.tmp" "$REMOVED" "$REMOVED.tmp" "$RECOVERY" "$RECOVERY.tmp" "$ADBTOK" "$ADBTOK.tmp" "$PPTOK" "$PPTOK.tmp" "$RLOCK" "$PPLOCK"; do
+    for f in "$WIRELESS_OFF" "$TIMER_OFF" "$BLUELINK_OFF" "$CP_CONSENT_OFF" "$CP_AUTOLAUNCH_OFF" "$CP_DISPLAY_OFF" "$DRIVELOG_OFF" "$SAVED" "$SAVED.tmp" "$REMOVED" "$REMOVED.tmp" "$RECOVERY" "$RECOVERY.tmp" "$ADBTOK" "$ADBTOK.tmp" "$PPTOK" "$PPTOK.tmp" "$RLOCK" "$PPLOCK"; do
         [ ! -L "$f" ] || return 1
     done
 }
 record() { # file "<number> <result> [detail]" in root-owned /data/nemesis
     [ ! -L "$1" ] && [ ! -L "$1.tmp" ] || return 1
-    print -r -- "$2" > "$1.tmp" && mv "$1.tmp" "$1"
+    print -r -- "$2" > "$1.tmp" 2>/dev/null && mv "$1.tmp" "$1" 2>/dev/null
 }
 note() { # bounded own log lines, deduplicated against the newest
     local line last= n=0 keep
@@ -322,6 +328,10 @@ collect_status() {
         if [ -e "$WIRELESS_OFF" ]; then print -r -- "sw_wireless=off"; else print -r -- "sw_wireless=on"; fi
         if [ -e "$TIMER_OFF" ]; then print -r -- "sw_timer=off"; else print -r -- "sw_timer=on"; fi
         if [ -e "$BLUELINK_OFF" ]; then print -r -- "sw_bluelink=off"; else print -r -- "sw_bluelink=on"; fi
+        if [ -e "$CP_CONSENT_OFF" ]; then print -r -- "sw_cp_consent=off"; else print -r -- "sw_cp_consent=on"; fi
+        if [ -e "$CP_AUTOLAUNCH_OFF" ]; then print -r -- "sw_cp_autolaunch=off"; else print -r -- "sw_cp_autolaunch=on"; fi
+        if [ -e "$CP_DISPLAY_OFF" ]; then print -r -- "sw_cp_display=off"; else print -r -- "sw_cp_display=on"; fi
+        if [ -e "$DRIVELOG_OFF" ]; then print -r -- "sw_drivelog=off"; else print -r -- "sw_drivelog=on"; fi
         # Not managed by the portable install: reported as unknown, never as a state.
         print -r -- "sw_adb=unknown"
         print -r -- "adb_health=unknown"
@@ -386,7 +396,7 @@ refresh_errors() {
     ( umask 077; grep -a -i -E "$ERR_FILTER" "$PRIV_STAGE/errors.trim" > "$PRIV_STAGE/errors.match" 2>/dev/null ); rc=$?
     rm -f "$PRIV_STAGE/errors.trim"
     if [ "$rc" -le 1 ]; then
-        grep -a -i -v -E "$PRIV" "$PRIV_STAGE/errors.match" > "$UI_DIR/errors.cache.tmp" 2>/dev/null; rc=$?
+        grep -a -v 'Gen5wTrace' "$PRIV_STAGE/errors.match" | grep -a -i -v -E "$PRIV" > "$UI_DIR/errors.cache.tmp" 2>/dev/null; rc=$?
         [ "$rc" -le 1 ] || : > "$UI_DIR/errors.cache.tmp"
     else
         : > "$UI_DIR/errors.cache.tmp"
@@ -451,8 +461,8 @@ collect_log() {
         rm -f "$nem"
         emit_tail nemesis 40 "$flt"
     fi
-    rm -f "$PRIV_STAGE"/*
-    chmod 644 "$UI_DIR/log.tmp" && mv "$UI_DIR/log.tmp" "$UI_DIR/log"
+    rm -f "$PRIV_STAGE"/* 2>/dev/null || :
+    chmod 644 "$UI_DIR/log.tmp" 2>/dev/null && mv "$UI_DIR/log.tmp" "$UI_DIR/log" 2>/dev/null
 }
 # ---- requests: authenticated envelope, bounded hostile read ----
 copy_request() { # background: at most 10 lines, each re-bounded
@@ -489,15 +499,24 @@ apply_requests() {
     handle_request
     rm -f "$UI_DIR/request.copy"
 }
+set_off_marker() { # marker_path state(on|off)
+    local marker=$1 state=$2
+    plain "$marker" && [ ! -L "$marker" ] && { [ ! -e "$marker" ] || [ -f "$marker" ]; } || return 0
+    if [ "$state" = off ]; then
+        : > "$marker" 2>/dev/null && chmod 644 "$marker" 2>/dev/null || :
+    else
+        rm -f "$marker" 2>/dev/null || :
+    fi
+}
 handle_request() {
-    local line key value boot= expires= wireless= timer= bluelink= debug= adb= pp= pptok= pp_rest= save= remove= recovery= up count=0
+    local line key value boot= expires= wireless= timer= bluelink= cp_consent= cp_autolaunch= cp_display= drivelog= debug= aa_dynamic= adb= pp= pptok= pp_rest= save= remove= recovery= up count=0
     while IFS= read -r line; do
         key=${line%%=*}; value=${line#*=}
         [ "$key" != "$line" ] || return 0
         case "$key" in
         boot) [ -z "$boot" ] && [ -n "$value" ] || return 0; boot=$value;;
         expires) [ -z "$expires" ] && [ -n "$value" ] || return 0; expires=$value;;
-        wireless|timer|bluelink|debug)
+        wireless|timer|bluelink|cp_consent|cp_autolaunch|cp_display|drivelog|debug|aa_dynamic)
             case "$value" in on|off) :;; *) return 0;; esac
             eval "[ -z \"\$$key\" ]" || return 0
             eval "$key=\$value";;
@@ -538,12 +557,27 @@ handle_request() {
             if [ ! -e "$DEBUG_ON" ]; then
                 plain "$PSTATE/debug" && mkdir -p "$PSTATE/debug" && plain "$PSTATE/debug/focus-reset" && { [ ! -e "$PSTATE/debug/focus-reset" ] || [ -f "$PSTATE/debug/focus-reset" ]; } && : > "$PSTATE/debug/focus-reset" || return 0
             fi
-            : > "$DEBUG_ON" && chmod 644 "$DEBUG_ON"
+            : > "$DEBUG_ON" 2>/dev/null && chmod 644 "$DEBUG_ON" 2>/dev/null || :
         else
-            rm -f "$DEBUG_ON"
+            rm -f "$DEBUG_ON" 2>/dev/null || :
         fi
         return 0
     fi
+    if [ -n "$aa_dynamic" ]; then
+        [ "$count" = 3 ] && plain "$AA_DYNAMIC" && { [ ! -e "$AA_DYNAMIC" ] || [ -f "$AA_DYNAMIC" ]; } || return 0
+        if [ "$aa_dynamic" = on ]; then
+            : > "$AA_DYNAMIC" 2>/dev/null && chmod 644 "$AA_DYNAMIC" 2>/dev/null || :
+            op set-prop debug.gen5wkr.aa_dynamic 1 || :
+        else
+            rm -f "$AA_DYNAMIC" 2>/dev/null || :
+            op set-prop debug.gen5wkr.aa_dynamic 0 || :
+        fi
+        return 0
+    fi
+    if [ -n "$cp_consent" ]; then [ "$count" = 3 ] || return 0; set_off_marker "$CP_CONSENT_OFF" "$cp_consent"; return 0; fi
+    if [ -n "$cp_autolaunch" ]; then [ "$count" = 3 ] || return 0; set_off_marker "$CP_AUTOLAUNCH_OFF" "$cp_autolaunch"; return 0; fi
+    if [ -n "$cp_display" ]; then [ "$count" = 3 ] || return 0; set_off_marker "$CP_DISPLAY_OFF" "$cp_display"; return 0; fi
+    if [ -n "$drivelog" ]; then [ "$count" = 3 ] || return 0; set_off_marker "$DRIVELOG_OFF" "$drivelog"; return 0; fi
     if [ -n "$recovery" ]; then
         [ "$count" = 3 ] || return 0
         start_restore recovery "$recovery"; return 0
@@ -560,13 +594,13 @@ handle_request() {
     fi
     [ -z "$save" ] || start_save "$save"
     if [ -n "$wireless" ] && ! restore_live && [ ! -L "$WIRELESS_OFF" ]; then
-        if [ "$wireless" = off ]; then [ -f "$WIRELESS_OFF" ] || : > "$WIRELESS_OFF"; else rm -f "$WIRELESS_OFF"; fi
+        if [ "$wireless" = off ]; then [ -f "$WIRELESS_OFF" ] || : > "$WIRELESS_OFF" 2>/dev/null || :; else rm -f "$WIRELESS_OFF" 2>/dev/null || :; fi
     fi
     if [ -n "$timer" ] && [ ! -L "$TIMER_OFF" ]; then
-        if [ "$timer" = off ]; then [ -f "$TIMER_OFF" ] || : > "$TIMER_OFF"; else rm -f "$TIMER_OFF"; fi
+        if [ "$timer" = off ]; then [ -f "$TIMER_OFF" ] || : > "$TIMER_OFF" 2>/dev/null || :; else rm -f "$TIMER_OFF" 2>/dev/null || :; fi
     fi
     if [ -n "$bluelink" ] && [ ! -L "$BLUELINK_OFF" ]; then
-        if [ "$bluelink" = off ]; then [ -f "$BLUELINK_OFF" ] || : > "$BLUELINK_OFF"; else rm -f "$BLUELINK_OFF"; fi
+        if [ "$bluelink" = off ]; then [ -f "$BLUELINK_OFF" ] || : > "$BLUELINK_OFF" 2>/dev/null || :; else rm -f "$BLUELINK_OFF" 2>/dev/null || :; fi
     fi
     if [ -n "$adb" ]; then
         local last rest
@@ -594,15 +628,15 @@ restore_worker() {
     local kind=$1 n=$2 file=$3 key boot=$BOOT rc=0 self
     # This worker's own pid: the redirect is opened by this process itself (a
     # command substitution would name a short-lived child instead).
-    IFS= read -r self < /proc/self/stat || exit 0
+    IFS= read -r self < /proc/self/stat 2>/dev/null || exit 0
     key=$(process_key "${self%% *}") || exit 0
     if ! mkdir "$RLOCK" 2>/dev/null; then
         if restore_live; then record "$file" "$n failed busy"; exit 0; fi
         [ ! -L "$RLOCK" ] && [ -d "$RLOCK" ] || exit 0
-        rm -f "$RLOCK/owner"; rmdir "$RLOCK" && mkdir "$RLOCK" || { record "$file" "$n failed busy"; exit 0; }
+        rm -f "$RLOCK/owner" 2>/dev/null; rmdir "$RLOCK" 2>/dev/null && mkdir "$RLOCK" 2>/dev/null || { record "$file" "$n failed busy"; exit 0; }
     fi
-    print -r -- "$boot|$key" > "$RLOCK/owner" || { rmdir "$RLOCK"; exit 0; }
-    trap 'rm -f "$RLOCK/owner"; rmdir "$RLOCK" 2>/dev/null' EXIT
+    print -r -- "$boot|$key" > "$RLOCK/owner" 2>/dev/null || { rmdir "$RLOCK" 2>/dev/null; exit 0; }
+    trap 'rm -f "$RLOCK/owner" 2>/dev/null; rmdir "$RLOCK" 2>/dev/null' EXIT
     if pp_live; then record "$file" "$n failed busy"; exit 0; fi
     record "$file" "$n working gen5w.kr.portable" || exit 0
     if plain "$BASE/boot.sh" && [ -f "$BASE/boot.sh" ]; then
@@ -612,6 +646,18 @@ restore_worker() {
     fi
     if [ "$rc" = 0 ]; then
         if [ "$kind" = remove ]; then record "$file" "$n done"; else record "$file" "$n restored"; fi
+        if [ -z "$ROOT" ] && [ -f "$PSTATE/persistent/bootguard/GEN5W-RECOVERY-RESULT.txt" ] && [ ! -L "$PSTATE/persistent/bootguard/GEN5W-RECOVERY-RESULT.txt" ] &&
+           grep -qx 'reboot=required' "$PSTATE/persistent/bootguard/GEN5W-RECOVERY-RESULT.txt" 2>/dev/null; then
+            (
+                trap '' HUP INT TERM
+                [ ! -x /system/bin/am ] || /system/bin/am broadcast -a com.hkmc.intent.action.TOAST \
+                    -e com.hkmc.intent.extra.TOAST_MESSAGE "Gen5W 순정 복원 완료. 자동 재부팅합니다." \
+                    --ez com.hkmc.intent.extra.TOAST_POPUPSHOWING true </dev/null >/dev/null 2>&1 || :
+                sleep 2
+                sync
+                /system/bin/reboot
+            ) </dev/null >/dev/null 2>&1 &
+        fi
     else record "$file" "$n failed boot-disable"
     fi
 }
@@ -641,6 +687,18 @@ ensure_default_split() {
         ( umask 022; print -r -- 1 > "$SPLIT_DEFAULT.tmp" && mv "$SPLIT_DEFAULT.tmp" "$SPLIT_DEFAULT" ) 2>/dev/null || rm -f "$SPLIT_DEFAULT.tmp"
     fi
 }
+ensure_bluelink_orig() {
+    local orig=$NEMDIR/gen5wkr.bluelink/orig-lines shbin=/system/bin/sh
+    [ ! -e "$orig" ] && [ ! -L "$orig" ] && [ ! -L "$NEMDIR/gen5wkr.bluelink" ] || return 0
+    restore_live && return 0
+    plain "$BASE/bluelink/post.sh" && [ -f "$BASE/bluelink/post.sh" ] || return 0
+    if [ -n "$ROOT" ]; then
+        shbin=$(command -v mksh 2>/dev/null || echo /bin/sh)
+    else
+        [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] || return 0
+    fi
+    BL_TEST_DATA=${ROOT:+$ROOT/data} "$shbin" "$BASE/bluelink/post.sh" >/dev/null 2>&1 || :
+}
 start_pp() { # key:state:token
     local key=${1%%:*} rest=${1#*:} state token last unused waited=0
     state=${rest%%:*}; token=${rest#*:}
@@ -649,7 +707,7 @@ start_pp() { # key:state:token
     if ! mkdir "$PPLOCK" 2>/dev/null; then
         if pp_live; then record "$PPTOK" "$token failed busy"; return 0; fi
         [ ! -L "$PPLOCK" ] && [ -d "$PPLOCK" ] || return 0
-        rm -f "$PPLOCK/owner" "$PPLOCK/owner.tmp"; rmdir "$PPLOCK" && mkdir "$PPLOCK" || { record "$PPTOK" "$token failed busy"; return 0; }
+        rm -f "$PPLOCK/owner" "$PPLOCK/owner.tmp" 2>/dev/null; rmdir "$PPLOCK" 2>/dev/null && mkdir "$PPLOCK" 2>/dev/null || { record "$PPTOK" "$token failed busy"; return 0; }
     fi
     record "$PPTOK" "$token working" || { rmdir "$PPLOCK" 2>/dev/null; return 0; }
     pp_worker "$key" "$state" "$token" &
@@ -663,13 +721,13 @@ restart_cp() {
 pp_worker() {
     local key=$1 state=$2 token=$3 boot=$BOOT val=0 bval=false ok=1 self owner_key
     [ "$state" != on ] || { val=1; bval=true; }
-    IFS= read -r self < /proc/self/stat || { rmdir "$PPLOCK" 2>/dev/null; exit 0; }
+    IFS= read -r self < /proc/self/stat 2>/dev/null || { rmdir "$PPLOCK" 2>/dev/null; exit 0; }
     owner_key=$(process_key "${self%% *}") || { rmdir "$PPLOCK" 2>/dev/null; exit 0; }
     [ ! -L "$PPLOCK/owner.tmp" ] && [ ! -L "$PPLOCK/owner" ] &&
-    print -r -- "$boot|$owner_key" > "$PPLOCK/owner.tmp" && mv "$PPLOCK/owner.tmp" "$PPLOCK/owner" || {
+    print -r -- "$boot|$owner_key" > "$PPLOCK/owner.tmp" 2>/dev/null && mv "$PPLOCK/owner.tmp" "$PPLOCK/owner" 2>/dev/null || {
         rm -f "$PPLOCK/owner.tmp" 2>/dev/null; rmdir "$PPLOCK" 2>/dev/null; exit 0
     }
-    trap 'rm -f "$PPLOCK/owner" "$PPLOCK/owner.tmp"; rmdir "$PPLOCK" 2>/dev/null' EXIT
+    trap 'rm -f "$PPLOCK/owner" "$PPLOCK/owner.tmp" 2>/dev/null; rmdir "$PPLOCK" 2>/dev/null' EXIT
     if restore_live; then record "$PPTOK" "$token failed busy"; exit 0; fi
     case "$key" in
     cp_split)
@@ -730,7 +788,7 @@ start_save() {
     [ "$last" != "$n" ] || return 0
     local owner_boot owner_key
     if plain "$UI_DIR/save-worker" && [ -f "$UI_DIR/save-worker" ]; then
-        IFS='|' read -r owner_boot owner_key < "$UI_DIR/save-worker"
+        { IFS='|' read -r owner_boot owner_key < "$UI_DIR/save-worker"; } 2>/dev/null || { owner_boot=; owner_key=; }
         if [ "$owner_boot" = "$BOOT" ] && [ "$(process_key "${owner_key%%:*}")" = "$owner_key" ]; then return 0; fi
     fi
     record "$SAVED" "$n working" || return 0
@@ -756,7 +814,7 @@ do_save() {
     if plain "$archive" && { [ -d "$archive" ] || mkdir "$archive"; }; then
         for item in "$archive"/diag-*.txt; do [ ! -f "$item" ] || archived=$((archived+1)); done
         if [ "$archived" -lt 32 ]; then
-            item="$archive/diag-$(cat "$BOOT_ID")-$n.txt"
+            item="$archive/diag-$(cat "$BOOT_ID" 2>/dev/null)-$n.txt"
             plain "$item" && [ ! -e "$item" ] && ( set -C; cat "$UI_DIR/diag-latest.txt" > "$item" ) 2>/dev/null || :
         fi
     fi
@@ -803,6 +861,7 @@ do_save() {
 round() {
     prepare || return 0
     ensure_default_split || :
+    ensure_bluelink_orig || :
     read_portable
     collect_status || :
     collect_log || :

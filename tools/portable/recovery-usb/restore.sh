@@ -10,6 +10,9 @@ esac
 DEFER_REBOOT=${GEN5W_RECOVERY_DEFER_REBOOT:-0}
 case "$DEFER_REBOOT" in 0|1) :;; *) exit 64;; esac
 [ "$VERIFY_ONLY:$DEFER_REBOOT" != 1:1 ] || exit 64
+ALLOW_RW_UNTIL_REBOOT=${GEN5W_RECOVERY_ALLOW_RW_UNTIL_REBOOT:-0}
+case "$ALLOW_RW_UNTIL_REBOOT" in 0|1) :;; *) exit 64;; esac
+[ "$VERIFY_ONLY:$ALLOW_RW_UNTIL_REBOOT" != 1:1 ] || exit 64
 RESTORE_SETTINGS=${GEN5W_RECOVERY_RESTORE_SETTINGS:-0}
 case "$RESTORE_SETTINGS" in 0|1) :;; *) exit 64;; esac
 
@@ -78,7 +81,7 @@ reason=$reason" > "$REPORT" 2>/dev/null || :
 }
 path_for() {
     case "$1" in
-        /system/app/Iap2ServerApp.odex|/system/app/HKMC_DiPO.odex|/system/app/HKMC_GPM.odex|/system/app/HKMC_WifiSettings.odex|/system/lib/libCarPlayAudio.so|/system/lib/libautoreceiver_infobank.so|/system/build.prop|/system/etc/qb_runtime.sh|/system/wifi/bcmdhd.ko|/system/etc/featurexml.cfg|/system/onebin/*/featurexml.cfg|/system/featurexml/*/featurexml.cfg|/system/*/featurexml.cfg|/system/etc/permissions/*.xml|/system/etc/permissions/android.hardware.wifi.xml|/system/etc/permissions/com.hkmc.software.connectivity.androidauto_wireless.xml|/system/etc/permissions/com.hkmc.software.connectivity.carplay_wireless.xml|/system/etc/permissions/com.hkmc.software.wifihotspot.xml)
+        /system/app/Iap2ServerApp.odex|/system/app/HKMC_DiPO.odex|/system/app/HKMC_GPM.odex|/system/app/HKMC_WifiSettings.odex|/system/lib/libiap2session.so|/system/lib/libCarPlayAudio.so|/system/lib/libautoreceiver_infobank.so|/system/build.prop|/system/etc/qb_runtime.sh|/system/wifi/bcmdhd.ko|/system/etc/featurexml.cfg|/system/onebin/*/featurexml.cfg|/system/featurexml/*/featurexml.cfg|/system/*/featurexml.cfg|/system/etc/permissions/*.xml|/system/etc/permissions/android.hardware.wifi.xml|/system/etc/permissions/com.hkmc.software.connectivity.androidauto_wireless.xml|/system/etc/permissions/com.hkmc.software.connectivity.carplay_wireless.xml|/system/etc/permissions/com.hkmc.software.wifihotspot.xml)
             case "$1" in *..*|*'//'*) return 1;; esac
             case "$1" in /system/etc/permissions/*.xml)
                 permission_file=${1##*/}
@@ -258,22 +261,32 @@ if [ -f "$DONE" ]; then
         # the restore loop rechecks each target immediately before writing.
         rm -f "$DONE" || fail stale-completion-marker
     else
+    current_boot=$(boot_id) || fail boot-id-unavailable
+    valid_boot_id "$current_boot" || fail invalid-boot-id
+    SYSTEM_STATE=ro
     if ! system_is_ro; then
         [ "$VERIFY_ONLY" = 0 ] || fail system-not-read-only
         # A prior restore marker does not prove the live mount stayed read-only.
         # Reassert the invariant on every exit while preserving the no-reboot
         # behavior for an already-completed restore.
         SYSTEM_RW=1
-        remount_system_ro || fail system-not-read-only
-        SYSTEM_RW=0
+        if remount_system_ro; then
+            SYSTEM_RW=0
+        elif [ "$DEFER_REBOOT" = 1 ] && [ "$ALLOW_RW_UNTIL_REBOOT" = 1 ] && [ "$current_boot" = "$done_boot" ]; then
+            "$HELPER" sync || sync
+            SYSTEM_RW=0
+            SYSTEM_STATE=rw-until-reboot
+        else
+            fail system-not-read-only
+        fi
     fi
-    current_boot=$(boot_id) || fail boot-id-unavailable
-    valid_boot_id "$current_boot" || fail invalid-boot-id
     if [ "$current_boot" = "$done_boot" ]; then
         if [ "$DEFER_REBOOT" = 1 ]; then
+            reboot_state=deferred
+            [ "$SYSTEM_STATE" != rw-until-reboot ] || reboot_state=required
             print -r -- "result=restored
-system=ro
-reboot=deferred
+system=$SYSTEM_STATE
+reboot=$reboot_state
 manifest_sha256=$MANIFEST_SHA" > "$REPORT" || fail report-write
             exit 0
         fi
@@ -347,7 +360,7 @@ fi
 "$HELPER" sync || sync
 SYSTEM_STATE=ro
 if ! remount_system_ro; then
-    [ "$DEFER_REBOOT" = 0 ] || fail system-remount-ro-required-before-removal
+    [ "$DEFER_REBOOT" = 0 ] || [ "$ALLOW_RW_UNTIL_REBOOT" = 1 ] || fail system-remount-ro-required-before-removal
     # Running stock processes still map the replaced inodes, so Linux refuses
     # MS_RDONLY (EBUSY). Every target was verified above; the reboot below
     # mounts /system read-only again.
@@ -376,11 +389,13 @@ valid_boot_id "$CURRENT_BOOT" || fail invalid-boot-id
 mv "$TMP" "$DONE" || fail completion-marker
 "$HELPER" sync || sync
 if [ "$DEFER_REBOOT" = 1 ]; then
+    reboot_state=deferred
+    [ "$SYSTEM_STATE" != rw-until-reboot ] || reboot_state=required
     print -r -- "result=restored
 system=$SYSTEM_STATE
-reboot=deferred
+reboot=$reboot_state
 manifest_sha256=$MANIFEST_SHA" > "$REPORT" || fail report-write
-    say 'result=restored reboot=deferred; caller must finish removal before reboot'
+    say "result=restored reboot=$reboot_state; caller must finish removal before reboot"
     exit 0
 fi
 print -r -- "result=restored

@@ -17,12 +17,35 @@ ZIP=gen5w.kr.portable.zip
 STAGE=$ROOT/data/gen5w.kr.portable.zip
 APP=$ROOT/data/nemesis/apps/gen5w.kr.portable
 REPORT=$USB/GEN5W-PORTABLE-REPORT
-[ ! -L "$REPORT" ] && mkdir -p "$REPORT" || exit 1
-for file in LOG.txt RESULT.txt nemesis-install.txt status.txt baseline.txt status-before.txt nemesis-uninstall.txt nemesis-install-2.txt; do
-    [ ! -L "$REPORT/$file" ] || exit 1
+LOCAL_REPORT=$ROOT/data/local/tmp/gen5w-usb-report
+[ ! -L "$REPORT" ] || exit 1
+mkdir -p "$REPORT" 2>/dev/null || :
+if [ -d "$REPORT" ] && [ ! -L "$REPORT" ]; then
+    for file in LOG.txt RESULT.txt nemesis-install.txt status.txt baseline.txt status-before.txt nemesis-uninstall.txt nemesis-install-2.txt update-retire.txt legacy-disable.txt; do
+        [ ! -L "$REPORT/$file" ] || exit 1
+    done
+fi
+p_rep=$LOCAL_REPORT
+while [ "$p_rep" != / ] && [ -n "$p_rep" ]; do [ ! -L "$p_rep" ] || exit 1; p_rep=${p_rep%/*}; [ -n "$p_rep" ] || p_rep=/; done
+mkdir -p "$LOCAL_REPORT" && chmod 700 "$LOCAL_REPORT" || exit 1
+for file in LOG.txt RESULT.txt nemesis-install.txt status.txt baseline.txt status-before.txt nemesis-uninstall.txt nemesis-install-2.txt update-retire.txt legacy-disable.txt; do
+    [ ! -L "$LOCAL_REPORT/$file" ] || exit 1
 done
-LOG=$REPORT/LOG.txt
-say() { local up rest; read -r up rest < /proc/uptime; print -r -- "${up:-?} $*" >> "$LOG"; }
+LOG=$LOCAL_REPORT/LOG.txt
+mirror_report() {
+    local name=$1
+    [ -d "$REPORT" ] && [ ! -L "$REPORT" ] && [ -f "$LOCAL_REPORT/$name" ] && [ ! -L "$REPORT/$name" ] &&
+        cp "$LOCAL_REPORT/$name" "$REPORT/$name" 2>/dev/null || :
+}
+say() {
+    local up rest line
+    read -r up rest < /proc/uptime
+    line="${up:-?} $*"
+    print -r -- "$line" >> "$LOG"
+    if [ -d "$REPORT" ] && [ ! -L "$REPORT" ] && [ ! -L "$REPORT/LOG.txt" ]; then
+        print -r -- "$line" >> "$REPORT/LOG.txt" 2>/dev/null || :
+    fi
+}
 # On-screen notice, same stock broadcast the integrated installer uses on this car.
 alert() {
     say "alert: $1"
@@ -94,7 +117,8 @@ finish() {
         state=failed
         set -- "기존 해제 스크립트 복원이 실패했습니다. 보관 경로: $transaction. 재시동하지 말고 보고서를 PC로 가져오세요."
     fi
-    { print -r -- "결과: $state"; print -r -- "$*"; } > "$REPORT/RESULT.txt"
+    { print -r -- "결과: $state"; print -r -- "$*"; } > "$LOCAL_REPORT/RESULT.txt"
+    mirror_report RESULT.txt
     say "result $state: $*"
     sync
     case "$state" in
@@ -106,7 +130,8 @@ finish() {
         if ! "$REBOOT" >> "$LOG" 2>&1; then
             state=failed
             set -- '설치는 완료됐지만 자동 재부팅 요청에 실패했습니다. USB를 빼고 수동으로 재부팅하세요. 보고서를 PC로 가져오세요.'
-            { print -r -- "결과: $state"; print -r -- "$*"; } > "$REPORT/RESULT.txt"
+            { print -r -- "결과: $state"; print -r -- "$*"; } > "$LOCAL_REPORT/RESULT.txt"
+            mirror_report RESULT.txt
             say "result $state: $*"
             sync
             alert "$*"
@@ -115,6 +140,7 @@ finish() {
         say 'automatic reboot requested'
         ;;
     *) alert "설치 중단($state): $*";; esac
+    mirror_report LOG.txt
     [ "$state" = ok ]; exit $?
 }
 digest() { local line; line=$(md5 "$1" 2>/dev/null) || return 1; set -- $line; print -r -- "$1"; }
@@ -172,16 +198,22 @@ if [ "$update" = 1 ] && [ ! -e "$APP" ] && [ ! -L "$APP" ]; then
     old_state=$ROOT/data/local/gen5w-portable/boot
     [ ! -L "$old_state" ] && [ ! -L "$old_state/enabled" ] || finish refused '기존 범용판 상태 경로가 안전하지 않습니다. 설치하지 않았습니다.'
     old_enabled=$(cat "$old_state/enabled" 2>/dev/null)
-    { print -r -- "enabled|$old_enabled"; print -r -- "reason|$(cat "$old_state/reason" 2>/dev/null)"; print -r -- 'registered-without-folder|1'; } > "$REPORT/status-before.txt" ||
+    { print -r -- "enabled|$old_enabled"; print -r -- "reason|$(cat "$old_state/reason" 2>/dev/null)"; print -r -- 'registered-without-folder|1'; } > "$LOCAL_REPORT/status-before.txt" ||
         finish refused '기존 범용판 상태를 기록하지 못했습니다. 설치하지 않았습니다.'
+    mirror_report status-before.txt
     [ "$old_enabled" != 1 ] || finish refused '범용판 폴더가 없는데 자동 적용이 켜진 기록이 있습니다. 설치하지 않았습니다. 보고서를 PC로 가져오세요.'
 elif [ "$update" = 1 ]; then
     # Read-only admission first. No old package state is changed until the
     # staged ZIP and stock hotspot condition have both been verified.
     [ -f "$APP/boot.sh" ] || finish refused '범용판 등록은 있지만 설치 폴더가 불완전합니다. 보고서를 PC로 가져오세요.'
-    "$SH" "$APP/boot.sh" status > "$REPORT/status-before.txt" 2>&1 || finish refused '기존 범용판 상태를 읽지 못했습니다. 설치하지 않았습니다.'
+    if ! "$SH" "$APP/boot.sh" status > "$LOCAL_REPORT/status-before.txt" 2>&1; then
+        mirror_report status-before.txt
+        err_detail=; IFS= read -r err_detail < "$LOCAL_REPORT/status-before.txt" 2>/dev/null || :
+        finish refused "기존 범용판 상태를 읽지 못했습니다(${err_detail:-unknown}). 설치하지 않았습니다."
+    fi
+    mirror_report status-before.txt
     this_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-    [ -n "$this_boot" ] && grep -qx "attempt|$this_boot|pending" "$REPORT/status-before.txt" &&
+    [ -n "$this_boot" ] && grep -qx "attempt|$this_boot|pending" "$LOCAL_REPORT/status-before.txt" &&
         finish refused '이번 부팅에서 범용판 적용이 아직 끝나지 않았습니다. 시동을 완전히 껐다 켠 뒤 다시 하세요.'
 fi
 say 'zip verified; no conflicting package'
@@ -231,21 +263,45 @@ cp "$ZIP" "$STAGE" && chmod 600 "$STAGE" && sync || { rm -f "$STAGE"; finish fai
 # Retire an active old package only after all read-only admissions. New builds
 # use the no-zygote update handoff; older builds fall back to their own disable
 # command, which can restart the framework once before the install reboot.
+persistent_inplace_ready() {
+    local manifest=$ROOT/data/local/gen5w-portable/persistent/recovery/manifest key val
+    [ "${orphan:-0}" = 0 ] && [ -f "$manifest" ] && [ ! -L "$manifest" ] || return 1
+    [ -f "$APP/persistent-start.sh" ] && [ ! -L "$APP/persistent-start.sh" ] || return 1
+    [ -x "$APP/bin/dex-patch" ] && [ ! -L "$APP/bin/dex-patch" ] || return 1
+    "$APP/bin/dex-patch" is-ro >/dev/null 2>&1 || return 1
+    "$SH" "$APP/persistent-start.sh" verify >/dev/null 2>&1 || return 1
+    [ -n "$ROOT" ] && return 0
+    for key in wrap.com.daudio.app.dipo wrap.com.daudio.app.phoneprojec wrap.com.google.android.project wrap.com.mnsoft.navi; do
+        val=$("$GETPROP" "$key" 2>/dev/null)
+        [ -n "$val" ] || continue
+        case "$val" in
+        'W=/data/nemesis/apps/gen5w.kr.portable/wrap-'*'.sh;[ -f $W ]||W=;exec ${W:+sh $W}') :;;
+        *) return 1;;
+        esac
+    done
+}
 if [ "$update" = 1 ]; then
-    if grep -qx 'enabled|1' "$REPORT/status-before.txt"; then
-        "$SH" "$APP/boot.sh" update-retire > "$REPORT/update-retire.txt" 2>&1
+    if grep -qx 'enabled|1' "$LOCAL_REPORT/status-before.txt"; then
+        "$SH" "$APP/boot.sh" update-retire > "$LOCAL_REPORT/update-retire.txt" 2>&1
         retire_rc=$?
+        mirror_report update-retire.txt
         if [ "$retire_rc" = 0 ]; then
             update_retired=1
-            "$SH" "$APP/boot.sh" status > "$REPORT/status-before.txt" 2>&1 &&
-                grep -qx 'enabled|0' "$REPORT/status-before.txt" && grep -qx 'reason|update-held' "$REPORT/status-before.txt" ||
+            "$SH" "$APP/boot.sh" status > "$LOCAL_REPORT/status-before.txt" 2>&1
+            mirror_report status-before.txt
+            grep -qx 'enabled|0' "$LOCAL_REPORT/status-before.txt" && grep -qx 'reason|update-held' "$LOCAL_REPORT/status-before.txt" ||
                 finish refused '기존 범용판 업데이트 보류 상태를 확인하지 못했습니다.'
             say 'active portable installation safely retired for update without zygote restart'
-        elif grep -q 'usage: boot.sh' "$REPORT/update-retire.txt"; then
+        elif grep -q 'usage: boot.sh' "$LOCAL_REPORT/update-retire.txt"; then
             legacy_disable_attempted=1
             alert '구버전 적용을 먼저 안전하게 해제합니다. 이때 화면이 한 번 전환되고, 설치 완료 후 자동 재부팅됩니다.'
-            "$SH" "$APP/boot.sh" disable > "$REPORT/legacy-disable.txt" 2>&1 || finish refused '구버전 범용판을 안전하게 해제하지 못했습니다.'
-            "$SH" "$APP/boot.sh" status > "$REPORT/status-before.txt" 2>&1 && grep -qx 'enabled|0' "$REPORT/status-before.txt" ||
+            "$SH" "$APP/boot.sh" disable > "$LOCAL_REPORT/legacy-disable.txt" 2>&1
+            disable_rc=$?
+            mirror_report legacy-disable.txt
+            [ "$disable_rc" = 0 ] || finish refused '구버전 범용판을 안전하게 해제하지 못했습니다.'
+            "$SH" "$APP/boot.sh" status > "$LOCAL_REPORT/status-before.txt" 2>&1
+            mirror_report status-before.txt
+            grep -qx 'enabled|0' "$LOCAL_REPORT/status-before.txt" ||
                 finish refused '구버전 해제 뒤 비활성 상태를 확인하지 못했습니다.'
             legacy_disable_attempted=0; legacy_disabled=1
             say 'legacy active portable installation disabled through its owning path'
@@ -258,9 +314,13 @@ if [ "$update" = 1 ]; then
         finish refused '범용판 마운트가 아직 남아 있습니다. 기존 화면 구성을 안전하게 내리지 못했습니다.'
     fi
     if [ -z "$ROOT" ]; then
-        for key in wrap.com.daudio.app.dipo wrap.com.google.android.project wrap.com.mnsoft.navi; do
-            [ -z "$(getprop "$key")" ] || finish refused "범용판 실행 설정($key)이 남아 있습니다. 기존 wrapper를 안전하게 내리지 못했습니다: $key"
-        done
+        if persistent_inplace_ready; then
+            say 'verified healthy persistent install; allowing 1-step in-place update'
+        else
+            for key in wrap.com.daudio.app.dipo wrap.com.google.android.project wrap.com.mnsoft.navi; do
+                [ -z "$("$GETPROP" "$key" 2>/dev/null)" ] || finish refused "범용판 실행 설정($key)이 남아 있습니다. 기존 wrapper를 안전하게 내리지 못했습니다: $key"
+            done
+        fi
     fi
     preun=$APP/package-preun.sh
     [ ! -L "$preun" ] && { [ ! -e "$preun" ] || [ -f "$preun" ]; } || finish refused '기존 해제 스크립트 경로가 안전하지 않습니다.'
@@ -308,19 +368,22 @@ say 'staged; nemesis install begins'
 # 2026-11-13). Use the same 022 as ADB and the integrated installer.
 alert '패키지를 설치하는 중입니다. 1분 정도 걸립니다. USB를 빼지 마세요.'
 if [ "$update" = 1 ]; then
-    (umask 022; exec "$NEM" install "$STAGE" --update) > "$REPORT/nemesis-install.txt" 2>&1; rc=$?
+    (umask 022; exec "$NEM" install "$STAGE" --update) > "$LOCAL_REPORT/nemesis-install.txt" 2>&1; rc=$?
 else
-    (umask 022; exec "$NEM" install "$STAGE") > "$REPORT/nemesis-install.txt" 2>&1; rc=$?
+    (umask 022; exec "$NEM" install "$STAGE") > "$LOCAL_REPORT/nemesis-install.txt" 2>&1; rc=$?
 fi
+mirror_report nemesis-install.txt
 say "nemesis install rc=$rc"
-if [ "$rc" = 5 ] && [ "$update" = 1 ] && grep -q 'old version could not be removed' "$REPORT/nemesis-install.txt"; then
+if [ "$rc" = 5 ] && [ "$update" = 1 ] && grep -q 'old version could not be removed' "$LOCAL_REPORT/nemesis-install.txt"; then
     # Never armed in this or a later boot (checked above): remove it plainly and
     # install fresh. Uninstall does not depend on the old hook succeeding.
     alert '이전 범용판을 지우고 다시 설치합니다. USB를 빼지 마세요.'
-    (umask 022; exec "$NEM" uninstall gen5w.kr.portable) > "$REPORT/nemesis-uninstall.txt" 2>&1; urc=$?
+    (umask 022; exec "$NEM" uninstall gen5w.kr.portable) > "$LOCAL_REPORT/nemesis-uninstall.txt" 2>&1; urc=$?
+    mirror_report nemesis-uninstall.txt
     say "nemesis uninstall rc=$urc"
     if [ "$urc" = 0 ] && [ ! -e "$APP" ]; then
-        (umask 022; exec "$NEM" install "$STAGE") > "$REPORT/nemesis-install-2.txt" 2>&1; rc=$?
+        (umask 022; exec "$NEM" install "$STAGE") > "$LOCAL_REPORT/nemesis-install-2.txt" 2>&1; rc=$?
+        mirror_report nemesis-install-2.txt
         say "nemesis fresh install rc=$rc"
     fi
 fi
@@ -328,16 +391,22 @@ rm -f "$STAGE"; sync
 if [ "$rc" != 0 ]; then
     # NEMESIS keeps the package registered when only its postinstall hook fails.
     if [ -f "$APP/NEMESIS.data" ]; then
-        "$SH" "$APP/boot.sh" status > "$REPORT/status.txt" 2>&1 ||
+        "$SH" "$APP/boot.sh" status > "$LOCAL_REPORT/status.txt" 2>&1 || {
+            mirror_report status.txt
             finish failed "NEMESIS 설치가 실패했고(rc=$rc) 현재 자동 적용 상태를 읽지 못했습니다. 재시동하지 말고 보고서를 PC로 가져오세요."
-        grep -qx 'enabled|1' "$REPORT/status.txt" &&
+        }
+        mirror_report status.txt
+        grep -qx 'enabled|1' "$LOCAL_REPORT/status.txt" &&
             finish failed "설치 마무리가 실패했는데(rc=$rc) 자동 적용이 켜져 있습니다. 재시동하지 말고 보고서를 PC로 가져오세요."
         finish failed "범용판 등록이 남아 있지만 자동 적용은 켜지지 않았습니다(rc=$rc). 설치 상태를 확인해야 합니다. 보고서를 PC로 가져오세요."
     fi
     finish failed "NEMESIS 설치가 거부/실패했습니다(rc=$rc). 설치 상태를 확인해야 합니다. 보고서를 PC로 가져오세요."
 fi
-"$SH" "$APP/persistent-start.sh" verify > "$REPORT/status.txt" 2>&1 ||
+"$SH" "$APP/persistent-start.sh" verify > "$LOCAL_REPORT/status.txt" 2>&1 || {
+    mirror_report status.txt
     finish failed '설치는 끝났지만 영구 적용 상태와 복구 원본 manifest를 검증하지 못했습니다. 재시동하지 말고 보고서를 PC로 가져오세요.'
+}
+mirror_report status.txt
 update_retired=0
 # Which Wi-Fi the package chose (wifi-backend.sh, during the install).
 wifi=; IFS= read -r wifi < "$ROOT/data/local/gen5w-portable/wifi-backend" 2>/dev/null

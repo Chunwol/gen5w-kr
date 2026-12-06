@@ -1,0 +1,77 @@
+"""Managed create/delete boundary; JNI and OEM call bodies are external doubles.
+Checks that legacy enum is untouched and unsafe native install never calls Create.
+"""
+from pathlib import Path
+import subprocess,tempfile
+ROOT=Path(__file__).resolve().parents[1]
+FILES={
+'android/content/Context.java':'''package android.content;public class Context {public Object getMainLooper(){return null;}}''',
+'android/os/Handler.java':'''package android.os;public class Handler {public Handler(Object o){}public boolean postDelayed(Runnable r,long t){return true;}}''',
+'android/os/SystemClock.java':'''package android.os;public class SystemClock {public static long elapsedRealtime(){return 100;}}''',
+'kr/gen5w/diag/DebugTrace.java':'''package kr.gen5w.diag;public class DebugTrace {public static boolean enabled(){return false;}public static void event(String s,long...v){}}''',
+'kr/gen5w/portable/DisplayNative.java':'''package kr.gen5w.portable;public class DisplayNative {
+ public static int status=1,prepares,before,after;public static boolean canDelete=true;
+ public static int prepare(int area){prepares++;return status;}
+ public static boolean beforeDelete(){before++;return canDelete;}
+ public static void afterDelete(){after++;}
+ public static long[] snapshot(){return null;}
+ public static boolean desire(int a){return false;}public static boolean layout(long[] a,int w,int h){return false;}
+ public static boolean input(Object s,long g,long n,float x,float y,boolean d){return false;}
+ public static boolean bindSurface(Object s,long e){return true;}public static int poll(){return 0;}}
+''',
+'kr/gen5w/portable/Hook.java':'''package kr.gen5w.portable;public class Hook {
+ public static int creates,deletes;public static boolean explode;public static Object main,legacy;
+ public static Object original(int h,Object receiver,Object[] args)throws Throwable {
+ if(h==1){creates++;Config cfg=((Owner)receiver).aj;
+ main=DipoDisplayBindings.screen(cfg,cfg.mW());legacy=DipoDisplayBindings.screen(cfg,cfg.mW());
+ if(explode)throw new Exception("original create failure");return true;}
+ if(h==2){deletes++;return "OK";}throw new AssertionError();}}
+''',
+'kr/gen5w/portable/BindingTest.java':'''package kr.gen5w.portable;
+ enum Screen {VideoStream_1280x720_30fps,VideoStream_1280x720_60fps,VideoStream_1920x720_30fps,VideoStream_1920x720_60fps,VideoStream_CustomResolution;}
+ class Config {public int w=1280;public Screen value=Screen.VideoStream_1280x720_60fps;
+ public int mU(){return w;}public int mV(){return 720;}public Screen mW(){return value;}}
+ enum Return {OK,NOT_READY;}
+ class Service {private boolean created;public Return deleteCarPlay(){return Return.OK;}}
+ class Owner {private Service al=new Service();Config aj=new Config();}
+ public class BindingTest {static void ck(boolean b,String m){if(!b)throw new AssertionError(m);}
+ public static void main(String[] args)throws Throwable {
+ if(args.length>0&&"early".equals(args[0])){Owner early=new Owner();java.lang.reflect.Field service=Owner.class.getDeclaredField("al");service.setAccessible(true);service.set(early,null);Hook.explode=true;
+ try{DipoDisplayBindings.create(early,1);throw new AssertionError();}catch(Exception expected){}
+ ck(Hook.creates==1,"stock original throwing on early passthrough must not run twice");
+ System.out.println("PASS early passthrough calls throwing original once");return;}
+ java.lang.reflect.Method gate=DipoDisplayBindings.class.getDeclaredMethod("enabled",java.io.File.class);gate.setAccessible(true);
+ java.io.File controls=new java.io.File(args[0]);controls.mkdir();
+ ck(Boolean.TRUE.equals(gate.invoke(null,controls)),"cp_display default enabled");
+ for(String m:new String[]{"gen5wkr.ui-cp-display-off","gen5w-hooks-off"}){
+  java.io.File f=new java.io.File(controls,m);f.createNewFile();ck(Boolean.FALSE.equals(gate.invoke(null,controls)),"cp_display disabled by "+m);f.delete();
+ }
+ Owner o=new Owner();DisplayNative.status=0;
+ ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_60fps,"declined install preserves stock Create");
+ DisplayNative.status=1;
+ ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps,
+ "split create preserves stock enum for touch compatibility");
+ ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"no global config or enum override outside Create scope");
+ java.lang.reflect.Field f=Owner.class.getDeclaredField("al");f.setAccessible(true);Object svc=f.get(o);
+ DisplayNative.canDelete=false;
+ ck(DipoDisplayBindings.delete(svc,2)==Return.NOT_READY&&Hook.deletes==0&&DisplayNative.after==0,"live native lease refuses Delete without calling OEM or clearing records");
+ DisplayNative.canDelete=true;DisplayNative.before=0;
+ ck("OK".equals(DipoDisplayBindings.delete(svc,2))&&DisplayNative.before==1&&DisplayNative.after==1,"verified delete clears native callback records AFTER original");
+ o.aj.value=Screen.VideoStream_1280x720_30fps;
+ ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_30fps,"split 30fps stock enum is preserved");
+ Hook.explode=true;try{DipoDisplayBindings.create(o,1);throw new AssertionError();}catch(Exception expected){}
+ ck(DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"throwing original cannot leak create scope");Hook.explode=false;
+ int count=Hook.creates;o.aj.value=Screen.VideoStream_CustomResolution;
+ ck(!DipoDisplayBindings.create(o,1)&&Hook.creates==count,"installed native cannot fall through to incompatible stock canvas");
+ o.aj.value=Screen.VideoStream_1280x720_60fps;DisplayNative.status=-1;
+ ck(!DipoDisplayBindings.create(o,1)&&Hook.creates==count,"unsafe partial installation aborts Create");
+ System.out.println("PASS create boundaries: main-only enum/FPS, stock decline, unsafe abort, scoped cleanup, delete order");}}
+'''}
+with tempfile.TemporaryDirectory(prefix='gen5w-bindings-') as temp:
+ directory=Path(temp);sources=[]
+ for name,body in FILES.items():
+  path=directory/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(body,encoding='utf-8');sources.append(str(path))
+ sources += [str(ROOT/'tools/portable/adapters/src/kr/gen5w/portable'/name) for name in ('DipoDisplayBindings.java','DipoDisplayCoordinator.java')]
+ subprocess.run(['javac','--release','8','-Xlint:-options','-d',str(directory/'classes'),*sources],check=True)
+ subprocess.run(['java','-cp',str(directory/'classes'),'kr.gen5w.portable.BindingTest',str(directory/'controls')],check=True,timeout=15)
+ subprocess.run(['java','-cp',str(directory/'classes'),'kr.gen5w.portable.BindingTest','early'],check=True,timeout=15)

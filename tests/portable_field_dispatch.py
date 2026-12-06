@@ -31,9 +31,14 @@ def main():
         (usb/'calls').unlink(); (root/'wrap').write_text('owned wrapper')
         assert run().returncode==0
         assert (usb/'calls').read_text().strip()=='recover'
+        (usb/'GEN5W-FORCE-RECOVER').write_text('')
+        (usb/'calls').unlink(); (root/'wrap').write_text('')
+        assert run().returncode==0
+        assert (usb/'calls').read_text().strip()=='recover'
+        (usb/'GEN5W-FORCE-RECOVER').unlink()
         (usb/'calls').unlink(); (root/'wrap').write_text(''); (recovery/'manifest').unlink()
         assert run().returncode==0
         assert (usb/'calls').read_text().strip()=='install'
-        print('PASS field USB: no install on failed restore verification; verified, recovery and clean paths')
+        print('PASS field USB: no install on failed restore verification; verified, recovery, forced-recovery and clean paths')
 
 if __name__=='__main__': main()

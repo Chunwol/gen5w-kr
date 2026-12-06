@@ -83,12 +83,37 @@ public final class StockTurnTest {
         check("exit right 0x11", StockTurn.DISPLAY_EXP_EXIT_RIGHT, erFrame.displayType);
         check("exit right dir 12", 12, erFrame.directionType);
 
-        StockTurn.Frame overL = StockTurn.build(null, ClusterIcon.OVERPASS_SIDE_L, 200, false);
-        check("overpass left 0x2c", StockTurn.DISPLAY_OVERPASS_LEFT, overL.displayType);
-        check("overpass left dir 36", 36, overL.directionType);
+        StockTurn.Frame overR = StockTurn.build(null, ClusterIcon.OVERPASS_ENTRY_R, 200, false);
+        check("overpass entry right 0x2b", StockTurn.DISPLAY_OVERPASS_RIGHT, overR.displayType);
+        check("overpass entry right dir 12", 12, overR.directionType);
+
+        StockTurn.Frame overSL = StockTurn.build(null, ClusterIcon.OVERPASS_SIDE_L, 200, false);
+        check("overpass side left 0x2b", StockTurn.DISPLAY_OVERPASS_RIGHT, overSL.displayType);
+        check("overpass side left dir 36", 36, overSL.directionType);
+
+        StockTurn.Frame overL = StockTurn.build(null, ClusterIcon.OVERPASS_ENTRY_LC, 200, false);
+        check("overpass entry left 0x2c", StockTurn.DISPLAY_OVERPASS_LEFT, overL.displayType);
+        check("overpass entry left dir 36", 36, overL.directionType);
+
+        StockTurn.Frame overSR = StockTurn.build(null, ClusterIcon.OVERPASS_SIDE_R, 200, false);
+        check("overpass side right 0x2c", StockTurn.DISPLAY_OVERPASS_LEFT, overSR.displayType);
+        check("overpass side right dir 12", 12, overSR.directionType);
+
+        StockTurn.Frame underR = StockTurn.build(null, ClusterIcon.UNDERPASS_ENTRY_R, 200, false);
+        check("underpass entry right 0x2d", StockTurn.DISPLAY_UNDERPASS_RIGHT, underR.displayType);
+        check("underpass entry right dir 12", 12, underR.directionType);
+
+        StockTurn.Frame underSL = StockTurn.build(null, ClusterIcon.UNDERPASS_SIDE_L, 200, false);
+        check("underpass side left 0x2d", StockTurn.DISPLAY_UNDERPASS_RIGHT, underSL.displayType);
+        check("underpass side left dir 36", 36, underSL.directionType);
 
         StockTurn.Frame underL = StockTurn.build(null, ClusterIcon.UNDERPASS_ENTRY_LC, 200, false);
-        check("underpass left 0x2e", StockTurn.DISPLAY_UNDERPASS_LEFT, underL.displayType);
+        check("underpass entry left 0x2e", StockTurn.DISPLAY_UNDERPASS_LEFT, underL.displayType);
+        check("underpass entry left dir 36", 36, underL.directionType);
+
+        StockTurn.Frame underSR = StockTurn.build(null, ClusterIcon.UNDERPASS_SIDE_R, 200, false);
+        check("underpass side right 0x2e", StockTurn.DISPLAY_UNDERPASS_LEFT, underSR.displayType);
+        check("underpass side right dir 12", 12, underSR.directionType);
 
         Maneuver rotary = new Maneuver(); rotary.type = 6; rotary.drivingSide = 0; rotary.junctionType = 1; rotary.exitAngle = 90;
         StockTurn.Frame rotFrame = StockTurn.build(rotary, 0x63, 250, false);
@@ -101,9 +126,14 @@ public final class StockTurnTest {
         StockTurn.Frame srFrame = StockTurn.build(slightR, 0x90, 250, false);
         check("type 50 is ordinary turn not rotary", StockTurn.DISPLAY_TURN, srFrame.displayType);
 
-        // Tunnel, toll, dest keep Korean far icon even when near.
+        // Tunnel, toll, dest keep Korean far icon even when near (ClusterIcon maps tunnel text to 0x5b).
         Maneuver tunnel = new Maneuver(); tunnel.type = 3; tunnel.drivingSide = 0; tunnel.junctionType = 0; tunnel.afterRoad = "남산1호터널";
-        check("tunnel keeps icon", 0x41, StockTurn.build(tunnel, 0x41, 150, false).displayType);
+        int tunnelIcon = ClusterIcon.of(tunnel);
+        check("tunnel text maps to 0x5b", ClusterIcon.UNDERPASS_ENTRY_LC, tunnelIcon);
+        StockTurn.Frame tunnelNear = StockTurn.build(tunnel, tunnelIcon, 150, false);
+        check("tunnel near keeps 0x5b not 0x2e", ClusterIcon.UNDERPASS_ENTRY_LC, tunnelNear.displayType);
+        check("tunnel near sideStreet 0", 0, tunnelNear.sideStreet);
+        check("tunnel near dir 0", 0, tunnelNear.directionType);
         check("toll keeps 0xb2", ClusterIcon.TOLL, StockTurn.build(null, ClusterIcon.TOLL, 150, false).displayType);
         check("dest keeps 0x70", 0x70, StockTurn.build(null, 0x70, 50, false).displayType);
 

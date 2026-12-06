@@ -1,0 +1,1681 @@
+package kr.gen5w.map;
+
+import java.io.Closeable;
+import java.io.EOFException;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
+
+/**
+ * On-device read-only OEM HAF v4 reader for /storage/navi(2)/navi (VIT_KOR_LE_3D.hafp*).
+ * Pure Java 7 / Android API 18+ safe (no Android imports). Coordinates use OEM HAF
+ * fixed-point units (1/360,000 degree). Uses a bounded 4-parcel LRU cache so memory
+ * stays well under 2 MiB on LowFree=64 MiB units. Fails closed if files are unreadable
+ * or malformed.
+ */
+public final class HafMapReader implements RoadGraphSource, Closeable {
+    public static final double HAF_UNITS_PER_DEGREE = 360000.0;
+    private static final int HDR_READ_BYTES = 0x240;
+    private static final int MAX_SPLITS = 8;
+    private static final int MAX_IDX_BYTES = 1024 * 1024;
+    private static final int MAX_TIER2_BLOCK_BYTES = 1024 * 1024;
+    private static final int MAX_PARCEL_BYTES = 4 * 1024 * 1024;
+    private static final int PARCEL_CACHE_CAPACITY = 4;
+    private static final int MAX_WALK_HOPS = 24;
+    private static final int MAX_ROTARY_HOPS = 28;
+    private static final double TANGENT_CHORD_M = 18.0;
+    private static final double SEAM_MATCH_RADIUS_M = 5.0;
+    private static final double BORDER_MARGIN_M = 45.0;
+    private static final Charset UTF16LE = Charset.forName("UTF-16LE");
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
+    private final File root;
+    private final String probeSummary;
+    private final boolean available;
+
+    private final RandomAccessFile[] volumes;
+    private final long[] volumeLengths;
+    private final int formatVer;
+    private final int minLonU, minLatU, maxLonU, maxLatU;
+    private final int totalWidthU, totalHeightU;
+    private final byte[] idxBuf;
+    private final int t0Stride, t1Stride;
+    private final int nx0, ny0, nx1, ny1, nx2, ny2;
+    private final int cx0, cy0, cx1, cy1, cx2, cy2;
+    private final int normX, normY, t0TableOff;
+    private final int trafficCpCount;
+
+    private int nextParcelSeq = 1;
+    private final LinkedHashMap<Long, DecodedParcel> parcelCache =
+            new LinkedHashMap<Long, DecodedParcel>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, DecodedParcel> eldest) {
+                    if (size() > PARCEL_CACHE_CAPACITY) {
+                        seqToParcelKey.remove(eldest.getValue().seq);
+                        return true;
+                    }
+                    return false;
+                }
+            };
+    private final Map<Integer, Long> seqToParcelKey = new HashMap<Integer, Long>();
+
+    private static final class DecodedParcel {
+        final long key;
+        final int seq;
+        final int minLonU, minLatU, maxLonU, maxLatU;
+        final int subCount;
+        final int[] sNode;
+        final int[] eNode;
+        final byte[] oneWay;
+        final byte[] lanes;
+        final byte[] hwyClass;
+        final byte[] linkAttrs;
+        final String[] roadNames;
+        final double[] lengthM;
+        final float[] fwdStartBrg;
+        final float[] fwdEndBrg;
+        final float[] bwdStartBrg;
+        final float[] bwdEndBrg;
+        final int[] polyOff;
+        final short[] polyCnt;
+        final int[] ptsLonU;
+        final int[] ptsLatU;
+        final int[][][] fwdLaneAngles;
+        final int[][][] bwdLaneAngles;
+        final Map<Integer, int[]> nodeAdj;
+
+        DecodedParcel(
+                long key,
+                int seq,
+                int minLonU,
+                int minLatU,
+                int maxLonU,
+                int maxLatU,
+                int subCount,
+                int[] sNode,
+                int[] eNode,
+                byte[] oneWay,
+                byte[] lanes,
+                byte[] hwyClass,
+                byte[] linkAttrs,
+                String[] roadNames,
+                double[] lengthM,
+                float[] fwdStartBrg,
+                float[] fwdEndBrg,
+                float[] bwdStartBrg,
+                float[] bwdEndBrg,
+                int[] polyOff,
+                short[] polyCnt,
+                int[] ptsLonU,
+                int[] ptsLatU,
+                int[][][] fwdLaneAngles,
+                int[][][] bwdLaneAngles,
+                Map<Integer, int[]> nodeAdj) {
+            this.key = key;
+            this.seq = seq;
+            this.minLonU = minLonU;
+            this.minLatU = minLatU;
+            this.maxLonU = maxLonU;
+            this.maxLatU = maxLatU;
+            this.subCount = subCount;
+            this.sNode = sNode;
+            this.eNode = eNode;
+            this.oneWay = oneWay;
+            this.lanes = lanes;
+            this.hwyClass = hwyClass;
+            this.linkAttrs = linkAttrs;
+            this.roadNames = roadNames;
+            this.lengthM = lengthM;
+            this.fwdStartBrg = fwdStartBrg;
+            this.fwdEndBrg = fwdEndBrg;
+            this.bwdStartBrg = bwdStartBrg;
+            this.bwdEndBrg = bwdEndBrg;
+            this.polyOff = polyOff;
+            this.polyCnt = polyCnt;
+            this.ptsLonU = ptsLonU;
+            this.ptsLatU = ptsLatU;
+            this.fwdLaneAngles = fwdLaneAngles;
+            this.bwdLaneAngles = bwdLaneAngles;
+            this.nodeAdj = nodeAdj;
+        }
+    }
+
+    private HafMapReader(File root, String summary) {
+        this.root = root;
+        this.probeSummary = summary;
+        this.available = false;
+        this.volumes = new RandomAccessFile[0];
+        this.volumeLengths = new long[0];
+        this.formatVer = 0;
+        this.minLonU = 0;
+        this.minLatU = 0;
+        this.maxLonU = 0;
+        this.maxLatU = 0;
+        this.totalWidthU = 0;
+        this.totalHeightU = 0;
+        this.idxBuf = new byte[0];
+        this.t0Stride = 0;
+        this.t1Stride = 0;
+        this.nx0 = 1;
+        this.ny0 = 1;
+        this.nx1 = 1;
+        this.ny1 = 1;
+        this.nx2 = 1;
+        this.ny2 = 1;
+        this.cx0 = 1;
+        this.cy0 = 1;
+        this.cx1 = 1;
+        this.cy1 = 1;
+        this.cx2 = 1;
+        this.cy2 = 1;
+        this.normX = 1;
+        this.normY = 1;
+        this.t0TableOff = 0;
+        this.trafficCpCount = 2;
+    }
+
+    private HafMapReader(
+            File root,
+            String summary,
+            RandomAccessFile[] volumes,
+            long[] volumeLengths,
+            int formatVer,
+            int minLonU,
+            int minLatU,
+            int maxLonU,
+            int maxLatU,
+            int totalWidthU,
+            int totalHeightU,
+            byte[] idxBuf,
+            int t0Stride,
+            int t1Stride,
+            int nx0,
+            int ny0,
+            int nx1,
+            int ny1,
+            int nx2,
+            int ny2,
+            int cx0,
+            int cy0,
+            int cx1,
+            int cy1,
+            int cx2,
+            int cy2,
+            int normX,
+            int normY,
+            int t0TableOff,
+            int trafficCpCount) {
+        this.root = root;
+        this.probeSummary = summary;
+        this.available = true;
+        this.volumes = volumes;
+        this.volumeLengths = volumeLengths;
+        this.formatVer = formatVer;
+        this.minLonU = minLonU;
+        this.minLatU = minLatU;
+        this.maxLonU = maxLonU;
+        this.maxLatU = maxLatU;
+        this.totalWidthU = totalWidthU;
+        this.totalHeightU = totalHeightU;
+        this.idxBuf = idxBuf;
+        this.t0Stride = t0Stride;
+        this.t1Stride = t1Stride;
+        this.nx0 = nx0;
+        this.ny0 = ny0;
+        this.nx1 = nx1;
+        this.ny1 = ny1;
+        this.nx2 = nx2;
+        this.ny2 = ny2;
+        this.cx0 = cx0;
+        this.cy0 = cy0;
+        this.cx1 = cx1;
+        this.cy1 = cy1;
+        this.cx2 = cx2;
+        this.cy2 = cy2;
+        this.normX = normX;
+        this.normY = normY;
+        this.t0TableOff = t0TableOff;
+        this.trafficCpCount = trafficCpCount;
+    }
+
+    public static HafMapReader probeDefault() {
+        String bank = readSmallAscii(new File("/oem_data/map_index.cfg"));
+        File first = "1".equals(bank) ? new File("/storage/navi2/navi") : new File("/storage/navi/navi");
+        File second = "1".equals(bank) ? new File("/storage/navi/navi") : new File("/storage/navi2/navi");
+        HafMapReader r = probeReadOnly(first);
+        if (r.isAvailable()) return r;
+        r.close();
+        if (second.isDirectory()) {
+            HafMapReader alt = probeReadOnly(second);
+            if (alt.isAvailable()) return alt;
+            alt.close();
+            return new HafMapReader(first, "first=" + r.getProbeSummary() + ";alt=" + alt.getProbeSummary());
+        }
+        return r;
+    }
+
+    public static HafMapReader probeReadOnly(File root) {
+        if (root == null || !root.isDirectory()) {
+            return new HafMapReader(root, "absent");
+        }
+        File base = new File(root, "DATA/NATION/KOR/VIT_KOR_LE_3D.hafp");
+        File metaDir = base.getParentFile();
+        if (!base.isFile()) {
+            File flat = new File(root, "VIT_KOR_LE_3D.hafp");
+            if (flat.isFile()) {
+                base = flat;
+                metaDir = root;
+            }
+        }
+        if (!base.isFile()) {
+            return new HafMapReader(root, root.getPath() + ":missing_hafp");
+        }
+        if (!base.canRead()) {
+            return new HafMapReader(root, root.getPath() + ":eacces");
+        }
+
+        String verStr = readSmallAscii(new File(metaDir, "MapDataVersion.bin"));
+        RandomAccessFile[] vols = null;
+        try {
+            RandomAccessFile r0 = new RandomAccessFile(base, "r");
+            long len0 = r0.length();
+            if (len0 < HDR_READ_BYTES) {
+                r0.close();
+                return new HafMapReader(root, root.getPath() + ":short_hdr");
+            }
+            byte[] hdr = new byte[HDR_READ_BYTES];
+            r0.seek(0L);
+            r0.readFully(hdr);
+
+            String fmtLine = readFixedAscii(hdr, 0, 64);
+            if (!fmtLine.startsWith("FORMAT_VERSION_")) {
+                r0.close();
+                return new HafMapReader(root, root.getPath() + ":bad_magic");
+            }
+            int fmtVer = parseFormatVersion(fmtLine.substring("FORMAT_VERSION_".length()));
+            if (fmtVer < 40000 || fmtVer >= 50000) {
+                r0.close();
+                return new HafMapReader(root, root.getPath() + ":unsupported_fmt=" + fmtVer);
+            }
+
+            int minLon = i32le(hdr, 0x80);
+            int minLat = i32le(hdr, 0x84);
+            int maxLon = i32le(hdr, 0x88);
+            int maxLat = i32le(hdr, 0x8c);
+            int w = maxLon - minLon;
+            int h = maxLat - minLat;
+            if (w <= 0 || h <= 0) {
+                r0.close();
+                return new HafMapReader(root, root.getPath() + ":bad_bbox");
+            }
+
+            int numSplits = u16le(hdr, 0xa2) + 1;
+            int trafficCpCount = hdr[0x98] & 0xff;
+            if (trafficCpCount < 1 || trafficCpCount > 10) trafficCpCount = 2;
+            if (numSplits < 1 || numSplits > MAX_SPLITS) numSplits = 1;
+            vols = new RandomAccessFile[numSplits];
+            long[] volLens = new long[numSplits];
+            vols[0] = r0;
+            volLens[0] = len0;
+            for (int i = 1; i < numSplits; i++) {
+                File vf = new File(base.getPath() + (i < 10 ? "0" + i : Integer.toString(i)));
+                if (!vf.isFile() || !vf.canRead()) {
+                    closeQuiet(vols);
+                    return new HafMapReader(root, root.getPath() + ":missing_vol=" + i);
+                }
+                vols[i] = new RandomAccessFile(vf, "r");
+                volLens[i] = vols[i].length();
+            }
+
+            long idxOff = (i32le(hdr, 0x200) & 0xffffffffL) << 2;
+            int idxLen = u16le(hdr, 0x204) << 1;
+            if (idxLen < 0x20 || idxLen > MAX_IDX_BYTES || idxOff + idxLen > len0) {
+                closeQuiet(vols);
+                return new HafMapReader(root, root.getPath() + ":bad_idx");
+            }
+            byte[] idx = new byte[idxLen];
+            r0.seek(idxOff);
+            r0.readFully(idx);
+
+            int t0S = u16le(idx, 4) << 1;
+            int t1S = u16le(idx, 6) << 1;
+            int nLv = u16le(idx, 8);
+            if (t0S < 8 || t1S < 6 || nLv < 1 || nLv > 16 || 0x0c + nLv * 0x14 > idxLen) {
+                closeQuiet(vols);
+                return new HafMapReader(root, root.getPath() + ":bad_level_hdr");
+            }
+
+            int bestLv = -1;
+            int dOff = -1;
+            for (int i = 0; i < nLv; i++) {
+                int off = 0x0c + i * 0x14;
+                int lv = u16le(idx, off) >>> 11;
+                if (lv > bestLv) {
+                    bestLv = lv;
+                    dOff = off;
+                }
+            }
+            if (dOff < 0) {
+                closeQuiet(vols);
+                return new HafMapReader(root, root.getPath() + ":no_level");
+            }
+
+            int nx0 = (idx[dOff + 2] & 0xff) + 1;
+            int ny0 = (idx[dOff + 3] & 0xff) + 1;
+            int nx1 = (idx[dOff + 4] & 0xff) + 1;
+            int ny1 = (idx[dOff + 5] & 0xff) + 1;
+            int nx2 = (idx[dOff + 6] & 0xff) + 1;
+            int ny2 = (idx[dOff + 7] & 0xff) + 1;
+            int normX = u16le(idx, dOff + 0x0e);
+            int normY = u16le(idx, dOff + 0x10);
+            int t0Off = u16le(idx, dOff + 0x12) << 1;
+            if (normX <= 0 || normY <= 0) {
+                closeQuiet(vols);
+                return new HafMapReader(root, root.getPath() + ":bad_norm");
+            }
+            int cx0 = w / nx0, cy0 = h / ny0;
+            int cx1 = cx0 / nx1, cy1 = cy0 / ny1;
+            int cx2 = cx1 / nx2, cy2 = cy1 / ny2;
+            if (cx0 <= 0 || cy0 <= 0 || cx1 <= 0 || cy1 <= 0 || cx2 <= 0 || cy2 <= 0) {
+                closeQuiet(vols);
+                return new HafMapReader(root, root.getPath() + ":bad_cells");
+            }
+
+            String summary = root.getPath() + ":ok(fmt=" + fmtVer + ",lv=" + bestLv + ",vols=" + numSplits
+                    + (verStr.isEmpty() ? "" : ",ver=" + verStr) + ")";
+            return new HafMapReader(
+                    root, summary, vols, volLens, fmtVer,
+                    minLon, minLat, maxLon, maxLat, w, h,
+                    idx, t0S, t1S,
+                    nx0, ny0, nx1, ny1, nx2, ny2,
+                    cx0, cy0, cx1, cy1, cx2, cy2,
+                    normX, normY, t0Off, trafficCpCount);
+        } catch (SecurityException e) {
+            closeQuiet(vols);
+            return new HafMapReader(root, root.getPath() + ":sec_denied");
+        } catch (IOException e) {
+            closeQuiet(vols);
+            return new HafMapReader(root, root.getPath() + ":io_err");
+        }
+    }
+
+    /** Convert WGS84 degrees to OEM HAF fixed-point integer units (1/360,000 degree). */
+    public static long toHafUnit(double deg) {
+        return Math.round(deg * HAF_UNITS_PER_DEGREE);
+    }
+
+    /** Convert OEM HAF fixed-point integer units back to WGS84 degrees. */
+    public static double fromHafUnit(long hafUnit) {
+        return hafUnit / HAF_UNITS_PER_DEGREE;
+    }
+
+    /**
+     * 3-tier HAF mParcelId computation (tier 0 = 0.0625 deg, tier 1 = 0.25 deg, tier 2 = 1.0 deg)
+     * in 1/360,000 degree grid coordinates.
+     */
+    public static long parcelId(double latDeg, double lonDeg, int tier) {
+        long stepHaf;
+        switch (tier) {
+            case 0: stepHaf = 22500L; break;
+            case 1: stepHaf = 90000L; break;
+            default: stepHaf = 360000L; break;
+        }
+        long latCell = floorDiv(toHafUnit(latDeg) + 90L * 360000L, stepHaf);
+        long lonCell = floorDiv(toHafUnit(lonDeg) + 180L * 360000L, stepHaf);
+        return ((long) (tier & 0x0f) << 48) | ((latCell & 0xffffffL) << 24) | (lonCell & 0xffffffL);
+    }
+
+    public String getProbeSummary() {
+        return probeSummary;
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return available;
+    }
+
+    @Override
+    public synchronized void close() {
+        closeQuiet(volumes);
+        parcelCache.clear();
+        seqToParcelKey.clear();
+    }
+
+    @Override
+    public synchronized EdgeMatch snap(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg) {
+        if (!available || pose == null || !pose.isValidCoordinate()) return null;
+        int qLon = (int) toHafUnit(pose.lonDeg);
+        int qLat = (int) toHafUnit(pose.latDeg);
+        if (qLon < minLonU || qLon >= maxLonU || qLat < minLatU || qLat >= maxLatU) return null;
+
+        int gx = globalCellX(qLon);
+        int gy = globalCellY(qLat);
+
+        List<DecodedParcel> candidates = new ArrayList<DecodedParcel>(4);
+        DecodedParcel center = loadParcelByGlobalCell(gx, gy);
+        if (center != null) candidates.add(center);
+
+        // Also include neighboring parcel if pose is close to a parcel edge.
+        int pMinLon = minLonU + gx * cx2;
+        int pMinLat = minLatU + gy * cy2;
+        double dxLeftM = (qLon - pMinLon) * 0.245;
+        double dxRightM = ((pMinLon + cx2) - qLon) * 0.245;
+        double dyBotM = (qLat - pMinLat) * 0.309;
+        double dyTopM = ((pMinLat + cy2) - qLat) * 0.309;
+        int nGx = gx + (dxLeftM < BORDER_MARGIN_M ? -1 : (dxRightM < BORDER_MARGIN_M ? 1 : 0));
+        int nGy = gy + (dyBotM < BORDER_MARGIN_M ? -1 : (dyTopM < BORDER_MARGIN_M ? 1 : 0));
+        if (nGx != gx) {
+            DecodedParcel p = loadParcelByGlobalCell(nGx, gy);
+            if (p != null) candidates.add(p);
+        }
+        if (nGy != gy) {
+            DecodedParcel p = loadParcelByGlobalCell(gx, nGy);
+            if (p != null) candidates.add(p);
+        }
+
+        DecodedParcel bestParcel = null;
+        int bestSub = -1;
+        boolean bestRev = false;
+        double bestScore = Double.MAX_VALUE;
+        double bestXte = Double.MAX_VALUE;
+        double bestDistToEnd = 0.0;
+        float bestHeading = 0f;
+
+        for (int ci = 0; ci < candidates.size(); ci++) {
+            DecodedParcel dp = candidates.get(ci);
+            for (int si = 0; si < dp.subCount; si++) {
+                int cnt = dp.polyCnt[si] & 0xffff;
+                int base = dp.polyOff[si];
+                if (cnt < 2) continue;
+                int ow = dp.oneWay[si] & 0xff;
+                boolean allowFwd = ow == 0 || ow == 1;
+                boolean allowBwd = ow == 0 || ow == 2;
+                if (!allowFwd && !allowBwd) continue;
+
+                // Quick bounding box cull (~50m padding = 200 HAF units)
+                int pad = 200;
+                int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
+                int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE;
+                for (int k = 0; k < cnt; k++) {
+                    int px = dp.ptsLonU[base + k], py = dp.ptsLatU[base + k];
+                    if (px < minX) minX = px; if (px > maxX) maxX = px;
+                    if (py < minY) minY = py; if (py > maxY) maxY = py;
+                }
+                if (qLon < minX - pad || qLon > maxX + pad || qLat < minY - pad || qLat > maxY + pad) continue;
+
+                // Find closest polyline segment
+                double segBestXte = Double.MAX_VALUE;
+                int bestSegIdx = 0;
+                double bestSegT = 0.0;
+                double arcBefore = 0.0;
+                double bestArcFromStart = 0.0;
+                double cosLat = Math.max(0.1, Math.cos(Math.toRadians(pose.latDeg)));
+                double scaleLonM = 111194.9 / HAF_UNITS_PER_DEGREE * cosLat;
+                double scaleLatM = 111194.9 / HAF_UNITS_PER_DEGREE;
+
+                for (int k = 0; k < cnt - 1; k++) {
+                    double ax = (dp.ptsLonU[base + k] - qLon) * scaleLonM;
+                    double ay = (dp.ptsLatU[base + k] - qLat) * scaleLatM;
+                    double bx = (dp.ptsLonU[base + k + 1] - qLon) * scaleLonM;
+                    double by = (dp.ptsLatU[base + k + 1] - qLat) * scaleLatM;
+                    double vx = bx - ax, vy = by - ay;
+                    double segLen = Math.sqrt(vx * vx + vy * vy);
+                    double t = segLen <= 1e-6 ? 0.0 : Math.max(0.0, Math.min(1.0, -(ax * vx + ay * vy) / (vx * vx + vy * vy)));
+                    double cx = ax + t * vx, cy = ay + t * vy;
+                    double xte = Math.sqrt(cx * cx + cy * cy);
+                    if (xte < segBestXte) {
+                        segBestXte = xte;
+                        bestSegIdx = k;
+                        bestSegT = t;
+                        bestArcFromStart = arcBefore + t * segLen;
+                    }
+                    arcBefore += segLen;
+                }
+                if (segBestXte > maxDistM) continue;
+
+                double segHdgFwd = bearingHaf(
+                        dp.ptsLonU[base + bestSegIdx], dp.ptsLatU[base + bestSegIdx],
+                        dp.ptsLonU[base + bestSegIdx + 1], dp.ptsLatU[base + bestSegIdx + 1]);
+                double totalArc = Math.max(bestArcFromStart, arcBefore);
+
+                for (int d = 0; d < 2; d++) {
+                    boolean rev = (d == 1);
+                    if (rev ? !allowBwd : !allowFwd) continue;
+                    double hdg = rev ? VehiclePose.normalize360(segHdgFwd + 180.0) : segHdgFwd;
+                    double hDiff = pose.hasBearing() ? VehiclePose.angularDiffDeg(pose.bearingDeg, hdg) : 0.0;
+                    if (pose.hasBearing() && hDiff > maxHeadingDiffDeg) continue;
+                    double score = segBestXte + hDiff * 0.4;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestParcel = dp;
+                        bestSub = si;
+                        bestRev = rev;
+                        bestXte = segBestXte;
+                        bestDistToEnd = rev ? bestArcFromStart : Math.max(0.0, totalArc - bestArcFromStart);
+                        bestHeading = (float) hdg;
+                    }
+                }
+            }
+        }
+        if (bestParcel == null) return null;
+        float conf = (float) Math.max(0.1, Math.min(1.0, 1.0 - (bestXte / Math.max(1.0, maxDistM)) * 0.6));
+        return makeEdgeMatch(bestParcel, bestSub, bestRev, bestHeading, bestDistToEnd, bestXte, conf);
+    }
+
+    @Override
+    public synchronized NodeSpokes walkToJunction(
+            EdgeMatch start,
+            double targetDistanceM,
+            double toleranceM,
+            String preferredAfterRoad) {
+        if (!available || start == null || start.edgeId <= 0) return null;
+        // Edge ids are signed Java ints.  Keep bit 31 clear; the stock parcel
+        // sequence is an unsigned 14-bit slot in the portable id.
+        int seq = (start.edgeId >>> 17) & 0x3fff;
+        int subIdx = (start.edgeId >>> 1) & 0xffff;
+        boolean rev = (start.edgeId & 1) != 0;
+
+        DecodedParcel curParcel = parcelBySeq(seq);
+        if (curParcel == null || subIdx < 0 || subIdx >= curParcel.subCount) return null;
+
+        int curSub = subIdx;
+        boolean curRev = rev;
+        double walked = start.distanceToNodeToM;
+        EdgeMatch approach = start;
+        String prefNorm = CompactMapPackReader.normalizeRoad(preferredAfterRoad);
+
+        for (int hop = 0; hop < MAX_WALK_HOPS; hop++) {
+            int junctionNode = curRev ? curParcel.sNode[curSub] : curParcel.eNode[curSub];
+            int jLonU = curRev ? curParcel.ptsLonU[curParcel.polyOff[curSub]]
+                    : curParcel.ptsLonU[curParcel.polyOff[curSub] + (curParcel.polyCnt[curSub] & 0xffff) - 1];
+            int jLatU = curRev ? curParcel.ptsLatU[curParcel.polyOff[curSub]]
+                    : curParcel.ptsLatU[curParcel.polyOff[curSub] + (curParcel.polyCnt[curSub] & 0xffff) - 1];
+            float inHeading = curRev ? curParcel.bwdEndBrg[curSub] : curParcel.fwdEndBrg[curSub];
+
+            ParcelOutgoing resolved = collectOutgoingWithSeam(curParcel, junctionNode, jLonU, jLatU, curParcel.key, curSub);
+            String curRoadName = curParcel.roadNames[curSub];
+            curParcel = resolved.parcel;
+            List<SpokeCand> outgoing = resolved.spokes;
+
+            boolean hasDistanceMatch = Math.abs(walked - targetDistanceM) <= toleranceM;
+            boolean hasRotary = hasRotarySpoke(outgoing);
+            boolean hasBranch = outgoing.size() >= 2;
+            boolean matchesPreferred = false;
+            if (!prefNorm.isEmpty()) {
+                for (int i = 0; i < outgoing.size(); i++) {
+                    String nNorm = CompactMapPackReader.normalizeRoad(outgoing.get(i).roadName);
+                    if (!nNorm.isEmpty() && (nNorm.equals(prefNorm) || nNorm.contains(prefNorm) || prefNorm.contains(nNorm))) {
+                        matchesPreferred = true;
+                        break;
+                    }
+                }
+            }
+            if (hasRotary && (hasDistanceMatch || walked + 15.0 >= targetDistanceM || matchesPreferred)) {
+                NodeSpokes rotarySpokes = buildRotarySpokes(
+                        junctionNode, jLonU, jLatU, inHeading, walked, approach, outgoing);
+                if (rotarySpokes != null) return rotarySpokes;
+            }
+            if ((hasBranch && (hasDistanceMatch || walked + 15.0 >= targetDistanceM || matchesPreferred))
+                    || outgoing.isEmpty()) {
+                return buildSpokes(junctionNode >= 0 ? junctionNode : curSub, inHeading, outgoing, false, walked, approach);
+            }
+            if (walked > targetDistanceM + toleranceM) {
+                return null;
+            }
+
+            SpokeCand next = pickContinuation(outgoing, curRoadName, inHeading);
+            if (next == null) {
+                return hasBranch ? buildSpokes(junctionNode >= 0 ? junctionNode : curSub, inHeading, outgoing, false, walked, approach) : null;
+            }
+            curParcel = next.parcel;
+            curSub = next.subIdx;
+            curRev = next.rev;
+            walked += curParcel.lengthM[curSub];
+            float stepHdg = curRev ? curParcel.bwdStartBrg[curSub] : curParcel.fwdStartBrg[curSub];
+            approach = makeEdgeMatch(curParcel, curSub, curRev, stepHdg, 0.0, start.crossTrackErrorM, start.confidence);
+        }
+        return null;
+    }
+
+    private static final class ParcelOutgoing {
+        final DecodedParcel parcel;
+        final List<SpokeCand> spokes;
+        ParcelOutgoing(DecodedParcel parcel, List<SpokeCand> spokes) {
+            this.parcel = parcel;
+            this.spokes = spokes;
+        }
+    }
+
+    private ParcelOutgoing collectOutgoingWithSeam(
+            DecodedParcel dp,
+            int nodeId,
+            int lonU,
+            int latU,
+            long ignoreParcelKey,
+            int ignoreSubIdx) {
+        List<SpokeCand> outgoing = collectOutgoing(dp, nodeId, lonU, latU, ignoreParcelKey, ignoreSubIdx);
+        if (nearParcelEdge(dp, lonU, latU)) {
+            DecodedParcel neighbor = findNeighborParcel(dp, lonU, latU);
+            if (neighbor != null && neighbor.key != dp.key) {
+                List<SpokeCand> seamOut = collectOutgoing(neighbor, -1, lonU, latU, ignoreParcelKey, ignoreSubIdx);
+                outgoing.addAll(seamOut);
+            }
+        }
+        return new ParcelOutgoing(dp, outgoing);
+    }
+
+    private static boolean hasRotarySpoke(List<SpokeCand> outgoing) {
+        for (int i = 0; i < outgoing.size(); i++) {
+            if ((outgoing.get(i).linkAttrs & ATTR_ROTARY) != 0) return true;
+        }
+        return false;
+    }
+
+    private static long edgeKey(DecodedParcel dp, int subIdx) {
+        return (((long) dp.seq) << 16) | (subIdx & 0xffffL);
+    }
+
+    private NodeSpokes buildRotarySpokes(
+            int entryNodeId,
+            int entryLonU,
+            int entryLatU,
+            float inHeading,
+            double walkedM,
+            EdgeMatch approach,
+            List<SpokeCand> entryOutgoing) {
+        Set<Long> visitedRotary = new HashSet<Long>();
+        Set<Long> seenExits = new HashSet<Long>();
+        List<SpokeCand> exits = new ArrayList<SpokeCand>(8);
+        List<Integer> exitLonList = new ArrayList<Integer>(8);
+        List<Integer> exitLatList = new ArrayList<Integer>(8);
+
+        long sumLonU = 0L;
+        long sumLatU = 0L;
+        int ringPts = 0;
+
+        SpokeCand firstRotary = null;
+        for (int i = 0; i < entryOutgoing.size(); i++) {
+            SpokeCand c = entryOutgoing.get(i);
+            if ((c.linkAttrs & ATTR_ROTARY) != 0) {
+                if (firstRotary == null) firstRotary = c;
+            } else if (seenExits.add(edgeKey(c.parcel, c.subIdx))) {
+                exits.add(c);
+                exitLonList.add(entryLonU);
+                exitLatList.add(entryLatU);
+            }
+        }
+
+        SpokeCand cur = firstRotary;
+        for (int hop = 0; hop < MAX_ROTARY_HOPS && cur != null; hop++) {
+            long rKey = edgeKey(cur.parcel, cur.subIdx);
+            if (!visitedRotary.add(rKey)) break;
+
+            int base = cur.parcel.polyOff[cur.subIdx];
+            int cnt = cur.parcel.polyCnt[cur.subIdx] & 0xffff;
+            for (int k = 0; k < cnt; k++) {
+                sumLonU += cur.parcel.ptsLonU[base + k];
+                sumLatU += cur.parcel.ptsLatU[base + k];
+                ringPts++;
+            }
+
+            int nextNode = cur.rev ? cur.parcel.sNode[cur.subIdx] : cur.parcel.eNode[cur.subIdx];
+            int nLonU = cur.rev ? cur.parcel.ptsLonU[base] : cur.parcel.ptsLonU[base + cnt - 1];
+            int nLatU = cur.rev ? cur.parcel.ptsLatU[base] : cur.parcel.ptsLatU[base + cnt - 1];
+
+            ParcelOutgoing nextOut = collectOutgoingWithSeam(
+                    cur.parcel, nextNode, nLonU, nLatU, cur.parcel.key, cur.subIdx);
+            SpokeCand nextRotary = null;
+            for (int i = 0; i < nextOut.spokes.size(); i++) {
+                SpokeCand c = nextOut.spokes.get(i);
+                long ck = edgeKey(c.parcel, c.subIdx);
+                if ((c.linkAttrs & ATTR_ROTARY) != 0) {
+                    if (!visitedRotary.contains(ck) && nextRotary == null) {
+                        nextRotary = c;
+                    }
+                } else if (seenExits.add(ck)) {
+                    exits.add(c);
+                    exitLonList.add(nLonU);
+                    exitLatList.add(nLatU);
+                }
+            }
+            if (entryNodeId > 0 && nextNode == entryNodeId && hop > 0) {
+                break;
+            }
+            if (hafCloseMeters(nLonU, nLatU, entryLonU, entryLatU) <= SEAM_MATCH_RADIUS_M && hop > 1) {
+                break;
+            }
+            cur = nextRotary;
+        }
+
+        if (exits.size() < 2 || ringPts == 0) return null;
+
+        int centerLonU = (int) (sumLonU / ringPts);
+        int centerLatU = (int) (sumLatU / ringPts);
+        int n = exits.size();
+        float[] bearings = new float[n];
+        String[] names = new String[n];
+        int[] eids = new int[n];
+        int[] attrs = new int[n];
+        for (int i = 0; i < n; i++) {
+            SpokeCand c = exits.get(i);
+            int exLon = exitLonList.get(i);
+            int exLat = exitLatList.get(i);
+            bearings[i] = hafCloseMeters(centerLonU, centerLatU, exLon, exLat) >= 2.0
+                    ? (float) bearingHaf(centerLonU, centerLatU, exLon, exLat)
+                    : c.outBearingDeg;
+            names[i] = c.roadName;
+            eids[i] = encodeEdgeId(c.parcel.seq, c.subIdx, c.rev);
+            attrs[i] = c.linkAttrs;
+        }
+        return new NodeSpokes(
+                entryNodeId > 0 ? entryNodeId : firstRotary.subIdx,
+                inHeading, bearings, names, eids, true, walkedM, approach, attrs);
+    }
+
+    private static final class SpokeCand {
+        final DecodedParcel parcel;
+        final int subIdx;
+        final boolean rev;
+        final float outBearingDeg;
+        final String roadName;
+        final int linkAttrs;
+
+        SpokeCand(DecodedParcel parcel, int subIdx, boolean rev, float outBearingDeg, String roadName, int linkAttrs) {
+            this.parcel = parcel;
+            this.subIdx = subIdx;
+            this.rev = rev;
+            this.outBearingDeg = outBearingDeg;
+            this.roadName = roadName;
+            this.linkAttrs = linkAttrs;
+        }
+    }
+
+    private List<SpokeCand> collectOutgoing(
+            DecodedParcel dp,
+            int nodeId,
+            int nodeLonU,
+            int nodeLatU,
+            long ignoreParcelKey,
+            int ignoreSubIdx) {
+        List<SpokeCand> out = new ArrayList<SpokeCand>(6);
+        int[] list = nodeId >= 0 ? dp.nodeAdj.get(nodeId) : null;
+        if (list != null) {
+            for (int k = 0; k < list.length; k++) {
+                int si = list[k];
+                if (dp.key == ignoreParcelKey && si == ignoreSubIdx) continue;
+                int ow = dp.oneWay[si] & 0xff;
+                boolean allowFwd = ow == 0 || ow == 1;
+                boolean allowBwd = ow == 0 || ow == 2;
+                if (dp.sNode[si] == nodeId && allowFwd) {
+                    out.add(new SpokeCand(dp, si, false, dp.fwdStartBrg[si], dp.roadNames[si], dp.linkAttrs[si] & 0xff));
+                } else if (dp.eNode[si] == nodeId && allowBwd) {
+                    out.add(new SpokeCand(dp, si, true, dp.bwdStartBrg[si], dp.roadNames[si], dp.linkAttrs[si] & 0xff));
+                }
+            }
+            if (!out.isEmpty()) return out;
+        }
+
+        // Spatial fallback for seam crossings / boundary endpoints (~16 HAF units ~= 5m).
+        for (int si = 0; si < dp.subCount; si++) {
+            if (dp.key == ignoreParcelKey && si == ignoreSubIdx) continue;
+            int ow = dp.oneWay[si] & 0xff;
+            boolean allowFwd = ow == 0 || ow == 1;
+            boolean allowBwd = ow == 0 || ow == 2;
+            int base = dp.polyOff[si];
+            int cnt = dp.polyCnt[si] & 0xffff;
+            if (cnt < 2) continue;
+            int slon = dp.ptsLonU[base], slat = dp.ptsLatU[base];
+            int elon = dp.ptsLonU[base + cnt - 1], elat = dp.ptsLatU[base + cnt - 1];
+            if (allowFwd && hafCloseMeters(slon, slat, nodeLonU, nodeLatU) <= SEAM_MATCH_RADIUS_M) {
+                out.add(new SpokeCand(dp, si, false, dp.fwdStartBrg[si], dp.roadNames[si], dp.linkAttrs[si] & 0xff));
+            } else if (allowBwd && hafCloseMeters(elon, elat, nodeLonU, nodeLatU) <= SEAM_MATCH_RADIUS_M) {
+                out.add(new SpokeCand(dp, si, true, dp.bwdStartBrg[si], dp.roadNames[si], dp.linkAttrs[si] & 0xff));
+            }
+        }
+        return out;
+    }
+
+    private SpokeCand pickContinuation(List<SpokeCand> outgoing, String curRoadName, float inHeading) {
+        String curNorm = CompactMapPackReader.normalizeRoad(curRoadName);
+        SpokeCand best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int i = 0; i < outgoing.size(); i++) {
+            SpokeCand c = outgoing.get(i);
+            double diff = VehiclePose.angularDiffDeg(c.outBearingDeg, inHeading);
+            if (diff > 55.0) continue;
+            String n = CompactMapPackReader.normalizeRoad(c.roadName);
+            double score = diff + (!curNorm.isEmpty() && curNorm.equals(n) ? -15.0 : 0.0);
+            if (score < bestScore) {
+                bestScore = score;
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    private NodeSpokes buildSpokes(
+            int nodeId,
+            float inHeading,
+            List<SpokeCand> outgoing,
+            boolean roundabout,
+            double walkedM,
+            EdgeMatch approach) {
+        int n = outgoing.size();
+        float[] bearings = new float[n];
+        String[] names = new String[n];
+        int[] eids = new int[n];
+        int[] attrs = new int[n];
+        for (int i = 0; i < n; i++) {
+            SpokeCand c = outgoing.get(i);
+            bearings[i] = c.outBearingDeg;
+            names[i] = c.roadName;
+            eids[i] = encodeEdgeId(c.parcel.seq, c.subIdx, c.rev);
+            attrs[i] = c.linkAttrs;
+        }
+        return new NodeSpokes(nodeId, inHeading, bearings, names, eids, roundabout, walkedM, approach, attrs);
+    }
+
+    private EdgeMatch makeEdgeMatch(
+            DecodedParcel dp,
+            int si,
+            boolean rev,
+            float heading,
+            double distToEndM,
+            double xteM,
+            float conf) {
+        int eid = encodeEdgeId(dp.seq, si, rev);
+        int fromN = rev ? dp.eNode[si] : dp.sNode[si];
+        int toN = rev ? dp.sNode[si] : dp.eNode[si];
+        int[][] la = rev ? dp.bwdLaneAngles[si] : dp.fwdLaneAngles[si];
+        int lc = (la != null && la.length > 0) ? la.length : (dp.lanes[si] & 0xff);
+        return new EdgeMatch(
+                eid,
+                fromN,
+                toN,
+                dp.roadNames[si],
+                heading,
+                distToEndM,
+                xteM,
+                lc,
+                la,
+                dp.hwyClass[si] & 0xff,
+                conf,
+                dp.linkAttrs[si] & 0xff);
+    }
+
+    private static int encodeEdgeId(int seq, int subIdx, boolean rev) {
+        return ((seq & 0x3fff) << 17) | ((subIdx & 0xffff) << 1) | (rev ? 1 : 0);
+    }
+
+    private DecodedParcel parcelBySeq(int seq) {
+        Long key = seqToParcelKey.get(seq);
+        if (key == null) return null;
+        DecodedParcel cached = parcelCache.get(key);
+        if (cached != null) return cached;
+        int gx = (int) ((key >>> 32) & 0xffffffffL);
+        int gy = (int) (key & 0xffffffffL);
+        return loadParcelByGlobalCell(gx, gy);
+    }
+
+    private boolean nearParcelEdge(DecodedParcel dp, int lonU, int latU) {
+        return (lonU - dp.minLonU) * 0.245 < 25.0
+                || (dp.maxLonU - lonU) * 0.245 < 25.0
+                || (latU - dp.minLatU) * 0.309 < 25.0
+                || (dp.maxLatU - latU) * 0.309 < 25.0;
+    }
+
+    private DecodedParcel findNeighborParcel(DecodedParcel dp, int lonU, int latU) {
+        int gx = (int) ((dp.key >>> 32) & 0xffffffffL);
+        int gy = (int) (dp.key & 0xffffffffL);
+        int dGx = (lonU - dp.minLonU) * 0.245 < 25.0 ? -1 : ((dp.maxLonU - lonU) * 0.245 < 25.0 ? 1 : 0);
+        int dGy = (latU - dp.minLatU) * 0.309 < 25.0 ? -1 : ((dp.maxLatU - latU) * 0.309 < 25.0 ? 1 : 0);
+        if (dGx != 0 && dGy != 0) {
+            DecodedParcel n = loadParcelByGlobalCell(gx + dGx, gy + dGy);
+            if (n != null) return n;
+        }
+        if (dGx != 0) {
+            DecodedParcel n = loadParcelByGlobalCell(gx + dGx, gy);
+            if (n != null) return n;
+        }
+        if (dGy != 0) return loadParcelByGlobalCell(gx, gy + dGy);
+        return null;
+    }
+
+    private DecodedParcel loadParcelByGlobalCell(int gx, int gy) {
+        if (gx < 0 || gx >= nx0 * nx1 * nx2 || gy < 0 || gy >= ny0 * ny1 * ny2) return null;
+        long key = (((long) gx) << 32) | (gy & 0xffffffffL);
+        DecodedParcel cached = parcelCache.get(key);
+        if (cached != null) return cached;
+
+        int ix2 = gx % nx2;
+        int rx = gx / nx2;
+        int ix1 = rx % nx1;
+        int ix0 = rx / nx1;
+
+        int iy2 = gy % ny2;
+        int ry = gy / ny2;
+        int iy1 = ry % ny1;
+        int iy0 = ry / ny1;
+
+        int t0Ptr = t0TableOff + (iy0 * nx0 + ix0) * t0Stride;
+        if (t0Ptr + 8 > idxBuf.length) return null;
+        int t0w0 = u16le(idxBuf, t0Ptr);
+        int t0Fl = u16le(idxBuf, t0Ptr + 6);
+        if (t0Fl <= 2) return null;
+        int volIdx = (t0w0 >>> 8) & 7;
+        if (volIdx < 0 || volIdx >= volumes.length) return null;
+
+        int t1Base = (u16le(idxBuf, t0Ptr + 2) | (u16le(idxBuf, t0Ptr + 4) << 16)) << 1;
+        int t1Ptr = t1Base + (iy1 * nx1 + ix1) * t1Stride;
+        if (t1Ptr + 6 > idxBuf.length) return null;
+        int t2Bytes = u16le(idxBuf, t1Ptr + 4) << 1;
+        if (t2Bytes <= 4 || t2Bytes > MAX_TIER2_BLOCK_BYTES) return null;
+        long t2Off = ((long) (u16le(idxBuf, t1Ptr) | (u16le(idxBuf, t1Ptr + 2) << 16)) & 0xffffffffL) << 2;
+        if (t2Off + t2Bytes > volumeLengths[0]) return null;
+
+        try {
+            byte[] blk = new byte[t2Bytes];
+            volumes[0].seek(t2Off);
+            volumes[0].readFully(blk);
+            int mode = (u16le(blk, 0) >>> 1) & 3;
+            int t2Idx = iy2 * nx2 + ix2;
+            int entryOff = 4 + t2Idx * (mode == 1 ? 24 : 8);
+            if (entryOff + 8 > blk.length) return null;
+            int poff = i32le(blk, entryOff);
+            int pszf = i32le(blk, entryOff + 4);
+            int diskLen = pszf & 0x00ffffff;
+            if (poff == -1 || diskLen <= 8 || diskLen > MAX_PARCEL_BYTES) return null;
+
+            long parcelFileOff = (poff & 0xffffffffL) << 2;
+            if (parcelFileOff + diskLen > volumeLengths[volIdx]) return null;
+            byte[] raw = new byte[diskLen];
+            volumes[volIdx].seek(parcelFileOff);
+            volumes[volIdx].readFully(raw);
+
+            byte[] sec;
+            if ((pszf & 0x03000000) != 0) {
+                sec = inflateParcel(raw);
+            } else {
+                sec = raw;
+            }
+            if (sec == null || sec.length < 0x24) return null;
+
+            int pMinLon = parcelOrigin(gx, cx0, nx1, nx2, cx1, cx2, minLonU);
+            int pMinLat = parcelOrigin(gy, cy0, ny1, ny2, cy1, cy2, minLatU);
+            int seq = (nextParcelSeq++ & 0x3fff);
+            if (seq == 0) seq = nextParcelSeq++ & 0x3fff;
+
+            DecodedParcel decoded = decodeSection1(
+                    key, seq, sec, pMinLon, pMinLat, pMinLon + cx2, pMinLat + cy2);
+            if (decoded != null) {
+                parcelCache.put(key, decoded);
+                seqToParcelKey.put(seq, key);
+            }
+            return decoded;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private int globalCellX(int value) {
+        int ix0 = Math.max(0, Math.min(nx0 - 1, (value - minLonU) / cx0));
+        int lon0 = minLonU + ix0 * cx0;
+        int ix1 = Math.max(0, Math.min(nx1 - 1, (value - lon0) / cx1));
+        int lon1 = lon0 + ix1 * cx1;
+        int ix2 = Math.max(0, Math.min(nx2 - 1, (value - lon1) / cx2));
+        return (ix0 * nx1 + ix1) * nx2 + ix2;
+    }
+
+    private int globalCellY(int value) {
+        int iy0 = Math.max(0, Math.min(ny0 - 1, (value - minLatU) / cy0));
+        int lat0 = minLatU + iy0 * cy0;
+        int iy1 = Math.max(0, Math.min(ny1 - 1, (value - lat0) / cy1));
+        int lat1 = lat0 + iy1 * cy1;
+        int iy2 = Math.max(0, Math.min(ny2 - 1, (value - lat1) / cy2));
+        return (iy0 * ny1 + iy1) * ny2 + iy2;
+    }
+
+    private static int parcelOrigin(int cell, int c0, int n1, int n2, int c1, int c2, int min) {
+        int i2 = cell % n2;
+        int rest = cell / n2;
+        int i1 = rest % n1;
+        int i0 = rest / n1;
+        return min + i0 * c0 + i1 * c1 + i2 * c2;
+    }
+
+    private DecodedParcel decodeSection1(
+            long key,
+            int seq,
+            byte[] sec,
+            int pMinLon,
+            int pMinLat,
+            int pMaxLon,
+            int pMaxLat) {
+        int sw0 = i32le(sec, 0);
+        if ((sw0 & 0x6000) != 0) return null;
+
+        int nameBase = -1;
+        if ((sw0 & 0x100) != 0) {
+            int strOff = (sw0 & 0x1000) != 0 ? 0x0e : 0x0c;
+            if ((sw0 & 0x800) != 0) strOff += 2;
+            if ((sw0 & 0x400) != 0) strOff += 4;
+            if ((sw0 & 0x200) != 0) strOff += (formatVer > 0x9e97 ? 8 : 6);
+            if (strOff + 4 <= sec.length) {
+                int w = i32le(sec, strOff);
+                if ((w & 0x80000000) == 0) nameBase = w << 1;
+            }
+        }
+        int rgBase = -1;
+        if ((sw0 & 0x200) != 0) {
+            int rgPtr = (sw0 & 0x1000) != 0 ? 0x0e : 0x0c;
+            if ((sw0 & 0x800) != 0) rgPtr += 2;
+            if ((sw0 & 0x400) != 0) rgPtr += 4;
+            if (rgPtr + 4 <= sec.length) {
+                int rgHw = i32le(sec, rgPtr);
+                if (rgHw > 0 && (rgHw & 0x80000000) == 0) {
+                    int cand = rgHw << 1;
+                    if (cand < sec.length) rgBase = cand;
+                }
+            }
+        }
+
+        int rfByte = (i32le(sec, 4) >>> 24) & 0xff;
+        if (rfByte == 0xff) return null;
+        int rfOff = rfByte << 1;
+        if (rfOff + 4 > sec.length) return null;
+
+        int rhdr = formatVer > 0x9e33 ? i32le(sec, rfOff) : u16le(sec, rfOff);
+        int p = rfOff + (formatVer > 0x9e33 ? 4 : 2);
+        int b1 = (rhdr >>> 8) & 0xff;
+        int b2 = (rhdr >>> 16) & 0xff;
+        if ((b1 & 0x80) == 0) p += 4;
+        if ((b1 & 0x40) == 0) p += 6;
+        if ((b1 & 1) != 0) p += 6;
+        if ((b2 & 1) != 0) p += 6;
+        if ((b2 & 2) != 0) p += 6;
+        if ((b1 & 2) != 0) p += 8;
+        int nBuckets = (b1 >>> 2) & 0xf;
+        if (p + nBuckets * 6 > sec.length) return null;
+
+        // First pass capacity estimate
+        int estSubs = 0;
+        for (int bi = 0; bi < nBuckets; bi++) {
+            int boffW = i32le(sec, p + bi * 6);
+            int bcnt = u16le(sec, p + bi * 6 + 4) & 0xfff;
+            if (boffW != -1 && bcnt > 0) estSubs += bcnt * 2;
+        }
+        if (estSubs == 0) estSubs = 16;
+
+        int capSubs = estSubs;
+        int capPts = estSubs * 4;
+        int[] sNode = new int[capSubs];
+        int[] eNode = new int[capSubs];
+        byte[] oneWay = new byte[capSubs];
+        byte[] lanes = new byte[capSubs];
+        byte[] hwyClass = new byte[capSubs];
+        byte[] linkAttrs = new byte[capSubs];
+        String[] roadNames = new String[capSubs];
+        double[] lengthM = new double[capSubs];
+        float[] fwdStartBrg = new float[capSubs];
+        float[] fwdEndBrg = new float[capSubs];
+        float[] bwdStartBrg = new float[capSubs];
+        float[] bwdEndBrg = new float[capSubs];
+        int[] polyOff = new int[capSubs];
+        short[] polyCnt = new short[capSubs];
+        int[] ptsLonU = new int[capPts];
+        int[] ptsLatU = new int[capPts];
+        int[][][] fwdLaneAngles = new int[capSubs][][];
+        int[][][] bwdLaneAngles = new int[capSubs][][];
+        int subCount = 0;
+        int ptsCount = 0;
+
+        for (int bi = 0; bi < nBuckets; bi++) {
+            int boffW = i32le(sec, p + bi * 6);
+            int bcnt = u16le(sec, p + bi * 6 + 4) & 0xfff;
+            if (boffW == -1 || bcnt == 0) continue;
+            int boff = rfOff + (boffW << 1);
+            if (boff + 2 > sec.length) continue;
+            int dispHdr = u16le(sec, boff);
+            int cur = boff + 2;
+
+            for (int mi = 0; mi < bcnt && cur + 12 <= sec.length; mi++) {
+                int mw0 = u16le(sec, cur);
+                int mw1 = u16le(sec, cur + 2);
+                int mw4 = u16le(sec, cur + 8);
+                int mw5 = u16le(sec, cur + 10);
+                int hdrHw = mw0 & 0x3f;
+                int subCnt = (mw0 >>> 6) & 0xff;
+                int d = mw0 | (mw1 << 16);
+                int step = ((d >>> 14) & 0xffff) << 1;
+                if ((mw1 & 0x4000) != 0 && cur + (hdrHw << 1) <= sec.length) {
+                    step += u16le(sec, cur + (hdrHw << 1) - 2) << 1;
+                }
+                if (step <= 0 || cur + step > sec.length) break;
+
+                String rName = "";
+                if (nameBase >= 0 && (mw4 & 0x200) == 0) {
+                    int ao = (mw4 & 1) == 0 ? 10 : ((mw5 & 1) == 0 ? 12 : 14);
+                    if ((dispHdr & 0x80) == 0) ao += 6;
+                    if ((mw4 & 0x400) == 0) {
+                        ao += ((mw4 & 1) != 0 ? ((mw5 >>> 14) + 1) : 1) * 2;
+                    }
+                    if (cur + ao + 2 <= cur + step) {
+                        int npos = nameBase + (u16le(sec, cur + ao) << 1);
+                        if (npos >= 0 && npos + 2 < sec.length) {
+                            int nlen = sec[npos] & 0xff;
+                            if (nlen >= 2 && nlen <= 64 && (nlen & 1) == 0 && npos + 2 + nlen <= sec.length) {
+                                rName = decodeUtf16Name(sec, npos + 2, nlen);
+                            }
+                        }
+                    }
+                }
+
+                // Only the two stock-proven attribute bits are allowed to
+                // classify a road. Bucket-index guesses would change cluster
+                // output without a V039 mapping proof.
+                int mlClass = ((mw4 & 2) != 0 || (mw4 & 0x100) != 0)
+                        ? HWY_EXPRESSWAY
+                        : HWY_LOCAL;
+
+                int sub0 = cur + (hdrHw << 1);
+                if (subCnt > 0 && sub0 + 6 <= cur + step) {
+                    int sw2 = u16le(sec, sub0 + 4);
+                    if (sw2 > 0 && sw2 % subCnt == 0) {
+                        int stride = sw2 / subCnt;
+                        int extCnt = (mw4 & 0x10) == 0 ? 0 : ((mw4 & 1) == 0 ? 1 : (((mw5 >>> 7) & 7) + 1));
+                        int extSkip = extCnt * trafficCpCount * 8;
+                        int nodeOff = 6 + extSkip;
+                        if (nodeOff + 4 > stride) continue;
+
+                        for (int si = 0; si < subCnt; si++) {
+                            int sp = sub0 + si * stride;
+                            if (sp + 6 > cur + step) break;
+                            int sW0 = u16le(sec, sp);
+                            int sW1 = u16le(sec, sp + 2);
+                            int sW2 = u16le(sec, sp + 4);
+                            int npts = sW0 & 0x3ff;
+                            int laneCnt = (sW0 >>> 12) & 0xf;
+                            int ow = (sW1 >>> 14) & 3;
+                            int linkType = (sW1 >>> 4) & 0xf;
+                            if (linkType == 0x0b || npts < 2) continue;
+
+                            int attrs = 0;
+                            if (((sW1 >>> 12) & 1) != 0) attrs |= ATTR_TUNNEL;
+                            if (((sW1 >>> 11) & 1) != 0) attrs |= ATTR_OVERPASS;
+                            if (((sW1 >>> 9) & 1) != 0) attrs |= ATTR_UNDERPASS;
+                            if (((sW1 >>> 10) & 1) != 0) attrs |= ATTR_BRIDGE;
+                            if (linkType == 9 || linkType == 13) attrs |= ATTR_ROTARY;
+
+                            int pptr = sp + sW2;
+                            if (pptr + npts * 6 > cur + step) continue;
+
+                            int sn = 0, en = 0;
+                            if ((dispHdr & 4) == 0 && sp + nodeOff + 4 <= sp + stride) {
+                                sn = u16le(sec, sp + nodeOff);
+                                en = u16le(sec, sp + nodeOff + 2);
+                                if (sn == 0xffff) sn = -1;
+                                if (en == 0xffff) en = -1;
+                            }
+                            int fwdGuideByteOff = -1, bwdGuideByteOff = -1;
+                            if (rgBase > 0 && (dispHdr & 2) == 0) {
+                                int guideOff = ((dispHdr & 4) == 0) ? (nodeOff + 4) : nodeOff;
+                                if ((dispHdr & 0x10) != 0) {
+                                    if (sp + guideOff + 8 <= sp + stride) {
+                                        int gf = i32le(sec, sp + guideOff);
+                                        int gb = i32le(sec, sp + guideOff + 4);
+                                        if (gf != -1 && (gf & 0x80000000) == 0) fwdGuideByteOff = gf << 1;
+                                        if (gb != -1 && (gb & 0x80000000) == 0) bwdGuideByteOff = gb << 1;
+                                    }
+                                } else if (sp + guideOff + 4 <= sp + stride) {
+                                    int gf = u16le(sec, sp + guideOff);
+                                    int gb = u16le(sec, sp + guideOff + 2);
+                                    if (gf != 0xffff) fwdGuideByteOff = gf << 1;
+                                    if (gb != 0xffff) bwdGuideByteOff = gb << 1;
+                                }
+                            }
+
+                            if (subCount == sNode.length) {
+                                int newCap = sNode.length * 2;
+                                sNode = growInt(sNode, newCap);
+                                eNode = growInt(eNode, newCap);
+                                oneWay = growByte(oneWay, newCap);
+                                lanes = growByte(lanes, newCap);
+                                hwyClass = growByte(hwyClass, newCap);
+                                linkAttrs = growByte(linkAttrs, newCap);
+                                roadNames = growString(roadNames, newCap);
+                                lengthM = growDouble(lengthM, newCap);
+                                fwdStartBrg = growFloat(fwdStartBrg, newCap);
+                                fwdEndBrg = growFloat(fwdEndBrg, newCap);
+                                bwdStartBrg = growFloat(bwdStartBrg, newCap);
+                                bwdEndBrg = growFloat(bwdEndBrg, newCap);
+                                polyOff = growInt(polyOff, newCap);
+                                polyCnt = growShort(polyCnt, newCap);
+                                fwdLaneAngles = growLaneArray(fwdLaneAngles, newCap);
+                                bwdLaneAngles = growLaneArray(bwdLaneAngles, newCap);
+                            }
+                            if (ptsCount + npts > ptsLonU.length) {
+                                int newPCap = Math.max(ptsLonU.length * 2, ptsCount + npts + 256);
+                                ptsLonU = growInt(ptsLonU, newPCap);
+                                ptsLatU = growInt(ptsLatU, newPCap);
+                            }
+
+                            int pBase = ptsCount;
+                            for (int k = 0; k < npts; k++) {
+                                int vx = i16le(sec, pptr + k * 6);
+                                int vy = i16le(sec, pptr + k * 6 + 2);
+                                ptsLonU[pBase + k] = pMinLon + (int) (((long) vx * cx2) / normX);
+                                ptsLatU[pBase + k] = pMinLat + (int) (((long) vy * cy2) / normY);
+                            }
+                            ptsCount += npts;
+
+                            int idx = subCount++;
+                            sNode[idx] = sn;
+                            eNode[idx] = en;
+                            oneWay[idx] = (byte) ow;
+                            lanes[idx] = (byte) Math.min(8, laneCnt);
+                            hwyClass[idx] = (byte) mlClass;
+                            linkAttrs[idx] = (byte) attrs;
+                            roadNames[idx] = rName;
+                            polyOff[idx] = pBase;
+                            polyCnt[idx] = (short) npts;
+
+                            lengthM[idx] = arcLengthMeters(ptsLonU, ptsLatU, pBase, npts);
+                            fwdStartBrg[idx] = chordBearingStart(ptsLonU, ptsLatU, pBase, npts);
+                            fwdEndBrg[idx] = chordBearingEnd(ptsLonU, ptsLatU, pBase, npts);
+                            bwdStartBrg[idx] = revChordBearingStart(ptsLonU, ptsLatU, pBase, npts);
+                            bwdEndBrg[idx] = revChordBearingEnd(ptsLonU, ptsLatU, pBase, npts);
+                            if (fwdGuideByteOff >= 0) {
+                                fwdLaneAngles[idx] = decodeRgLanes(sec, rgBase, fwdGuideByteOff, formatVer);
+                            }
+                            if (bwdGuideByteOff >= 0) {
+                                bwdLaneAngles[idx] = decodeRgLanes(sec, rgBase, bwdGuideByteOff, formatVer);
+                            }
+                        }
+                    }
+                }
+                cur += step;
+            }
+        }
+
+        // Build node adjacency index using two compact passes
+        Map<Integer, List<Integer>> tmpAdj = new HashMap<Integer, List<Integer>>();
+        for (int si = 0; si < subCount; si++) {
+            int sn = sNode[si], en = eNode[si];
+            if (sn >= 0) addAdj(tmpAdj, sn, si);
+            if (en >= 0 && en != sn) addAdj(tmpAdj, en, si);
+        }
+        Map<Integer, int[]> nodeAdj = new HashMap<Integer, int[]>(tmpAdj.size() * 2 + 1);
+        for (Map.Entry<Integer, List<Integer>> entry : tmpAdj.entrySet()) {
+            List<Integer> v = entry.getValue();
+            int[] arr = new int[v.size()];
+            for (int k = 0; k < v.size(); k++) arr[k] = v.get(k);
+            nodeAdj.put(entry.getKey(), arr);
+        }
+
+        return new DecodedParcel(
+                key, seq, pMinLon, pMinLat, pMaxLon, pMaxLat, subCount,
+                sNode, eNode, oneWay, lanes, hwyClass, linkAttrs, roadNames, lengthM,
+                fwdStartBrg, fwdEndBrg, bwdStartBrg, bwdEndBrg,
+                polyOff, polyCnt, ptsLonU, ptsLatU, fwdLaneAngles, bwdLaneAngles, nodeAdj);
+    }
+
+    /**
+     * Decodes HAF v4 per-direction RGFrame lane arrows (stBaseAttHeader -> stDirInfo -> stDirRecord),
+     * matching V039 libExSLNavi GetLaneInfo. Fails closed (returns null) if truncated, invalid, or
+     * if any lane in the frame lacks a valid arrow direction.
+     */
+    public static int[][] decodeRgLanes(byte[] sec, int rgBase, int guideByteOff, int fmtVer) {
+        if (sec == null || rgBase <= 0 || guideByteOff < 0 || guideByteOff == 0xffff) return null;
+        int recOff = rgBase + guideByteOff;
+        if (recOff < 0 || recOff + 4 > sec.length) return null;
+
+        int flags = u16le(sec, recOff + 2);
+        if ((flags & 0x2000) == 0) return null; // GetBaseAttHeader requires bit 13 (DirInfo)
+        int dirPtrOff = recOff + (((flags & 0x8000) != 0) ? 6 : 4);
+        if (dirPtrOff + 2 > sec.length) return null;
+        int dirOffHw = u16le(sec, dirPtrOff);
+        int dirBase = recOff + (dirOffHw << 1);
+
+        boolean ver32 = fmtVer > 0x9e33;
+        int dirInfoLen = ver32 ? 4 : 2;
+        if (dirBase < 0 || dirBase + dirInfoLen > sec.length) return null;
+        int dirInfo = ver32 ? i32le(sec, dirBase) : u16le(sec, dirBase);
+
+        int baseLanes = (dirInfo >>> 7) & 0x1f;
+        if (baseLanes <= 0 || (dirInfo & 0xfff) == 0) return null;
+        int leftRaw = (dirInfo >>> 3) & 0x7;
+        int rightRaw = dirInfo & 0x7;
+        int leftExtra = leftRaw > 2 ? (leftRaw - 2) : (2 - leftRaw);
+        int rightExtra = rightRaw > 2 ? (rightRaw - 2) : (2 - rightRaw);
+        int totalLanes = baseLanes + leftExtra + rightExtra;
+        if (totalLanes < 1 || totalLanes > 11) return null;
+
+        int dirRecCount = (dirInfo >>> 12) & 0xf;
+        if (dirRecCount <= 0) return null;
+        boolean hasHighFlag = ver32 && ((dirInfo & 0x80000000) != 0);
+        boolean verW1 = fmtVer > 0x9f62;
+
+        @SuppressWarnings("unchecked")
+        List<Integer>[] perLane = new List[totalLanes];
+        for (int i = 0; i < totalLanes; i++) perLane[i] = new ArrayList<Integer>(3);
+
+        int c = dirBase + dirInfoLen;
+        for (int r = 0; r < dirRecCount; r++) {
+            if (c + 4 > sec.length) return null;
+            int w0 = i32le(sec, c);
+            c += 4;
+            int w1 = 0;
+            if (verW1) {
+                if (c + 4 > sec.length) return null;
+                w1 = i32le(sec, c);
+                c += 4;
+            }
+            if (c + 2 > sec.length) return null;
+            int rgCode = u16le(sec, c);
+            c += 2;
+            // Stock RGUGetLaneFacilCode marks 0x1011 as a bus-only record.
+            // Consume its complete record below, but never project it into
+            // passenger lane positions or shift the physical lane indices.
+            int extraWord = 0;
+            if (hasHighFlag) {
+                if (c + 2 > sec.length) return null;
+                extraWord = u16le(sec, c);
+                c += 2;
+            }
+            int extLaneMask = 0;
+            if ((w0 & 0x01000000) != 0) {
+                if (c + 2 > sec.length) return null;
+                extLaneMask = u16le(sec, c);
+                c += 2;
+            }
+            if ((w1 & 1) != 0) {
+                if (c + 1 > sec.length) return null;
+                c += 1;
+            }
+            int cnt1 = (w0 >>> 20) & 0xf;
+            int cnt2 = (w0 >>> 26) & 0x1f;
+            int skipWords = cnt1 + cnt2;
+            if (c + skipWords * 4 > sec.length) return null;
+            c += skipWords * 4;
+            if (verW1 && (w1 & 1) != 0) {
+                if (c + 1 > sec.length) return null;
+                c += 1;
+            }
+            // GetDirRecordByCnt ends the record after cnt1/cnt2.  nSub is
+            // metadata for the selected record, not padding to skip before
+            // the next record (V039 0x03265ed4..0x03265f24).
+
+            if (rgCode == 0x1011) continue;
+            if ((w0 & 0x02000000) == 0) continue; // lane info flag bit
+            int laneMask11 = w0 & 0x7ff;
+            // GetLaneInfo combines the extended mask with the base mask;
+            // preserving those bits prevents the physical lane indices from
+            // shifting on 0x1011 bus-only records.
+            if ((w0 & 0x01000000) != 0) laneMask11 |= (extLaneMask & 0xffff) << 11;
+            if (laneMask11 == 0 && extLaneMask == 0) continue;
+
+            int angleDeg360 = ((w0 >>> 12) & 0xff) * 2;
+            int signedDeg = (angleDeg360 > 180) ? (angleDeg360 - 360) : angleDeg360;
+            if (rgCode != 0 && rgCode >= 2 && rgCode <= 13) {
+                signedDeg = rgCodeToSignedDeg(rgCode);
+            }
+
+            for (int laneIdx = 0; laneIdx < totalLanes; laneIdx++) {
+                int bit = 10 - laneIdx;
+                if (bit < 0) break;
+                if ((laneMask11 & (1 << bit)) != 0) {
+                    List<Integer> list = perLane[laneIdx];
+                    if (list.size() < 3) {
+                        boolean dup = false;
+                        for (int k = 0; k < list.size(); k++) {
+                            if (VehiclePose.angularDiffDeg(list.get(k), signedDeg) <= 15.0) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) list.add(signedDeg);
+                    }
+                }
+            }
+        }
+
+        int firstPop = 0;
+        while (firstPop < totalLanes && perLane[firstPop].isEmpty()) firstPop++;
+        int lastPop = totalLanes - 1;
+        while (lastPop >= firstPop && perLane[lastPop].isEmpty()) lastPop--;
+        int outCount = lastPop - firstPop + 1;
+        if (outCount < 1 || outCount > 8) return null;
+
+        int[][] result = new int[outCount][];
+        for (int i = 0; i < outCount; i++) {
+            List<Integer> list = perLane[firstPop + i];
+            if (list.isEmpty()) return null;
+            int[] arr = new int[list.size()];
+            for (int k = 0; k < list.size(); k++) arr[k] = list.get(k);
+            result[i] = arr;
+        }
+        return result;
+    }
+
+    private static int rgCodeToSignedDeg(int rgCode) {
+        switch (rgCode) {
+            case 2: case 12: return -90;
+            case 3: case 7: case 9: return 90;
+            case 4: case 13: return -45;
+            case 5: case 8: return 45;
+            case 6: return 180;
+            case 10: return 135;
+            case 11: return -135;
+            default: return 0;
+        }
+    }
+
+    private static void addAdj(Map<Integer, List<Integer>> map, int nodeId, int subIdx) {
+        List<Integer> list = map.get(nodeId);
+        if (list == null) {
+            list = new ArrayList<Integer>(4);
+            map.put(nodeId, list);
+        }
+        list.add(subIdx);
+    }
+
+    private static double arcLengthMeters(int[] lonU, int[] latU, int base, int cnt) {
+        double sum = 0.0;
+        for (int k = 0; k < cnt - 1; k++) {
+            sum += hafCloseMeters(lonU[base + k], latU[base + k], lonU[base + k + 1], latU[base + k + 1]);
+        }
+        return sum;
+    }
+
+    /** Forward tangent heading starting at pBase walking >= 18m along polyline. */
+    private static float chordBearingStart(int[] lonU, int[] latU, int base, int cnt) {
+        double acc = 0.0;
+        for (int k = 0; k < cnt - 1; k++) {
+            acc += hafCloseMeters(lonU[base + k], latU[base + k], lonU[base + k + 1], latU[base + k + 1]);
+            if (acc >= TANGENT_CHORD_M || k == cnt - 2) {
+                return (float) bearingHaf(lonU[base], latU[base], lonU[base + k + 1], latU[base + k + 1]);
+            }
+        }
+        return 0f;
+    }
+
+    /** Forward incoming tangent heading arriving at pEnd walking >= 18m back along polyline. */
+    private static float chordBearingEnd(int[] lonU, int[] latU, int base, int cnt) {
+        double acc = 0.0;
+        int end = base + cnt - 1;
+        for (int k = cnt - 1; k > 0; k--) {
+            acc += hafCloseMeters(lonU[base + k - 1], latU[base + k - 1], lonU[base + k], latU[base + k]);
+            if (acc >= TANGENT_CHORD_M || k == 1) {
+                return (float) bearingHaf(lonU[base + k - 1], latU[base + k - 1], lonU[end], latU[end]);
+            }
+        }
+        return 0f;
+    }
+
+    /** Reverse tangent heading starting at pEnd walking >= 18m backward along polyline. */
+    private static float revChordBearingStart(int[] lonU, int[] latU, int base, int cnt) {
+        double acc = 0.0;
+        int end = base + cnt - 1;
+        for (int k = cnt - 1; k > 0; k--) {
+            acc += hafCloseMeters(lonU[base + k - 1], latU[base + k - 1], lonU[base + k], latU[base + k]);
+            if (acc >= TANGENT_CHORD_M || k == 1) {
+                return (float) bearingHaf(lonU[end], latU[end], lonU[base + k - 1], latU[base + k - 1]);
+            }
+        }
+        return 0f;
+    }
+
+    /** Reverse incoming tangent heading arriving at pStart walking >= 18m forward from pStart. */
+    private static float revChordBearingEnd(int[] lonU, int[] latU, int base, int cnt) {
+        double acc = 0.0;
+        for (int k = 0; k < cnt - 1; k++) {
+            acc += hafCloseMeters(lonU[base + k], latU[base + k], lonU[base + k + 1], latU[base + k + 1]);
+            if (acc >= TANGENT_CHORD_M || k == cnt - 2) {
+                return (float) bearingHaf(lonU[base + k + 1], latU[base + k + 1], lonU[base], latU[base]);
+            }
+        }
+        return 0f;
+    }
+
+    private static double bearingHaf(int lon1U, int lat1U, int lon2U, int lat2U) {
+        double dLon = lon2U - lon1U;
+        double dLat = lat2U - lat1U;
+        double cosLat = Math.max(0.1, Math.cos(Math.toRadians((lat1U + lat2U) / (2.0 * HAF_UNITS_PER_DEGREE))));
+        double deg = Math.toDegrees(Math.atan2(dLon * cosLat, dLat));
+        return VehiclePose.normalize360(deg);
+    }
+
+    private static double hafCloseMeters(int lon1U, int lat1U, int lon2U, int lat2U) {
+        double cosLat = Math.max(0.1, Math.cos(Math.toRadians((lat1U + lat2U) / (2.0 * HAF_UNITS_PER_DEGREE))));
+        double dx = (lon2U - lon1U) * (111194.9 / HAF_UNITS_PER_DEGREE) * cosLat;
+        double dy = (lat2U - lat1U) * (111194.9 / HAF_UNITS_PER_DEGREE);
+        return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    private static byte[] inflateParcel(byte[] raw) {
+        if (raw.length <= 8) return null;
+        int expected = i32le(raw, 0);
+        if (expected <= 0 || expected > MAX_PARCEL_BYTES) return null;
+        byte[] out = new byte[expected];
+        Inflater inf = new Inflater();
+        try {
+            inf.setInput(raw, 4, raw.length - 4);
+            int total = 0;
+            while (!inf.finished()) {
+                if (total >= out.length) return null;
+                int n = inf.inflate(out, total, out.length - total);
+                if (n == 0) {
+                    if (inf.needsInput()) break;
+                    if (inf.needsDictionary()) return null;
+                }
+                total += n;
+            }
+            if (total != expected) return null;
+            return out;
+        } catch (DataFormatException e) {
+            return null;
+        } finally {
+            inf.end();
+        }
+    }
+
+    private static String decodeUtf16Name(byte[] buf, int off, int byteLen) {
+        String s = new String(buf, off, byteLen, UTF16LE);
+        int nul = s.indexOf('\0');
+        return (nul >= 0 ? s.substring(0, nul) : s).trim();
+    }
+
+    private static String readSmallAscii(File f) {
+        if (!f.isFile() || !f.canRead()) return "";
+        FileInputStream fis = null;
+        try {
+            fis = new FileInputStream(f);
+            byte[] buf = new byte[128];
+            int n = fis.read(buf);
+            if (n <= 0) return "";
+            String s = new String(buf, 0, n, UTF8);
+            int nul = s.indexOf('\0');
+            return (nul >= 0 ? s.substring(0, nul) : s).trim();
+        } catch (IOException e) {
+            return "";
+        } finally {
+            if (fis != null) try { fis.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private static String readFixedAscii(byte[] buf, int off, int maxLen) {
+        int end = off;
+        int limit = Math.min(buf.length, off + maxLen);
+        while (end < limit && buf[end] != 0) end++;
+        return new String(buf, off, end - off, UTF8);
+    }
+
+    private static int parseFormatVersion(String ver) {
+        int[] parts = new int[3];
+        int pi = 0;
+        int val = 0;
+        for (int i = 0; i < ver.length() && pi < 3; i++) {
+            char c = ver.charAt(i);
+            if (c >= '0' && c <= '9') {
+                val = val * 10 + (c - '0');
+            } else if (c == '.') {
+                parts[pi++] = val;
+                val = 0;
+            } else {
+                break;
+            }
+        }
+        if (pi < 3) parts[pi++] = val;
+        return parts[0] * 10000 + parts[1] * 100 + parts[2];
+    }
+
+    private static void closeQuiet(RandomAccessFile[] vols) {
+        if (vols == null) return;
+        for (int i = 0; i < vols.length; i++) {
+            if (vols[i] != null) {
+                try { vols[i].close(); } catch (IOException ignored) {}
+                vols[i] = null;
+            }
+        }
+    }
+
+    private static int u16le(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
+    }
+
+    private static int i16le(byte[] b, int o) {
+        return (short) u16le(b, o);
+    }
+
+    private static int i32le(byte[] b, int o) {
+        return (b[o] & 0xff)
+                | ((b[o + 1] & 0xff) << 8)
+                | ((b[o + 2] & 0xff) << 16)
+                | ((b[o + 3] & 0xff) << 24);
+    }
+
+    private static long floorDiv(long a, long b) {
+        long q = a / b;
+        if ((a ^ b) < 0 && q * b != a) q--;
+        return q;
+    }
+
+    private static int[] growInt(int[] a, int cap) { int[] r = new int[cap]; System.arraycopy(a, 0, r, 0, a.length); return r; }
+    private static short[] growShort(short[] a, int cap) { short[] r = new short[cap]; System.arraycopy(a, 0, r, 0, a.length); return r; }
+    private static byte[] growByte(byte[] a, int cap) { byte[] r = new byte[cap]; System.arraycopy(a, 0, r, 0, a.length); return r; }
+    private static double[] growDouble(double[] a, int cap) { double[] r = new double[cap]; System.arraycopy(a, 0, r, 0, a.length); return r; }
+    private static float[] growFloat(float[] a, int cap) { float[] r = new float[cap]; System.arraycopy(a, 0, r, 0, a.length); return r; }
+    private static String[] growString(String[] a, int cap) { String[] r = new String[cap]; System.arraycopy(a, 0, r, 0, a.length); return r; }
+    private static int[][][] growLaneArray(int[][][] a, int cap) { int[][][] r = new int[cap][][]; System.arraycopy(a, 0, r, 0, a.length); return r; }
+}

@@ -11,14 +11,26 @@ install_hold && exit 0
 # driver profile, so it is checked again every 15 seconds (cheap grep only).
 SCRIPT_DIR=${0%/*}
 [ "$SCRIPT_DIR" != "$0" ] || SCRIPT_DIR=.
+# Runs as uid=system and cannot write root-owned /data/nemesis/gen5wkr.errors.
+ERR_PERSIST=no; export ERR_PERSIST
 . "$SCRIPT_DIR/common.sh"
 GETPROP=${BL_TEST_GETPROP:-getprop}
 # Nothing to do before boot; hashing during boot competes with system_server.
 until [ "$($GETPROP sys.boot_completed)" = 1 ]; do sleep 5; done
 stock_apps || { log 'bluelink: apps are not the checked stock build; reminder left stock'; exit 0; }
-[ -f "$ORIG" ] || { log 'bluelink: original values not saved; reminder left stock'; exit 0; }
+orig_missing=
 failed=
 while [ ! -e "$STOPPING" ]; do
+    if [ ! -f "$ORIG" ]; then
+        if [ -z "$orig_missing" ]; then
+            log 'bluelink: original values not saved; reminder left stock'
+            orig_missing=1
+        fi
+        [ -z "$BL_TEST_ONCE" ] || break
+        sleep 15
+        continue
+    fi
+    orig_missing=
     if [ -d "$PREFS_DIR" ]; then
         if [ -f "$UI_OFF" ]; then
             # Turned off from the in-car screen: give the car its own reminder values back once.

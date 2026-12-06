@@ -9,8 +9,8 @@ import java.util.Arrays;
 public final class GuidanceRequest {
     public static final long INITIAL_SETTLE_MS = 1000L;
     public static final long STOP_TO_START_DELAY_MS = 200L;
-    public static final long DISCOVERY_RETRY_MS = 2000L;
-    public static final long[] RETRY_BACKOFF_MS = { 2000L, 5000L, 10000L, 30000L, 30000L, 30000L };
+    public static final long DISCOVERY_RETRY_MS = 500L;
+    public static final long[] RETRY_BACKOFF_MS = { 2000L, 6000L, 15000L };
 
     public interface Backend {
         int count() throws Exception;
@@ -47,27 +47,48 @@ public final class GuidanceRequest {
     private long successfulEpoch = -1;
     private long confirmedEpoch = -1;
     private long recoveryEpoch = -1;
+    private long freshStartEpoch = -1;
     private String[] lastNames;
     private int retryCount;
     private boolean pendingStartAfterStop;
+    private boolean stopAccepted;
 
     public synchronized void confirmData(long epoch) {
         if (epoch >= 0) confirmedEpoch = epoch;
     }
     public synchronized boolean isConfirmed(long epoch) {
-        return epoch >= 0 && confirmedEpoch == epoch;
+        return epoch >= 0 && confirmedEpoch == epoch && freshStartEpoch != epoch && !pendingStartAfterStop;
+    }
+    public synchronized boolean isRestartPending(long epoch) {
+        return epoch >= 0 && recoveryEpoch == epoch && pendingStartAfterStop;
+    }
+    /** Authentication or expiry invalidates a prior subscription confirmation.
+     * Preserve an outstanding Stop obligation: it must still be paired with Start. */
+    public synchronized void requestAgain(long epoch) {
+        if (epoch < 0 || epoch < successfulEpoch || epoch < recoveryEpoch
+                || epoch < confirmedEpoch || epoch < freshStartEpoch) return;
+        freshStartEpoch = epoch;
+        if (confirmedEpoch == epoch) confirmedEpoch = -1;
+        if (recoveryEpoch == epoch) {
+            retryCount = 0;
+            if (pendingStartAfterStop) return;
+        }
+        if (successfulEpoch == epoch) successfulEpoch = -1;
+        if (recoveryEpoch == epoch) { retryCount = 0; lastNames = null; }
     }
     public synchronized void reset() {
         successfulEpoch = -1;
         confirmedEpoch = -1;
         recoveryEpoch = -1;
+        freshStartEpoch = -1;
         lastNames = null;
         retryCount = 0;
         pendingStartAfterStop = false;
+        stopAccepted = false;
     }
     public synchronized boolean ensure(long epoch, Backend backend) throws Exception {
         if (epoch < 0) return false;
-        if (successfulEpoch == epoch) return true;
+        if (successfulEpoch == epoch && freshStartEpoch != epoch) return true;
         int count = backend.count();
         if (count <= 0 || count > 16) return false;
         int[] ids = new int[count]; Arrays.fill(ids,-1);
@@ -98,13 +119,13 @@ public final class GuidanceRequest {
         String[] selected = Arrays.copyOf(names, received);
         if (!backend.start(selected)) return false;
         successfulEpoch = epoch;
+        if (freshStartEpoch == epoch) freshStartEpoch = -1;
         lastNames = selected;
         return true;
     }
     public synchronized Step step(long epoch, Backend backend) throws Exception {
         if (epoch < 0) return new Step(true, -1L, 0);
-        if (confirmedEpoch == epoch) {
-            pendingStartAfterStop = false;
+        if (isConfirmed(epoch)) {
             return new Step(true, -1L, retryCount);
         }
         if (recoveryEpoch != epoch) {
@@ -112,14 +133,28 @@ public final class GuidanceRequest {
             lastNames = null;
             retryCount = 0;
             pendingStartAfterStop = false;
+            stopAccepted = false;
         }
         if (successfulEpoch != epoch) {
             if (!ensure(epoch, backend)) return new Step(false, DISCOVERY_RETRY_MS, 0);
             return new Step(false, RETRY_BACKOFF_MS[0], 0);
         }
         if (pendingStartAfterStop) {
+            // Stop creates an obligation to restore the subscription. A late
+            // notification, rejected Start or exception must not abandon it.
+            if (lastNames == null) return new Step(false, DISCOVERY_RETRY_MS, retryCount);
+            if (!stopAccepted) {
+                if (!(backend instanceof StopBackend) || !((StopBackend) backend).stop(lastNames))
+                    return new Step(false, DISCOVERY_RETRY_MS, retryCount);
+                stopAccepted = true;
+                return new Step(false, STOP_TO_START_DELAY_MS, retryCount);
+            }
+            if (!backend.start(lastNames))
+                return new Step(false, DISCOVERY_RETRY_MS, retryCount);
             pendingStartAfterStop = false;
-            if (lastNames != null) backend.start(lastNames);
+            stopAccepted = false;
+            if (freshStartEpoch == epoch) freshStartEpoch = -1;
+            if (confirmedEpoch == epoch) return new Step(true, -1L, retryCount);
             long nextDelay = retryCount < RETRY_BACKOFF_MS.length ? RETRY_BACKOFF_MS[retryCount] : -1L;
             return new Step(nextDelay < 0, nextDelay, retryCount);
         }
@@ -127,8 +162,19 @@ public final class GuidanceRequest {
             return new Step(true, -1L, retryCount);
         }
         retryCount++;
-        if (backend instanceof StopBackend) ((StopBackend) backend).stop(lastNames);
+        // Binder may throw after the remote Stop already took effect.
+        // Publish the restoration obligation before crossing that boundary.
         pendingStartAfterStop = true;
-        return new Step(false, STOP_TO_START_DELAY_MS, retryCount);
+        stopAccepted = false;
+        if (backend instanceof StopBackend) {
+            try {
+                stopAccepted = ((StopBackend) backend).stop(lastNames);
+            } catch (Exception stopReplyLost) {
+                // Stop may have reached the OEM before its binder reply was lost.
+                // Keep the restoration obligation, but never issue a second Stop.
+                stopAccepted = true;
+            }
+        }
+        return new Step(false, stopAccepted ? STOP_TO_START_DELAY_MS : DISCOVERY_RETRY_MS, retryCount);
     }
 }

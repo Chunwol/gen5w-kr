@@ -1,0 +1,127 @@
+package kr.gen5w.portable;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+/** Managed half of the native three-boundary commit. UI calls update on main;
+ * the owner serializes this instance with create/Delete and the command thread.
+ * JNI remains the authority for frame/crop identity and synchronous HID leases.
+ */
+public final class DipoDisplayCoordinator {
+  public interface NativePort {
+    long[] snapshot();
+    boolean desire(int area);
+    boolean layout(long[] label,int width,int height);
+    boolean input(Object service,long generation,long serial,float x,float y,boolean press);
+    boolean surface(Object surface,long epoch);
+    int poll();
+  }
+  public interface Presentation {
+    int width();
+    int height();
+    void resize(int width,int height);
+    void failed();
+    void recover();
+  }
+  private static final AtomicLong epochs = new AtomicLong();
+  private final NativePort nativePort;
+  private final Presentation view;
+  private final Object service;
+  private boolean visible, intentKnown, negotiated, failed, reported, pressed, liftRequired;
+  private long generation, pressGeneration, pressSerial, lastNow = -1;
+  private long inputEpoch;
+  private float pressX,pressY;
+
+  public DipoDisplayCoordinator(NativePort nativePort,Presentation view,Object service) {
+    if (nativePort == null || view == null || service == null) throw new NullPointerException();
+    this.nativePort = nativePort; this.view = view; this.service = service;
+  }
+  private static boolean shape(long[] s) { return s != null && s.length == 14; }
+  private static int area(int width,int height) {
+    return height == 720 ? (width == 1920 ? 0 : width == 1280 ? 1 : -1) : -1;
+  }
+  private static boolean header(long[] s) {
+    return s[0] > 0 && s[1] > 0 && s[6] == s[0] && s[7] == s[1] &&
+        s[5] == 1 && (s[8] == 1280 || s[8] == 1920) && s[9] == 720 &&
+        s[10] == 0 && s[11] == 0 && s[13] == 720 &&
+        (s[4] == 0 || s[4] == 1) && s[12] == (s[4] == 0 ? 1920 : 1280) && s[12] <= s[8];
+  }
+  private void reject() { failed = true; intentKnown = false; liftRequired = pressed; }
+  /** Presentation adapter could not apply a verified layout; close input too. */
+  public void abort() { reject(); cancel(); }
+  public long inputEpoch() { return inputEpoch; }
+  public boolean isDynamicManaged() { return negotiated && !failed; }
+  private void reportFailure() {
+    if (failed && !reported) { reported = true; cancel(); view.failed(); }
+  }
+  public boolean cancel() {
+    if (!pressed) { liftRequired = false; return true; }
+    if (!nativePort.input(service,pressGeneration,pressSerial,pressX,pressY,false)) {
+      liftRequired = true; return false;
+    }
+    pressed = false; liftRequired = false; inputEpoch++; return true;
+  }
+  public void surface(Object surface) {
+    cancel(); // even a failed lift may be retried while native presentation is suspended
+    inputEpoch++;
+    long epoch = epochs.incrementAndGet();
+    if (epoch <= 0 || !nativePort.surface(surface,epoch)) reject();
+    visible = surface != null;
+    intentKnown = false;
+  }
+  public void pause() { surface(null); }
+
+  public void update(int parentWidth,int parentHeight,long now) {
+    long[] s = nativePort.snapshot();
+    if (!shape(s)) { reject(); }
+    else {
+      if (s[0] > 0 && s[0] != generation) {
+        boolean recover = failed;
+        generation = s[0];
+        // Native new-session ownership discards the previous HID state.
+        negotiated = false;
+        pressed = liftRequired = false;
+        failed = reported = false; inputEpoch++;
+        if (recover) view.recover();
+      }
+      negotiated = s[5] == 1;
+      if (lastNow >= 0 && now < lastNow) reject();
+      lastNow = now;
+      if (s[2] == 3) reject();
+      int desired = area(parentWidth,parentHeight);
+      intentKnown = visible && desired >= 0 && !failed;
+      if (!intentKnown) cancel();
+      if (liftRequired && !cancel()) { reportFailure(); return; }
+      if (intentKnown && s[3] != desired) {
+        // Failed lift must not permit a view-area command or a new press.
+        liftRequired = pressed;
+        if (!cancel()) { intentKnown = false; return; }
+        nativePort.desire(desired);
+      }
+      if (visible && !failed && negotiated && header(s) && (s[2] == 1 || s[2] == 2)) {
+        int width = (int)s[12], height = (int)s[13];
+        // Desired may have changed while the phone still owes the initial area.
+        // Commit that pending header first; otherwise the single-flight command
+        // can never advance. setLayoutParams itself is NOT a layout ack.
+        if (view.width() != width || view.height() != height) view.resize(width,height);
+        else if (s[2] == 1) nativePort.layout(s.clone(),width,height);
+      }
+    }
+    reportFailure();
+  }
+  public boolean touch(float x,float y,boolean press) {
+    if (!press) return cancel(); // lift uses the last accepted source coordinates
+    if (!visible || !intentKnown || !negotiated || failed || liftRequired ||
+        Float.isNaN(x) || Float.isInfinite(x) || Float.isNaN(y) || Float.isInfinite(y)) return false;
+    long[] s = nativePort.snapshot();
+    if (!shape(s) || s[0] != generation || !header(s) || s[2] != 2 || s[3] != s[4] ||
+        view.width() != s[12] || view.height() != s[13] ||
+        x < 0 || y < 0 || x >= s[12] || y >= s[13]) return false;
+    if (!nativePort.input(service,s[0],s[1],x,y,true)) return false;
+    pressed = true; pressGeneration = s[0]; pressSerial = s[1]; pressX = x; pressY = y;
+    return true;
+  }
+  /** Dedicated worker only. No view mutation and no native Create/Delete. */
+  public void poll() {
+    if (visible && intentKnown && negotiated && !failed && !liftRequired && nativePort.poll() < 0) reject();
+  }
+}

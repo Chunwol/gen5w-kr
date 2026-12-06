@@ -27,6 +27,7 @@ public final class GpmAdapters {
     transaction = new ProjectionAdapters.Transaction();
     try {
       transaction.add(target, replacement);
+      GpmDisplayProbe.attachOptional(context, transaction);
       return transaction;
     } catch (RuntimeException failure) {
       try { transaction.rollback(); }

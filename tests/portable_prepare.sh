@@ -6,6 +6,7 @@ trap 'rc=$?; rm -rf "$t"; exit $rc' EXIT
 mkdir -p "$t/bundle/permissions" "$t/bundle/dalvik" "$t/root/system/app" "$t/root/system/etc/permissions" "$t/root/data"
 cp tools/portable/prepare.sh "$t/bundle/"
 cp tools/portable/wrap-common.sh tools/portable/wrap-dipo.sh tools/portable/wrap-gpm.sh tools/portable/wrap-navi.sh "$t/bundle/"
+cp tools/portable/wrap-pp.sh tools/portable/projection-stock.sh "$t/bundle/"
 # Preparation validates these runtime payload paths but does not execute them.
 # Use named non-empty stand-ins because generated Dalvik artifacts are build outputs.
 printf 'fixture engine jar payload\n' > "$t/bundle/dalvik/engine.jar"
@@ -121,6 +122,27 @@ awk -F'|' -v uid="$(id -u)" -v gid="$(id -g)" '$1=="projection" && $3=="/system/
 DIPO_WRAP='W=/data/nemesis/apps/gen5w.kr.portable/wrap-dipo.sh;[ -f $W ]||W=;exec ${W:+sh $W}'
 GPM_WRAP='W=/data/nemesis/apps/gen5w.kr.portable/wrap-gpm.sh;[ -f $W ]||W=;exec ${W:+sh $W}'
 NAVI_WRAP='W=/data/nemesis/apps/gen5w.kr.portable/wrap-navi.sh;[ -f $W ]||W=;exec ${W:+sh $W}'
+PP_WRAP='W=/data/nemesis/apps/gen5w.kr.portable/wrap-pp.sh;[ -f $W ]||W=;exec ${W:+sh $W}'
+# Separate root: no actual stock/OEM data is copied into fixtures or shipped.
+mkdir -p "$t/pp-root/system/app" "$t/pp-root/data"
+printf supported > "$t/pp-root/system/app/HKMC_DiPO.odex"
+printf fixture-apk > "$t/pp-root/system/app/PhoneProjection.apk"
+printf fixture-odex > "$t/pp-root/system/app/PhoneProjection.odex"
+printf 'custom.pp.fixture=preserved\n' > "$t/pp-root/system/build.prop"
+pp_apk=$(sha256sum "$t/pp-root/system/app/PhoneProjection.apk" | cut -d' ' -f1)
+pp_odex=$(sha256sum "$t/pp-root/system/app/PhoneProjection.odex" | cut -d' ' -f1)
+PORTABLE_TEST_ROOT=$t/pp-root PORTABLE_TEST_PROJECTION_APK_SHA=$pp_apk PORTABLE_TEST_PROJECTION_ODEX_SHA=$pp_odex \
+    PATH="$t/bin:$PATH" "$shell" "$t/bundle/prepare.sh" /data/pp-supported --stock-origins dipo > "$t/pp-report"
+grep -qx 'cp-consent|prepared|exact-v039-button' "$t/pp-report"
+[ "$(grep -Fxc "wrap.com.daudio.app.phoneprojec=$PP_WRAP" "$t/pp-root/data/pp-supported/files/build.prop")" = 1 ]
+cmp "$t/pp-root/system/build.prop" "$t/pp-root/data/pp-supported/stock-origins/system/build.prop"
+[ "$(grep -c '|/system/build.prop|' "$t/pp-root/data/pp-supported/manifest")" = 1 ]
+printf changed > "$t/pp-root/system/app/PhoneProjection.odex"
+PORTABLE_TEST_ROOT=$t/pp-root PORTABLE_TEST_PROJECTION_APK_SHA=$pp_apk PORTABLE_TEST_PROJECTION_ODEX_SHA=$pp_odex \
+    PATH="$t/bin:$PATH" "$shell" "$t/bundle/prepare.sh" /data/pp-unsupported --stock-origins dipo > "$t/pp-report"
+grep -qx 'cp-consent|skipped|unsupported-stock' "$t/pp-report"
+! grep -q '^wrap.com.daudio.app.phoneprojec=' "$t/pp-root/data/pp-unsupported/files/build.prop"
+echo 'PASS CP consent exact pair admission, 31-char property, immutable origin and unsupported manual fallback'
 cat > "$t/root/system/build.prop" <<EOF
 # keep this comment
 persist.ium.support=stock

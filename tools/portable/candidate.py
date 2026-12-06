@@ -99,7 +99,7 @@ def assemble(output: Path, inputs: Path, runtime: bool = False) -> None:
     if runtime:
         for name in ('engine.jar', 'adapter.jar', 'libgen5whook.so', 'abi.sha256', 'hook-vm-test.jar'):
             files['dalvik/' + name] = inputs / 'dalvik' / name
-        for name in ('runtime.sh', 'ap.sh', 'framework.sh', 'persistent-migrate.sh', 'persistent-start.sh', 'wrap-dipo.sh', 'wrap-gpm.sh', 'wrap-navi.sh', 'wrap-common.sh', 'wrap-probe.sh', 'session.sh', 'diagnostics.sh', 'debug.sh', 'ui.sh', 'boot.sh', 'rescue.sh', 'rescue-watch.sh', 'bootguard.sh', 'state-reset.sh', 'package-pre.sh', 'package-post.sh', 'package-preun.sh', 'service.sh', 'NEMESIS.data', 'wifi-backend.sh', 'dongle.sh', 'network-adb.sh', 'core-ready.sh'):
+        for name in ('runtime.sh', 'ap.sh', 'framework.sh', 'persistent-migrate.sh', 'persistent-start.sh', 'wrap-dipo.sh', 'wrap-gpm.sh', 'wrap-navi.sh', 'wrap-pp.sh', 'projection-stock.sh', 'wrap-common.sh', 'wrap-probe.sh', 'session.sh', 'diagnostics.sh', 'debug.sh', 'ui.sh', 'boot.sh', 'rescue.sh', 'rescue-watch.sh', 'bootguard.sh', 'state-reset.sh', 'package-pre.sh', 'package-post.sh', 'package-preun.sh', 'service.sh', 'NEMESIS.data', 'wifi-backend.sh', 'dongle.sh', 'network-adb.sh', 'core-ready.sh'):
             files[name] = HERE / name
         files['bootguard-restore.sh'] = HERE / 'recovery-usb/restore.sh'
         # USB Wi-Fi dongle payload (used only when the install-time check
@@ -132,6 +132,7 @@ def assemble(output: Path, inputs: Path, runtime: bool = False) -> None:
                  'com.hkmc.software.wifihotspot.xml'):
         files['permissions/' + name] = ROOT / 'packages/wireless-enable/files/permissions' / name
     files['bin/aa-native-patch'] = ROOT / 'packages/core/bin/aa-native-patch'
+    files['bin/iap2-lane-patch'] = ROOT / 'packages/core/bin/iap2-lane-patch'
     # The reviewed audio helper remains hash-bound; an unknown native ABI skips audio.
     for suffix in ('', '-v035'):
         helper = ROOT / 'packages/audio-format/bin' / ('audio-patch' + suffix)
@@ -173,7 +174,7 @@ def assemble(output: Path, inputs: Path, runtime: bool = False) -> None:
             'activation': 'persistent-system-next-boot-wireless' if runtime else 'manual',
             'system_changes': 'allowlisted-/system-with-immutable-stock-restore' if runtime else 'none-until-explicit-apply',
             'vehicle_verified': False,
-            'structural_patches': ['bt', 'route', 'dipo', 'gpm', 'hotspot'],
+            'structural_patches': ['bt', 'route', 'lane', 'dipo', 'gpm', 'hotspot'],
             'runtime_hooks': 'persistent-verified-start-without-zygote-restart' if runtime else 'separate-explicit-activation-required',
             'source_revision': git_output('rev-parse', 'HEAD'),
             'source_dirty': bool(git_output('status', '--porcelain')),

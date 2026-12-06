@@ -6,8 +6,18 @@ package kr.gen5w.hud;
  */
 public final class TurnFrame {
     public static final int ICON_STRAIGHT = 0x41;
-    /** Far maneuvers keep their real icon (user request 2026-11-26: the stock "straight beyond 3 km" rule hid the next turn); effectively disabled. */
+    /** Far maneuvers keep their real icon by default; optional in-car toggle restores stock 3 km rule. */
     public static final long FAR_STRAIGHT_THRESHOLD_M = Long.MAX_VALUE;
+    public static final long STOCK_FAR_STRAIGHT_THRESHOLD_M = 3000L;
+    private static volatile long farStraightThresholdM = FAR_STRAIGHT_THRESHOLD_M;
+
+    public static long farStraightThresholdMeters() {
+        return farStraightThresholdM;
+    }
+
+    public static void setFarStraightThresholdMeters(long meters) {
+        farStraightThresholdM = meters < 0L ? FAR_STRAIGHT_THRESHOLD_M : meters;
+    }
     public static final int SCALE_METER = 0;
     public static final int SCALE_KILOMETER = 1;
     public static final int DIST_ERR_OK = 0;
@@ -35,11 +45,11 @@ public final class TurnFrame {
     /** Projection code 0x40 ("no direction") draws the cluster's loading spinner; never send it. */
     public static final int ICON_NO_DIRECTION = 0x40;
 
-    /** Replaces the spinner code with straight-ahead; far turns are replaced only when FAR_STRAIGHT_THRESHOLD_M is lowered (disabled). */
+    /** Replaces the spinner code with straight-ahead; far turns are replaced when threshold is configured (e.g. 3000m). */
     public static int effectiveIcon(int icon, long distanceMeters) {
         if (icon <= 0) return icon;
         if (icon == ICON_NO_DIRECTION) return ICON_STRAIGHT;
-        return distanceMeters > FAR_STRAIGHT_THRESHOLD_M ? ICON_STRAIGHT : icon;
+        return distanceMeters > farStraightThresholdM ? ICON_STRAIGHT : icon;
     }
 
     /**

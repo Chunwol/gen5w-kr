@@ -58,6 +58,7 @@ op() {
     persistent-restore)
         GEN5W_RECOVERY_USB_ROOT=/data/local/gen5w-portable/persistent/bootguard \
         GEN5W_RECOVERY_DEFER_REBOOT=1 \
+        GEN5W_RECOVERY_ALLOW_RW_UNTIL_REBOOT=1 \
         GEN5W_RECOVERY_RESTORE_SETTINGS=1 \
             /system/bin/sh "$BASE/bootguard-restore.sh";;
     owned-overlays)

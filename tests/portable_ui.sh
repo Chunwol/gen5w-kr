@@ -107,7 +107,8 @@ collect
 VERSION=$(sed -n 's/^package-version=//p' "$B/NEMESIS.data")
 [ -n "$VERSION" ] || fail 'NEMESIS.data version missing'
 for kv in ts=100 boot=$BOOT host=alive relay=on backend=builtin version=$VERSION apguard=on wired=no sw_wireless=on \
-          sw_timer=on sw_bluelink=on sw_adb=unknown adb_health=unknown adb_result=0:none saved=0:none removed=0:none \
+          sw_timer=on sw_bluelink=on sw_cp_consent=on sw_cp_autolaunch=on sw_cp_display=on sw_drivelog=on \
+          sw_adb=unknown adb_health=unknown adb_result=0:none saved=0:none removed=0:none \
           wlan=present recovery_state=none recovery_available=no recovery_request=0 recovery_result=none \
           portable_enabled=1 portable_phase=healthy portable_mode=full portable_overlay=committed portable_runtime=committed portable_session=running; do
     expect "${kv%%=*}" "${kv#*=}" schema
@@ -216,7 +217,16 @@ expect sw_timer on timer; expect sw_bluelink on bluelink
 ln -s "$t/elsewhere" "$N/gen5wkr.ui-timer-off"; envelope timer=off; collect
 [ -L "$N/gen5wkr.ui-timer-off" ] && [ ! -e "$t/elsewhere" ] || fail 'symlinked timer marker followed'; rm "$N/gen5wkr.ui-timer-off"
 ! grep -qv '^disable ' "$A/calls" || fail "unexpected boundary call: $(cat "$A/calls")"
-pass 'timer/bluelink switches set only their own markers; adb reported unsupported'
+for fk in cp_consent cp_autolaunch cp_display drivelog; do
+    marker=$N/gen5wkr.ui-$(echo "$fk" | tr _ -)
+    envelope "$fk=off"; collect
+    [ -f "$marker-off" ] || fail "$fk off marker not written"
+    expect "sw_$fk" off "$fk off"
+    envelope "$fk=on"; collect
+    [ ! -e "$marker-off" ] || fail "$fk off marker not cleared"
+    expect "sw_$fk" on "$fk on"
+done
+pass 'timer/bluelink and portable feature flag switches manage only their own markers; adb reported unsupported'
 
 # 5. Removal routes only to this package's boot.sh disable, exactly once per token.
 envelope remove=42 wireless=off; collect
@@ -432,7 +442,7 @@ pass 'hidden stock PhoneProjection settings: per-profile split sync, status broa
 
 # 9. In-car runtime/worker error collection, private 0700 stage, failure retention, and oversized/small growing log tailing.
 echo 'worker=owner exit=23' > "$P/boot/health-lost"
-printf '11-25 10:00:00.000 E/Gen5wCore( 100): boom fail\n11-25 10:00:00.500 E/audio_a2dp_hw( 147): in_read : socket underrun (requested 512 bytes)\n11-25 10:00:01.000 E/Gen5wCore( 100): BT_NAME=SecretPhone MAC=11:22:33:44:55:66\n11-25 10:00:02.000 W/UnrelatedTag( 200): ignore me\n11-25 10:00:03.000 E/Gen5wCore( 100): ErrorsUnterminatedFragmentWithoutNewline' > "$ACTIONS/errors"
+printf '11-25 10:00:00.000 E/Gen5wCore( 100): boom fail\n11-25 10:00:00.250 W/System.err( 1283): Gen5wTrace code=hud.owner values=0,3\n11-25 10:00:00.500 E/audio_a2dp_hw( 147): in_read : socket underrun (requested 512 bytes)\n11-25 10:00:01.000 E/Gen5wCore( 100): BT_NAME=SecretPhone MAC=11:22:33:44:55:66\n11-25 10:00:02.000 W/UnrelatedTag( 200): ignore me\n11-25 10:00:03.000 E/Gen5wCore( 100): ErrorsUnterminatedFragmentWithoutNewline' > "$ACTIONS/errors"
 printf 'FAIL small log complete error line\nBT_NAME=SmallLogPrivateSentinel\nSmallLogUserPrefixWithoutNewline' > "$N/logs/gen5w.kr.portable/small.log"
 printf 'boot: nemesis complete line\nboot: BT_NAME=NemesisPrivateSentinel\nboot: NemesisUnterminatedFragmentWithoutNewline' > "$N/nemesis.log"
 python3 - "$N/logs/gen5w.kr.portable/big.log" <<'PY'
@@ -447,6 +457,7 @@ rm -f "$UI/errors.cache"
 collect
 grep -qx 'error|worker=owner exit=23' "$UI/log" || fail 'worker health-lost error missing'
 grep -q '^error|11-25 10:00:00.000 E/Gen5wCore( 100): boom fail$' "$UI/log" || fail 'runtime error missing from ui log'
+! grep -q 'Gen5wTrace' "$UI/log" || fail 'Gen5wTrace diagnostic chatter leaked into ui error log'
 grep -q 'audio_a2dp_hw( 147): in_read : socket underrun' "$UI/log" || fail 'A2DP underrun error missing from ui log'
 grep -qx 'portable|FAIL small log complete error line' "$UI/log" || fail 'small log complete error line missing'
 grep -qx 'nemesis|boot: nemesis complete line' "$UI/log" || fail 'nemesis complete line missing'
@@ -482,6 +493,18 @@ collect
 [ "$(cat "$A/settings/carplay_ss_osd")" = 0 ] || fail 'default split overwrote user disabled state'
 [ ! -s "$A/calls" ] || fail 'default split re-ran while marker existed'
 pass 'default split screen activates once on fresh install and preserves user toggle off'
+# 11. ensure_bluelink_orig backfills missing orig-lines on boot when bluelink/post.sh exists.
+mkdir -p "$B/bluelink"
+cat > "$B/bluelink/post.sh" <<'EOF'
+#!/bin/sh
+mkdir -p "$BL_TEST_DATA/nemesis/gen5wkr.bluelink"
+: > "$BL_TEST_DATA/nemesis/gen5wkr.bluelink/orig-lines"
+EOF
+chmod 755 "$B/bluelink/post.sh"
+rm -rf "$N/gen5wkr.bluelink"
+collect
+[ -f "$N/gen5wkr.bluelink/orig-lines" ] || fail 'ensure_bluelink_orig did not backfill missing orig-lines'
+pass 'ensure_bluelink_orig backfills missing bluelink baseline'
 [ -z "${PORTABLE_UI_EXPORT:-}" ] || cp "$UI/status" "$UI/log" "$PORTABLE_UI_EXPORT/"
 
 # Exercise the real production op result parser, without executing Android commands.

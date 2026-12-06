@@ -393,3 +393,20 @@ new_case; echo none > "$ACTIONS/wifi"; mkdir -p "$t/root/data/local/gen5w-portab
 run
 grep -q 'alert: Wi-Fi: 꽂힌 USB 동글이 2.4GHz 전용' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
 echo 'PASS USB installer passes GEN5W-FORCE-DONGLE once and shows the chosen Wi-Fi on screen and in the report'
+
+# A read-only USB report folder must never cause boot.sh status redirection to
+# abort install or lose logs/RESULT in /data/local/tmp/gen5w-usb-report.
+new_case; old_package; export PORTABLE_TEST_SH=/bin/sh
+printf '#!/bin/sh\necho status-test-error >&2\nexit 1\n' > "$t/root/data/nemesis/apps/gen5w.kr.portable/boot.sh"
+if run; then echo 'FAIL accepted broken boot.sh status'; exit 1; fi
+[ "$(result)" = '결과: refused' ]
+grep -q 'status-test-error' "$t/usb/GEN5W-PORTABLE-REPORT/RESULT.txt"
+grep -q 'status-test-error' "$t/root/data/local/tmp/gen5w-usb-report/RESULT.txt"
+new_case; mkdir -p "$t/usb/GEN5W-PORTABLE-REPORT"; chmod 555 "$t/usb/GEN5W-PORTABLE-REPORT"
+if ! run >/dev/null 2>&1; then
+    chmod 755 "$t/usb/GEN5W-PORTABLE-REPORT"
+    echo 'FAIL read-only USB report folder aborted install'; exit 1
+fi
+chmod 755 "$t/usb/GEN5W-PORTABLE-REPORT"
+[ "$(cat "$t/root/data/local/tmp/gen5w-usb-report/RESULT.txt" | head -n 1)" = '결과: ok' ]
+echo 'PASS USB installer isolates report writes in /data and reports boot.sh status error details'

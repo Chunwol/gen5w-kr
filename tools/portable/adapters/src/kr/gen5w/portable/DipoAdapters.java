@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.ServiceConnection;
 import android.os.IBinder;
 import com.daudio.app.dipo.telechips.CarPlayService;
+import com.daudio.app.dipo.telechips.CarPlayScreen;
+import com.daudio.app.dipo.telechips.CarPlayReturn;
 import com.tcc.iap2.IIap2Listener;
 import com.tcc.iap2.IIap2Service;
 import com.tcc.iap2.Iap2NotiMsg;
@@ -26,6 +28,7 @@ public final class DipoAdapters {
   private static Method notifications;
   private static Field detailsService, serviceOwner, serviceBluetooth;
   private static Field iapSendLength, iapSendBytes;
+  private static Field splitListenerOwner;
   private static final ThreadLocal<Boolean> splitQuery = new ThreadLocal<Boolean>();
   private static final ThreadLocal<Reconnect> reconnect =
       new ThreadLocal<Reconnect>();
@@ -291,6 +294,40 @@ public final class DipoAdapters {
       plan.add(new Entry(method(dipoService, "fy", Boolean.TYPE),
                          "splitScreenEnabled", Object.class, Integer.TYPE));
     } catch (NoSuchMethodException absent) { }
+    // V039 DipoService's SplitListener.onChangeOnOff is empty. Observe the
+    // actual panel event without replacing the driver's split preference.
+    Field panelOwner = null;
+    for (Class<?> type : all) {
+      for (Class<?> contract : type.getInterfaces()) {
+        if (!"com.hkmc.split.manager.SplitScreenManager$SplitListener".equals(contract.getName())) continue;
+        if (panelOwner != null) throw new IllegalArgumentException("ambiguous split listener");
+        panelOwner = uniqueField(type, dipoService);
+        panelOwner.setAccessible(true);
+        plan.add(new Entry(method(type, "onChangeOnOff", Void.TYPE, Boolean.TYPE),
+                           "splitPanelChanged", Object.class, Boolean.TYPE, Integer.TYPE));
+      }
+    }
+    splitListenerOwner = panelOwner;
+    // All four reviewed managed boundaries must exist before any is installed.
+    // The native bridge separately validates every loaded ARM module and seam.
+    if (owner.getName().equals("com.daudio.app.dipo.e.b")) {
+      Class<?> config = owner.getDeclaredField("aj").getType();
+      if (owner.getDeclaredField("al").getType() != service ||
+          !method(config,"mW",CarPlayScreen.class).getDeclaringClass().equals(config))
+        throw new IllegalArgumentException("unreviewed display configuration owner");
+      List<Entry> display = new ArrayList<Entry>();
+      display.add(new Entry(method(owner,"l",Boolean.TYPE),"displayCreate",Object.class,Integer.TYPE));
+      display.add(new Entry(method(config,"mW",CarPlayScreen.class),"displayScreen",Object.class,Integer.TYPE));
+      display.add(new Entry(method(service,"deleteCarPlay",CarPlayReturn.class),"displayDelete",Object.class,Integer.TYPE));
+      display.add(new Entry(method(owner,"a",Void.TYPE,Float.TYPE,Float.TYPE,Boolean.TYPE),
+          "displayTouch",Object.class,Float.TYPE,Float.TYPE,Boolean.TYPE,Integer.TYPE));
+      plan.addAll(display);
+    }
+    try {
+      Class<?> screen = Class.forName("com.daudio.app.dipo.ui.DipoActivity", false, context.getClassLoader());
+      plan.add(new Entry(method(screen, "onResume", Void.TYPE), "displayResumed", Object.class, Integer.TYPE));
+      plan.add(new Entry(method(screen, "onPause", Void.TYPE), "displayPaused", Object.class, Integer.TYPE));
+    } catch (ClassNotFoundException absent) { }
     plan.add(new Entry(details, "sessionDetails", Object.class, Object.class,
                        Object.class, Object.class, Object.class, Integer.TYPE));
     plan.add(
@@ -387,6 +424,19 @@ public final class DipoAdapters {
     } catch (LinkageError ignored) {
     }
   }
+  /** If DiPO restarted mid-session after an abrupt crash, cancel any orphaned host cp5 relay. */
+  private static void notifyProcessStarted(Context context) {
+    if (context == null) return;
+    try {
+      long sentAt = android.os.SystemClock.elapsedRealtime();
+      context.sendBroadcast(new android.content.Intent("kr.gen5w.wireless.RELAY_HANDOVER_DISCONNECTED")
+          .setPackage("kr.gen5w.wirelesshost")
+          .putExtra("sent_at", sentAt)
+          .putExtra("dipo_generation", 0L));
+    } catch (RuntimeException ignored) {
+    } catch (LinkageError ignored) {
+    }
+  }
   public static synchronized ProjectionAdapters.Transaction beginInstall(final Context context) throws Throwable {
     if (context == null)
       throw new NullPointerException("context");
@@ -405,8 +455,16 @@ public final class DipoAdapters {
     try {
       for (Entry entry : plan)
         transaction.add(entry.target, entry.replacement);
+      final int hookCount = plan.size();
       transaction.setOnCommit(new Runnable() {
-        public void run() { registerRestartReceiver(context); }
+        public void run() {
+          registerRestartReceiver(context);
+          notifyProcessStarted(context);
+          try {
+            android.util.Log.i("Gen5wDisplay", "dipo.hooks count=" + hookCount +
+                " trace=" + (kr.gen5w.diag.DebugTrace.enabled() ? 1 : 0));
+          } catch (Throwable ignored) { }
+        }
       });
       return transaction;
     } catch (Throwable failure) {
@@ -429,10 +487,12 @@ public final class DipoAdapters {
     kr.gen5w.diag.DebugTrace.event("cp.session.started", transport);
     RelayBridge.sessionStarted((CarPlayService)receiver, transport);
     Hook.original(handle, receiver, new Object[] {transport});
+    DipoAutoLaunch.started(receiver);
   }
   public static void sessionFinalized(Object receiver, int reason, int handle)
       throws Throwable {
     kr.gen5w.diag.DebugTrace.event("cp.session.finalized", reason);
+    DipoAutoLaunch.finalized(receiver);
     long[] finalizeTicket = new long[1];
     Object dipoOwner = RelayBridge.finalizeWirelessSession((CarPlayService)receiver, finalizeTicket);
     Hook.original(handle, receiver, new Object[] {reason});
@@ -635,6 +695,24 @@ public final class DipoAdapters {
     kr.gen5w.diag.DebugTrace.event("cp.split.state", stock ? 1 : 0, userType, cpVal, ppVal);
     return stock;
   }
+  public static void splitPanelChanged(Object receiver, boolean on, int handle) throws Throwable {
+    Hook.original(handle, receiver, new Object[] {on});
+    DipoDisplayBindings.changed();
+    try { DipoDisplayProbe.changed(splitListenerOwner.get(receiver), on ? 1 : 0); }
+    catch (Exception unavailable) { kr.gen5w.diag.DebugTrace.event("cp.display.unavailable", 2); }
+  }
+  public static void displayResumed(Object receiver, int handle) throws Throwable {
+    Hook.original(handle, receiver, NONE);
+    DipoAutoLaunch.resumed();
+    DipoDisplayBindings.resumed(receiver);
+    try { DipoDisplayProbe.resumed(receiver); }
+    catch (RuntimeException unavailable) { kr.gen5w.diag.DebugTrace.event("cp.display.unavailable", 3); }
+  }
+  public static void displayPaused(Object receiver, int handle) throws Throwable {
+    DipoDisplayBindings.paused(receiver);
+    DipoDisplayProbe.paused(receiver);
+    Hook.original(handle, receiver, NONE);
+  }
   public static void iapSendLength(Object receiver, int length, int handle)
       throws Throwable {
     synchronized (receiver) {
@@ -643,6 +721,19 @@ public final class DipoAdapters {
         throw new IllegalArgumentException("invalid iAP2 packet length");
       iapSendLength.setInt(receiver, length);
     }
+  }
+  public static boolean displayCreate(Object receiver,int handle) throws Throwable {
+    return DipoDisplayBindings.create(receiver,handle);
+  }
+  public static CarPlayScreen displayScreen(Object receiver,int handle) throws Throwable {
+    return (CarPlayScreen)DipoDisplayBindings.screen(receiver,Hook.original(handle,receiver,NONE));
+  }
+  public static CarPlayReturn displayDelete(Object receiver,int handle) throws Throwable {
+    return (CarPlayReturn)DipoDisplayBindings.delete(receiver,handle);
+  }
+  public static void displayTouch(Object receiver,float x,float y,boolean press,int handle) throws Throwable {
+    if (!DipoDisplayBindings.touch(receiver,x,y,press))
+      Hook.original(handle,receiver,new Object[]{x,y,press});
   }
   public static void audioStreamStart(Object receiver, int stream, int role,
                                       int rate, int handle) throws Throwable {

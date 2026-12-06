@@ -68,24 +68,39 @@ public final class StockTurn {
         if (!isNear) {
             return new Frame(farDisplayType, 0, 0, COMBI_NONE, false);
         }
-        // Grade-separated overpasses/underpasses (SetCaseOverPass/UnderPass).
-        if (icon == ClusterIcon.OVERPASS_ENTRY_R || icon == ClusterIcon.OVERPASS_SIDE_R) {
-            return new Frame(DISPLAY_OVERPASS_RIGHT, 0, 12, COMBI_NONE, true);
-        }
-        if (icon == ClusterIcon.OVERPASS_ENTRY_LC || icon == ClusterIcon.OVERPASS_SIDE_L) {
-            return new Frame(DISPLAY_OVERPASS_LEFT, 0, 36, COMBI_NONE, true);
-        }
-        if (icon == ClusterIcon.UNDERPASS_ENTRY_R || icon == ClusterIcon.UNDERPASS_SIDE_R) {
-            return new Frame(DISPLAY_UNDERPASS_RIGHT, 0, 12, COMBI_NONE, true);
-        }
-        if (icon == ClusterIcon.UNDERPASS_ENTRY_LC || icon == ClusterIcon.UNDERPASS_SIDE_L) {
-            return new Frame(DISPLAY_UNDERPASS_LEFT, 0, 36, COMBI_NONE, true);
-        }
-        // Tunnel/Toll keep icon with empty sideStreet/direction/combi (SetCaseTunnelToll).
+        // Tunnel/Toll keep far icon with empty sideStreet/direction/combi (SetCaseTunnelToll).
+        // Check before underpass because ClusterIcon maps tunnel text to UNDERPASS_ENTRY_LC (0x5b).
         String after = m != null ? m.afterRoad : null;
         String desc = m != null ? m.desc : null;
         if (icon == ClusterIcon.TOLL || ClusterIcon.isTunnelText(after, desc)) {
             return new Frame(farDisplayType, 0, 0, COMBI_NONE, true);
+        }
+        // Grade-separated overpasses/underpasses (SetCaseOverPass 0x02d7c362 / SetCaseUnderPass 0x02d7c3ca):
+        // 0x2b/0x2d = overpass/underpass on the right (entry R dir=12, side L dir=36);
+        // 0x2c/0x2e = overpass/underpass on the left (entry LC dir=36, side R dir=12).
+        if (icon == ClusterIcon.OVERPASS_ENTRY_R) {
+            return new Frame(DISPLAY_OVERPASS_RIGHT, 0, 12, COMBI_NONE, true);
+        }
+        if (icon == ClusterIcon.OVERPASS_SIDE_L) {
+            return new Frame(DISPLAY_OVERPASS_RIGHT, 0, 36, COMBI_NONE, true);
+        }
+        if (icon == ClusterIcon.OVERPASS_ENTRY_LC) {
+            return new Frame(DISPLAY_OVERPASS_LEFT, 0, 36, COMBI_NONE, true);
+        }
+        if (icon == ClusterIcon.OVERPASS_SIDE_R) {
+            return new Frame(DISPLAY_OVERPASS_LEFT, 0, 12, COMBI_NONE, true);
+        }
+        if (icon == ClusterIcon.UNDERPASS_ENTRY_R) {
+            return new Frame(DISPLAY_UNDERPASS_RIGHT, 0, 12, COMBI_NONE, true);
+        }
+        if (icon == ClusterIcon.UNDERPASS_SIDE_L) {
+            return new Frame(DISPLAY_UNDERPASS_RIGHT, 0, 36, COMBI_NONE, true);
+        }
+        if (icon == ClusterIcon.UNDERPASS_ENTRY_LC) {
+            return new Frame(DISPLAY_UNDERPASS_LEFT, 0, 36, COMBI_NONE, true);
+        }
+        if (icon == ClusterIcon.UNDERPASS_SIDE_R) {
+            return new Frame(DISPLAY_UNDERPASS_LEFT, 0, 12, COMBI_NONE, true);
         }
         // Highway exits (SetCaseExpExit). Entries (0xa0..0xa2), 0xa3, 0xb0 keep icon.
         if (icon == ClusterIcon.IC_EXIT_R || (m != null && m.type == 23)) {
@@ -184,6 +199,7 @@ public final class StockTurn {
     public static int directionFromAngle(int angle) {
         if (angle == Maneuver.UNKNOWN_ANGLE) return 0;
         int a = normalize(angle);
+        if (a == 180) return 24;
         if (a < 12 || a > 348) return 0;
         if (a >= 168 && a <= 179) return 21;
         if (a >= 180 && a <= 192) return 27;
@@ -195,23 +211,25 @@ public final class StockTurn {
     public static int maskForIcon(int icon) {
         switch (icon) {
             case 0x42: case 0x90: case 0x61: case 0x62: case 0xc2: return 0x0005;
-            case 0x43: case 0x63: case 0xc3: case 0x72: case 0xa4: return 0x0011;
+            case 0x43: case 0x63: case 0xc3: case 0x71: case 0xa4: return 0x0011;
             case 0x44: case 0x64: case 0x65: case 0xc4: case 0xc5: return 0x0041;
             case 0x45: case 0x67: case 0x68: case 0xc7: case 0xc8: return 0x0201;
-            case 0x46: case 0x4c: case 0x69: case 0xc9: case 0x71: case 0xa5: return 0x0801;
+            case 0x46: case 0x4c: case 0x69: case 0xc9: case 0x72: case 0xa5: return 0x0801;
             case 0x47: case 0x91: case 0x6a: case 0x6b: case 0xca: case 0xcb: return 0x2001;
             case 0x48: case 0x49: case 0x66: case 0xc6: return 0x0101;
-            default: return 0x0001;
+            // No stock mapping means no evidence-based spoke.  A guessed
+            // straight lane is unsafe because it is sent to the cluster.
+            default: return 0;
         }
     }
 
     public static int directionForIcon(int icon) {
         switch (icon) {
             case 0x42: case 0x90: case 0x61: case 0x62: case 0xc2: return 6;
-            case 0x43: case 0x63: case 0xc3: case 0x72: case 0xa4: return 12;
+            case 0x43: case 0x63: case 0xc3: case 0x71: case 0xa4: return 12;
             case 0x44: case 0x64: case 0x65: case 0xc4: case 0xc5: return 18;
             case 0x45: case 0x67: case 0x68: case 0xc7: case 0xc8: return 30;
-            case 0x46: case 0x4c: case 0x69: case 0xc9: case 0x71: case 0xa5: return 36;
+            case 0x46: case 0x4c: case 0x69: case 0xc9: case 0x72: case 0xa5: return 36;
             case 0x47: case 0x91: case 0x6a: case 0x6b: case 0xca: case 0xcb: return 42;
             case 0x48: case 0x49: case 0x66: case 0xc6: return 24;
             default: return 0;

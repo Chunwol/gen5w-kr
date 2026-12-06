@@ -104,6 +104,24 @@ public final class GuidanceParserTest {
         Maneuver negJunc = new Maneuver();
         negJunc.type = 3; negJunc.drivingSide = 0; negJunc.junctionType = -1; negJunc.exitAngle = Maneuver.UNKNOWN_ANGLE;
         check("ClusterIcon normalizes negative junctionType to 0", kr.gen5w.hud.ClusterIcon.of(negJunc) == 0x41);
+        check("isActiveData rejects idle state=0 status",
+            !GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 0), text(19, "TMAP"))));
+        check("isActiveData accepts active guidance, locating, rerouting, and current indices",
+            GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 1)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 4)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 5)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 6)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(13, 0)))
+            && !GuidanceParser.isActiveData(GuidanceParser.MANEUVER, fields(number(0, 1)))
+            && !GuidanceParser.isActiveData(GuidanceParser.LANES, fields(number(0, 1)))
+            && !GuidanceParser.isActiveData(GuidanceParser.STATUS, null)
+            && !GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(1, 1))));
+        Item emptyLanes = new Item(); emptyLanes.id = 2;
+        check("valid empty lane removal does not confirm route recovery",
+            GuidanceParser.lanes(fields(number(0,1),number(1,0),emptyLanes)) != null
+            && !GuidanceParser.isActiveData(GuidanceParser.LANES, fields(number(0,1),number(1,0),emptyLanes)));
+        check("complete maneuver confirms route data", GuidanceParser.isActiveData(GuidanceParser.MANEUVER,
+            fields(number(0,1),number(1,0),number(3,3))));
         System.out.println("guidance parser: " + passed + " passed");
     }
     static boolean allClear(int... states) {

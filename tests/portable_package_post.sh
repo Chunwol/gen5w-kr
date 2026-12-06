@@ -30,7 +30,7 @@ core-ready.sh:verify)
 prepare.sh:*)
     case " $* " in *' dongle '*) echo prepare-dongle >> "$actions/log";; *) echo prepare >> "$actions/log";; esac
     [ "$2" = --stock-origins ] || exit 40
-    [ "$3 $4 $5 $6 $7 $8" = 'bt dipo gpm hotspot audio projection' ] || exit 45
+    [ "$3 $4 $5 $6 $7 $8 $9" = 'bt lane dipo gpm hotspot audio projection' ] || exit 45
     mkdir -p "$1"
     printf 'manifest\n' > "$1/manifest"
     printf 'stock-origins\n' > "$1/stock-origins";;
@@ -44,6 +44,11 @@ ap.sh:prepare)
     echo ap-prepare >> "$actions/log"
     [ "${PORTABLE_TEST_FAIL_AP:-0}" = 0 ] || exit 44;;
 persistent-migrate.sh:apply\ *)
+    # A new recovery target must be understood by the retained rescue before
+    # migration can publish its manifest or first system byte.
+    guard=$root/data/local/gen5w-portable/persistent/bootguard
+    cmp "${script%/*}/bootguard-restore.sh" "$guard/restore.sh" || exit 49
+    cmp "${script%/*}/bin/dex-patch" "$guard/bin/dex-patch" || exit 49
     echo migrate >> "$actions/log"
     [ "${PORTABLE_TEST_FAIL_MIGRATE:-0}" = 0 ] || exit 41
     mkdir -p "$root/data/local/gen5w-portable/persistent/recovery/originals"

@@ -16,12 +16,12 @@ mkdir "$OUT" || exit 1
 RES=$OUT/RECOVERY.txt
 note() { echo "$(date +%H:%M:%S 2>/dev/null) $*" >> "$RES"; sync; }
 # Toast in the background: a busy system_server must never hold this script.
-alert() { [ -x "$AM" ] || return 0; ( "$AM" broadcast -a com.hkmc.intent.action.TOAST -e com.hkmc.intent.extra.TOAST_MESSAGE "Gen5W 복구: $1" --ez com.hkmc.intent.extra.TOAST_POPUPSHOWING true >/dev/null 2>&1 & ); }
-grab() { local name=$1; shift; ( "$@" > "$OUT/$name" 2>&1 & r=$!; ( sleep 10; kill -TERM "$r" ) >/dev/null 2>&1 & g=$!; wait "$r"; kill "$g" 2>/dev/null ); }
+alert() { [ -x "$AM" ] || return 0; ( "$AM" broadcast -a com.hkmc.intent.action.TOAST -e com.hkmc.intent.extra.TOAST_MESSAGE "Gen5W 복구: $1" --ez com.hkmc.intent.extra.TOAST_POPUPSHOWING true </dev/null >/dev/null 2>&1 & ); }
+grab() { local name=$1; shift; ( "$@" > "$OUT/$name" 2>&1 </dev/null & r=$!; ( sleep 3; kill -TERM "$r" 2>/dev/null; sleep 1; kill -KILL "$r" 2>/dev/null ) </dev/null >/dev/null 2>&1 & g=$!; wait "$r"; kill "$g" 2>/dev/null ); }
 note start
-alert '순정 복구를 시작합니다. 1~3분 뒤 자동 재부팅됩니다. USB를 빼지 마세요.'
+alert '순정 복구를 시작합니다. 끝나면 자동 재부팅됩니다. USB를 빼지 마세요.'
 { cat /proc/sys/kernel/random/boot_id; cat /proc/uptime; date; } > "$OUT/boot.txt" 2>&1
-grab logcat-main.txt logcat -d -v time -t 20000
+# Skip logcat -t: Android 4.4 logcat stalls 10s with 0 bytes on this unit.
 grab getprop.txt getprop
 grab ps.txt ps
 grab mounts.txt cat /proc/mounts

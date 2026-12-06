@@ -1,0 +1,41 @@
+{
+  "id": "iap2-lane-v039-1",
+  "original_sha256": "910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2",
+  "patched_sha256": "d06f9eb780acb0f96023c58fe5b06fc4ff9b0c5252fd8051e16892ebbdba861b",
+  "original_size": 214252,
+  "output_size": 222540,
+  "segment": 221184,
+  "payload_address": 222208,
+  "symbols": {
+    "_DYNAMIC": 222540,
+    "iap2_lane_emit": 222228,
+    "lane_entry": 222208
+  },
+  "patches": [
+    {
+      "offset": 199808,
+      "length": 2,
+      "sha256": "9db0de27509b4d17ffd98428e763623feba11dd5eb53ed6a469214a7d361b243"
+    },
+    {
+      "offset": 144952,
+      "length": 4,
+      "sha256": "daa5b6c6e4a6579917fc81658395dab5d2136ded6b8e12074f32f4a8d7a74d7e"
+    },
+    {
+      "offset": 28,
+      "length": 4,
+      "sha256": "02ca670666a82376f47de2c962e4128ef9572657da0a7b15299cedcbf6983720"
+    },
+    {
+      "offset": 44,
+      "length": 2,
+      "sha256": "a2c4aed1cf757cd9a509734a267ffc7b1166b55f4c8f9c3e3550c56e743328fc"
+    },
+    {
+      "offset": 222208,
+      "length": 332,
+      "sha256": "d374b12710a28d24ce3725d7852fc3a95eda07aad7beb5136936099b6f1a35dc"
+    }
+  ]
+}

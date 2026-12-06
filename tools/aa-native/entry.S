@@ -23,6 +23,27 @@ route_entry:
     .balign 4
 continuation:
     .word 0xb681d-continuation
+.global media_route_entry
+.thumb_func
+media_route_entry:
+    /* At MediaSinkBase::routeMessage unknown-message edge (0xb532c):
+     * r7 = msgType, r5 = body, r4 = length. Return status in r7 at 0xb5344. */
+    push.w {r0,r1,r2,r3,r4,r5,r6,r8,r9,r10,r11,lr}
+    mov r0,r7
+    mov r1,r5
+    mov r2,r4
+    bl aa_media_route
+    mov r7,r0
+    pop.w {r0,r1,r2,r3,r4,r5,r6,r8,r9,r10,r11,lr}
+    adr r12, media_continuation
+    ldr r12,[r12]
+    /* r1 is overwritten immediately by ldr r1, [sp, #0x44] at 0xb5344. */
+    adr r1, media_continuation
+    add r12,r1
+    bx r12
+    .balign 4
+media_continuation:
+    .word 0xb5345-media_continuation
 .global status_entry
 .thumb_func
 status_entry:

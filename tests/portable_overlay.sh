@@ -328,3 +328,19 @@ for worker in $workers; do wait "$worker"; done
 run status > /dev/null
 [ ! -d "$LOCK_STATE/lock" ]
 echo 'PASS identity locks: live owner, boot/PID reuse, zombie, incomplete recovery, symlink and concurrent reclamation'
+
+rm -f "$t/ready.fail"
+mkdir -p "$t/system/lib"
+printf stock-lane > "$t/system/lib/libiap2session.so"
+printf patched-lane > "$t/data/lane.so"
+chmod 644 "$t/system/lib/libiap2session.so" "$t/data/lane.so"
+lane_hash=$(sha256sum "$t/data/lane.so" | cut -d' ' -f1)
+lane_meta=$(stat -c '%u|%g|%a' "$t/data/lane.so")
+printf 'lane|/data/lane.so|/system/lib/libiap2session.so|%s|%s|static\n' "$lane_hash" "$lane_meta" > "$t/lane-manifest"
+run prepare "$t/lane-manifest" lane
+run apply
+run status | grep 'lane|active' >/dev/null
+run commit
+run disable
+test ! -s "$t/mounts"
+echo 'PASS native lane allowlist: prepare, apply, status, commit and disable'

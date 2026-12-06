@@ -127,6 +127,15 @@ rm -f "$W/data/nemesis/gen5wkr.ui-bluelink-off"
 rm -rf "$W/data"; mkdir -p "$W/data"; run post; run quiet
 check 'no app data dir: nothing created' test ! -e "$W/data/data"
 
+# uid=system cannot persist errors into root-owned ERR_DIR: quiet.sh must not spam ERR persistence=unavailable.
+fresh; dismissed; run post
+echo occupied > "$W/not-a-dir"
+quiet_err=$(PATH=$W/bin:$PATH BL_TEST_DATA=$W/data BL_TEST_SYS=$W/sys BL_TEST_ONCE=1 \
+    BL_TEST_VRM_MD5=$VRM BL_TEST_SERVICE_MD5=$SVC BL_TEST_GETPROP=$W/bin/getprop \
+    ERR_DIR="$W/not-a-dir" mksh "$PKG/scripts/quiet.sh" 2>&1 >/dev/null || :)
+check 'quiet skips root ERR_DIR persistence without unavailable spam' eval '! printf "%s" "$quiet_err" | grep -q "ERR persistence=unavailable"'
+check 'reminder still hidden when ERR_DIR is not writable' has "value=\"$FAR\""
+
 unit_shim_report || fail=$((fail+1))
 echo "== bluelink: $pass passed, $fail failed"
 [ $fail = 0 ]

@@ -415,6 +415,25 @@ int main(int argc, char **argv) {
     rc = 0;
   if (close(out))
     rc = 1;
+  /* Native lane preparation publishes this private staging file only after
+   * read-back. Do not trust a successful write/fsync as byte verification. */
+  if (!rc && !strcmp(argv[1], "lane")) {
+    unsigned char check[4096];
+    int fd = open(argv[3], O_RDONLY | O_BINARY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) rc = 1;
+    else {
+      for (i = 0; i < size;) {
+        size_t wanted = size - i;
+        int got;
+        if (wanted > sizeof(check)) wanted = sizeof(check);
+        got = read(fd, check, wanted);
+        if (got <= 0 || memcmp(check, data + i, (size_t)got)) { rc = 1; break; }
+        i += (size_t)got;
+      }
+      if (!rc && read(fd, check, 1) != 0) rc = 1;
+      if (close(fd)) rc = 1;
+    }
+  }
   if (rc)
     unlink(argv[3]);
   free(data);

@@ -178,8 +178,10 @@ grab() {
         wifi.txt) mode=wifi;;
         bluetooth.txt|bluetooth-manager.txt) mode=bt;;
     esac
+    local cmd_timeout=5
+    [ "$prefix" != active ] || cmd_timeout=3
     G5_PRIV=$PRIV G5_PROP=$PROP_ALLOW G5_WIFI=$WIFI_ALLOW G5_BT=$BT_ALLOW G5_QUOTE='"' \
-    "$BASE/bin/dex-patch" supervise 5 "$cleanup" "$SH" -c '
+    "$BASE/bin/dex-patch" supervise "$cmd_timeout" "$cleanup" "$SH" -c '
         ulimit -f 2048
         mode=$1; part=$2; allow=$3; filtered=$4; staged_out=$5; rcfile=$6; cmd=$7; shift 7
         "$cmd" "$@" > "$part" 2>&1
@@ -233,7 +235,7 @@ grab() {
     echo "$name|$rc" >> "$OUT/commands.txt"
 }
 # Capture recent rings and live Binder/system state before large rolling files.
-grab logcat-main.txt logcat -d -v time -t 800 -b main
+grab logcat-main.txt logcat -d -v time -b main
 grab logcat-system.txt logcat -d -v time -b system
 grab logcat-events.txt logcat -d -v time -b events
 grab processes.txt ps

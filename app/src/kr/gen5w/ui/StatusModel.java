@@ -23,10 +23,15 @@ public final class StatusModel {
     private final String saved; // "<number>:<usb|nousb|fail|working|none>"
     private boolean portable, portableDisabled;
     private String swDebug = UNKNOWN;
+    private String swCpConsent = UNKNOWN, swCpAutolaunch = UNKNOWN, swCpDisplay = UNKNOWN, swDrivelog = UNKNOWN;
     private String ppResult = "0:none";
     private String dongle = UNKNOWN;
     private boolean twoGhzOnly;
     public String switchDebug() { return swDebug; }
+    public String switchCpConsent() { return swCpConsent; }
+    public String switchCpAutolaunch() { return swCpAutolaunch; }
+    public String switchCpDisplay() { return swCpDisplay; }
+    public String switchDrivelog() { return swDrivelog; }
     public String projectionResult() { return ppResult; }
     /** The dongle service's state this boot: ready, waiting, loading, failed, blocked, 2g or unknown. */
     public String dongle() { return dongle; }
@@ -104,6 +109,10 @@ public final class StatusModel {
         parsed.portable = "0".equals(value(statusLines, "portable_enabled")) || "1".equals(value(statusLines, "portable_enabled"));
         parsed.recovery = RecoveryStatus.parse(statusLines);
         parsed.swDebug = choice(value(statusLines, "sw_debug"), "on", "off");
+        parsed.swCpConsent = choice(value(statusLines, "sw_cp_consent"), "on", "off");
+        parsed.swCpAutolaunch = choice(value(statusLines, "sw_cp_autolaunch"), "on", "off");
+        parsed.swCpDisplay = choice(value(statusLines, "sw_cp_display"), "on", "off");
+        parsed.swDrivelog = choice(value(statusLines, "sw_drivelog"), "on", "off");
         String ppRes = value(statusLines, "pp_result");
         parsed.ppResult = ppRes.length() == 0 ? "0:none" : ppRes;
         String dongle = value(statusLines, "dongle");

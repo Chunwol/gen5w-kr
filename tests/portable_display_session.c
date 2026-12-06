@@ -1,0 +1,166 @@
+#include "../tools/portable/dalvik/display/display_session.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {int references;} Ref;
+static DPSession owner;
+static unsigned releases;
+static DPRef retain(DPRef v) {Ref *r=v;assert(r && r->references>0);r->references++;return v;}
+static void release(DPRef v) {
+    Ref *r=v;DPSnapshot snapshot;
+    assert(r && r->references>0);r->references--;releases++;
+    /* A CF finalizer can synchronously re-enter the owner. Never release under
+     * its mutex, and publish the detached/new root before the finalizer. */
+    dp_session_snapshot(&owner,&snapshot);
+}
+static void header(unsigned char *raw,int coded,int active) {
+    float values[6]={(float)coded,720,0,0,(float)active,720};
+    memset(raw,0,128);memcpy(raw+0x10,values,8);memcpy(raw+0x20,values+2,16);
+}
+int main(void) {
+    DPCF cf;Ref a={1},b={1},uuid={1};DPSnapshot snap;
+    unsigned char raw[128];DPFrameLabel first,newer;DPCommandLease lease;
+    DPInputLease input;
+    uintptr_t old_window=0;
+    float x=-1,y=-1;
+    memset(&cf,0,sizeof(cf));cf.retain=retain;cf.release=release;
+    assert(dp_session_init(&owner,&cf,1));
+    assert(dp_session_surface(&owner,0x9000,1,90,&old_window) && !old_window);
+    assert(!dp_session_init(0,&cf,1));
+    assert(!dp_session_begin(&owner,&a,1,100));
+    assert(dp_session_created(&owner,&a)==1 && a.references==2);
+    assert(dp_session_created(&owner,&a)==1 && a.references==2);  /* duplicate callback */
+    assert(dp_session_begin(&owner,&a,1,100));  /* SETUP acceptance must survive a later /info display UUID */
+    assert(owner.feature_offered==1 && owner.offer_area==1);
+    assert(dp_session_uuid(&owner,&uuid,100) && uuid.references==2);
+    assert(dp_session_begin(&owner,&a,1,100));
+    assert(dp_session_begin(&owner,&a,1,101));  /* repeated audio SETUP must not reset */
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x1234,raw,128,102));
+    assert(dp_session_label(&owner,0x1234,&first,103));
+    assert(first.generation==1 && first.serial==1 && first.geometry.w==1280);
+    assert(!dp_session_label(&owner,0x9876,&newer,103));
+    assert(!dp_session_touch(&owner,1,1,104,10,20,&x,&y));
+    assert(!dp_session_ack(&owner,&first,DP_FRAME,104));
+    assert(!dp_session_ack(&owner,&first,DP_CROP,104));
+    assert(dp_session_ack(&owner,&first,DP_LAYOUT,104));
+    assert(dp_session_touch(&owner,1,1,104,1279,719,&x,&y) && x==1279 && y==719);
+    assert(dp_session_input_begin(&owner,&input,1,1,104,1279,719,1));
+    assert(input.x==1279 && input.y==719 && a.references==3);
+    assert(!dp_session_before_delete(&owner));
+    dp_session_input_done(&owner,&input,0);
+    assert(dp_session_desire(&owner,0,105));
+    assert(!dp_session_touch(&owner,1,1,105,10,20,&x,&y));
+    assert(!dp_session_command(&owner,&lease,105)); /* must lift before changing area */
+    assert(dp_session_input_begin(&owner,&input,1,1,105,-999,-999,0));
+    assert(input.x==1279 && input.y==719); /* lift uses last accepted source point */
+    dp_session_input_done(&owner,&input,-1); /* failed HID lift may not unlock command */
+    assert(!dp_session_command(&owner,&lease,105));
+    assert(dp_session_input_begin(&owner,&input,1,1,105,0,0,0));
+    dp_session_input_done(&owner,&input,0);
+    assert(dp_session_command(&owner,&lease,106));
+    assert(lease.session==&a && lease.uuid==&uuid && lease.generation==1 &&
+            lease.serial==2 && lease.area==0 && a.references==3 && uuid.references==3);
+    assert(!dp_session_before_delete(&owner));  /* managed caller MUST serialize */
+    assert(!dp_session_command(&owner,&(DPCommandLease){0},107));
+    assert(!dp_session_header(&owner,0x1234,raw,128,108));  /* old split config */
+    assert(!dp_session_label(&owner,0x1234,&newer,108));
+    header(raw,1920,1920);
+    assert(dp_session_header(&owner,0x1234,raw,128,109));
+    assert(dp_session_label(&owner,0x1234,&newer,109) && newer.serial==2);
+    assert(!dp_session_ack(&owner,&first,DP_FRAME,110));
+    assert(!dp_session_ack(&owner,&newer,DP_LAYOUT,110));
+    assert(!dp_session_ack(&owner,&newer,DP_CROP,110));
+    assert(dp_session_ack(&owner,&newer,DP_FRAME,110));
+    /* Owner-queue full teardown during SendCommand must not wait on sender. */
+    assert(dp_session_detach(&owner,&a));
+    assert(owner.feature_offered==0);
+    assert(a.references==2);
+    assert(!dp_session_touch(&owner,1,2,111,1919,719,&x,&y));
+    dp_session_command_done(&owner,&lease,0);  /* no call while mutex held */
+    assert(!lease.session && a.references==1 && uuid.references==2);
+    assert(dp_session_created(&owner,&b)==2 && b.references==2);
+    assert(dp_session_begin(&owner,&b,1,120));
+    assert(!dp_session_ack(&owner,&newer,DP_FRAME,121));
+    assert(!dp_session_detach(&owner,&a));  /* old finalizer must not detach B */
+    assert(b.references==2);
+    header(raw,1280,1280);
+    assert(dp_session_header(&owner,0x5678,raw,128,122));
+    assert(dp_session_label(&owner,0x5678,&newer,122) && newer.generation==2);
+    assert(!dp_session_ack(&owner,&newer,DP_LAYOUT,123));
+    assert(!dp_session_ack(&owner,&newer,DP_FRAME,123));
+    assert(dp_session_ack(&owner,&newer,DP_CROP,123));
+    assert(dp_session_desire(&owner,0,124));
+    assert(dp_session_command(&owner,&lease,125));
+    dp_session_command_done(&owner,&lease,-1);
+    dp_session_snapshot(&owner,&snap);
+    assert(snap.phase==DP_FAILED);
+    assert(!dp_session_label(&owner,0x5678,&first,126));
+    assert(dp_session_before_delete(&owner));
+    assert(owner.feature_offered==0);
+    assert(b.references==1 && uuid.references==1);
+    assert(dp_session_created(&owner,&a)==3);
+    assert(dp_session_uuid(&owner,&uuid,200));
+    assert(dp_session_begin(&owner,&a,0,200));
+    assert(!dp_session_label(&owner,0x1234,&first,5200));  /* timeout without header */
+    dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_FAILED);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    assert(dp_session_created(&owner,&b)==4);
+    assert(dp_session_uuid(&owner,&uuid,6000) && dp_session_begin(&owner,&b,1,6000));
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x5678,raw,128,6001));
+    assert(dp_session_label(&owner,0x5678,&first,6001));
+    dp_session_ack(&owner,&first,DP_FRAME,6002);
+    dp_session_ack(&owner,&first,DP_CROP,6002);
+    assert(dp_session_ack(&owner,&first,DP_LAYOUT,6002));
+    assert(dp_session_surface(&owner,0,2,6003,&old_window) && old_window==0x9000);
+    assert(!dp_session_touch(&owner,4,1,6003,10,10,&x,&y));
+    assert(!dp_session_label(&owner,0x5678,&newer,6003)); /* no bound native window */
+    assert(!dp_session_command(&owner,&lease,90000)); /* hidden Activity isn't a failed phone */
+    assert(dp_session_header(&owner,0x5678,raw,128,90001));
+    dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_WAITING);
+    old_window=0xeeee;
+    assert(!dp_session_surface(&owner,0x9001,2,90002,&old_window) && old_window==0xeeee);
+    assert(dp_session_surface(&owner,0x9001,3,90002,&old_window) && !old_window);
+    assert(!dp_session_ack(&owner,&first,DP_FRAME,90002));
+    assert(dp_session_label(&owner,0x5678,&newer,90002) && newer.serial==3);
+    dp_session_ack(&owner,&newer,DP_LAYOUT,90002);
+    dp_session_ack(&owner,&newer,DP_CROP,90002);
+    assert(dp_session_ack(&owner,&newer,DP_FRAME,90002));
+    assert(dp_session_input_begin(&owner,&input,4,3,90002,10,10,1));
+    dp_session_input_done(&owner,&input,0);
+    assert(dp_session_surface(&owner,0,4,90003,&old_window) && old_window==0x9001);
+    assert(!dp_session_input_begin(&owner,&input,4,3,90003,10,10,1));
+    assert(dp_session_input_begin(&owner,&input,4,3,90003,0,0,0));
+    dp_session_input_done(&owner,&input,0);
+    assert(dp_session_before_delete(&owner) && b.references==1 && uuid.references==1);
+    /* Control SETUP may precede /info. Keep its feature acknowledgement,
+     * suspend frame/input and timeout until a real display UUID is available. */
+    assert(dp_session_created(&owner,&a)==5);
+    assert(dp_session_surface(&owner,0x9002,5,90004,&old_window) && !old_window);
+    assert(dp_session_begin(&owner,&a,1,90005));
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x8888,raw,128,90006)); /* cache config, not presentation */
+    first=owner.header;
+    assert(!dp_session_ack(&owner,&first,DP_FRAME,90006));
+    assert(!dp_session_ack(&owner,&first,DP_CROP,90006));
+    assert(!dp_session_ack(&owner,&first,DP_LAYOUT,90006));
+    assert(!dp_session_command(&owner,&lease,180000));
+    assert(!dp_session_label(&owner,0x8888,&first,180000));
+    assert(!dp_session_touch(&owner,5,1,180000,10,10,&x,&y));
+    assert(dp_session_desire(&owner,0,180000));
+    assert(dp_session_uuid(&owner,&uuid,180000));
+    assert(!dp_session_uuid(&owner,&uuid,179999)); /* clock rollback */
+    /* The phone need not repeat the one configuration header after /info. */
+    assert(dp_session_label(&owner,0x8888,&first,180001));
+    dp_session_ack(&owner,&first,DP_FRAME,180002);
+    dp_session_ack(&owner,&first,DP_CROP,180002);
+    assert(dp_session_ack(&owner,&first,DP_LAYOUT,180002));
+    assert(dp_session_command(&owner,&lease,180003) && lease.area==0);
+    dp_session_command_done(&owner,&lease,0);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    assert(releases>=8);
+    puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
+    return 0;
+}

@@ -24,7 +24,7 @@ if [ -n "$ROOT" ]; then
     [ -n "$PORTABLE_TEST_HELPER" ] && HELPER=$PORTABLE_TEST_HELPER
 fi
 plain "$HELPER" && [ -x "$HELPER" ] || fail 'native helper missing'
-case "$1" in /data/*) WORK=$1;; *) fail 'usage: prepare.sh /data/NEW-DIRECTORY [--stock-origins] [route|bt|dipo|gpm|hotspot|audio|projection|dongle ...]';; esac
+case "$1" in /data/*) WORK=$1;; *) fail 'usage: prepare.sh /data/NEW-DIRECTORY [--stock-origins] [route|bt|lane|dipo|gpm|hotspot|audio|projection|dongle ...]';; esac
 shift
 ORIGIN_MODE=off
 case "${1:-}" in --stock-origins) ORIGIN_MODE=on; shift;; esac
@@ -32,6 +32,31 @@ RECOVERY=$ROOT/data/local/gen5w-portable/persistent/recovery
 OLD_RECOVERY=$RECOVERY/manifest
 PERSISTENT=$ROOT/data/local/gen5w-portable/persistent
 UPDATE_MODE=0
+guard_only_preflight() {
+    # package-post retains rescue before the first migration. That precise,
+    # verified three-file footprint may survive power loss before any recovery
+    # manifest exists. Never treat owner/recovery/journal state as a fresh unit.
+    local guard=$PERSISTENT/bootguard path pair expected actual
+    plain "$guard" && plain "$guard/bin" && [ -d "$guard/bin" ] || return 1
+    for path in "$PERSISTENT"/* "$PERSISTENT"/.[!.]* "$PERSISTENT"/..?*; do
+        [ -e "$path" ] || { [ ! -L "$path" ] || return 1; continue; }
+        [ "$path" = "$guard" ] || return 1
+    done
+    for path in "$guard"/* "$guard"/.[!.]* "$guard"/..?*; do
+        [ -e "$path" ] || { [ ! -L "$path" ] || return 1; continue; }
+        case "$path" in "$guard/guard.sh"|"$guard/restore.sh"|"$guard/bin") :;; *) return 1;; esac
+    done
+    for path in "$guard/bin"/* "$guard/bin"/.[!.]* "$guard/bin"/..?*; do
+        [ -e "$path" ] || { [ ! -L "$path" ] || return 1; continue; }
+        [ "$path" = "$guard/bin/dex-patch" ] || return 1
+    done
+    for pair in 'bootguard.sh guard.sh' 'bootguard-restore.sh restore.sh' 'bin/dex-patch bin/dex-patch'; do
+        set -- $pair
+        plain "$guard/$2" && [ -f "$guard/$2" ] && plain "$BASE/$1" && [ -f "$BASE/$1" ] || return 1
+        expected=$("$HELPER" sha256 "$BASE/$1") && actual=$("$HELPER" sha256 "$guard/$2") &&
+            [ "${#expected}" = 64 ] && [ "$actual" = "$expected" ] || return 1
+    done
+}
 if [ "$ORIGIN_MODE" = on ] && { [ -e "$OLD_RECOVERY" ] || [ -L "$OLD_RECOVERY" ]; }; then
     plain "$OLD_RECOVERY" && [ -f "$OLD_RECOVERY" ] || fail 'unsafe persistent recovery manifest'
     UPDATE_MODE=1
@@ -43,7 +68,7 @@ elif [ "$ORIGIN_MODE" = on ]; then
     OWNER=$ROOT/data/local/gen5w-portable/persistent/manifest
     plain "$PERSISTENT" && plain "$RECOVERY" && plain "$OWNER" || fail 'unsafe persistent recovery state'
     if [ -e "$PERSISTENT" ] || [ -L "$PERSISTENT" ] || [ -e "$RECOVERY" ] || [ -L "$RECOVERY" ] || [ -e "$OWNER" ] || [ -L "$OWNER" ]; then
-        fail 'persistent recovery manifest missing; refusing to recapture live system files'
+        guard_only_preflight || fail 'persistent recovery manifest missing; refusing to recapture live system files'
     fi
 fi
 plain "$ROOT$WORK" || fail 'unsafe work directory'
@@ -52,7 +77,7 @@ plain "$ROOT$WORK" || fail 'unsafe work directory'
 features=" $* "
 seen=' '
 for feature in "$@"; do
-    case "$feature" in route|bt|dipo|gpm|hotspot|audio|projection|dongle) :;; *) fail 'unknown feature';; esac
+    case "$feature" in route|bt|lane|dipo|gpm|hotspot|audio|projection|dongle) :;; *) fail 'unknown feature';; esac
     case "$seen" in *" $feature "*) fail 'duplicate feature';; esac
     seen="$seen$feature "
 done
@@ -224,7 +249,7 @@ load_stock_origin() {
 prefetch_inputs() {
     local list='' p f
     for p in /system/app/Iap2ServerApp.odex /system/app/HKMC_DiPO.odex /system/app/HKMC_GPM.odex \
-             /system/app/HKMC_WifiSettings.odex /system/lib/libCarPlayAudio.so /system/lib/libautoreceiver_infobank.so /system/build.prop \
+             /system/app/HKMC_WifiSettings.odex /system/lib/libiap2session.so /system/lib/libCarPlayAudio.so /system/lib/libautoreceiver_infobank.so /system/build.prop \
              /system/etc/qb_runtime.sh /system/etc/featurexml.cfg /system/wifi/bcmdhd.ko "$ROOT"/system/etc/permissions/*.xml; do
         case "$p" in "$ROOT"/*) f=$p; p=${p#"$ROOT"};; *) f=$ROOT$p;; esac
         safe "$f" && [ -f "$f" ] && [ ! -L "$f" ] && list="$list $f"
@@ -325,6 +350,40 @@ patch() {
     else
         [ ! -e "$ROOT$source" ] || fail 'patch tool left a partial output'
         status "$feature" skipped unsupported-structure
+    fi
+}
+native_patch() {
+    local feature=$1 target=$2 source=$WORK/files/$1.so original_hash base tool="$BASE/bin/iap2-lane-patch"
+    if ! plain "$ROOT$target" || [ ! -f "$ROOT$target" ]; then status "$feature" skipped missing-stock; return 0; fi
+    base=$ROOT$target
+    if [ "$ORIGIN_MODE" = on ]; then load_stock_origin "$target" || fail 'cannot validate stock origin'; [ "$STOCK_KIND" = file ] || fail 'structural target has no stock file origin'; base=$STOCK_PATH; fi
+    fact "$base" || fail 'cannot identify stock'; original_hash=$FACT_HASH
+    [ "$original_hash" = 910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2 ] || { status "$feature" skipped unsupported-stock-hash; return 0; }
+    if [ "$feature" = lane ] && plain "$tool" && [ -x "$tool" ]; then
+        "$tool" original "$base" || { status "$feature" skipped unsupported-native-stock; return 0; }
+        if "$tool" apply "$base" "$ROOT$source.part"; then
+            plain "$ROOT$source.part" && [ -f "$ROOT$source.part" ] && fresh "$ROOT$source.part" &&
+                "$tool" patched "$ROOT$source.part" || fail 'native patch read-back differs'
+            fresh "$base" && [ "$FACT_HASH" = "$original_hash" ] || fail 'native stock changed while staging'
+            plain "$ROOT$source" && [ ! -e "$ROOT$source" ] && mv "$ROOT$source.part" "$ROOT$source" || fail 'native patch publication failed'
+            if [ "$ORIGIN_MODE" = on ]; then match_meta "$base" "$ROOT$source" "$STOCK_META"; else match_meta "$base" "$ROOT$source"; fi && row "$feature" "$source" "$target" || fail 'native patch metadata/manifest failure'
+            status "$feature" prepared wired-and-table-native
+        else
+            [ ! -e "$ROOT$source.part" ] || fail 'native patch tool left a partial output'
+            status "$feature" skipped unsupported-native-stock
+        fi
+        return 0
+    fi
+    if "$HELPER" "$feature" "$base" "$ROOT$source.part"; then
+        plain "$ROOT$source.part" && [ -f "$ROOT$source.part" ] && fresh "$ROOT$source.part" &&
+            [ "$FACT_HASH" = df484e77eda972612e45921a338003ed2b3226e9c3c60ffaf00ef4d9868d57d4 ] || fail 'native patch read-back differs'
+        fresh "$base" && [ "$FACT_HASH" = "$original_hash" ] || fail 'native stock changed while staging'
+        plain "$ROOT$source" && [ ! -e "$ROOT$source" ] && mv "$ROOT$source.part" "$ROOT$source" || fail 'native patch publication failed'
+        if [ "$ORIGIN_MODE" = on ]; then match_meta "$base" "$ROOT$source" "$STOCK_META"; else match_meta "$base" "$ROOT$source"; fi && row "$feature" "$source" "$target" || fail 'native patch metadata/manifest failure'
+        status "$feature" prepared native
+    else
+        [ ! -e "$ROOT$source.part" ] || fail 'native patch tool left a partial output'
+        status "$feature" skipped unsupported-native-stock
     fi
 }
 inventory() (
@@ -485,6 +544,7 @@ add_wrapper_property() {
         wrap.com.daudio.app.dipo) artifact=wrap-dipo.sh;;
         wrap.com.google.android.project) artifact=wrap-gpm.sh;;
         wrap.com.mnsoft.navi) artifact=wrap-navi.sh;;
+        wrap.com.daudio.app.phoneprojec) artifact=wrap-pp.sh;;
         *) fail 'unsupported persistent wrapper key';;
     esac
     plain "$BASE/$artifact" && [ -f "$BASE/$artifact" ] || fail "persistent wrapper artifact missing: $artifact"
@@ -570,6 +630,7 @@ prefetch_inputs
 for feature in "$@"; do
     case "$feature" in
     bt|route) patch "$feature" /system/app/Iap2ServerApp.odex;;
+    lane) native_patch lane /system/lib/libiap2session.so;;
     dipo) patch dipo /system/app/HKMC_DiPO.odex;;
     gpm) patch gpm /system/app/HKMC_GPM.odex; aa_native || fail 'AA native preparation failed';;
     hotspot) patch hotspot /system/app/HKMC_WifiSettings.odex;;
@@ -594,6 +655,23 @@ if [ "$ORIGIN_MODE" = on ]; then
     if has_feature dipo || has_feature gpm || has_feature route; then
         add_wrapper_property wrap.com.mnsoft.navi 'W=/data/nemesis/apps/gen5w.kr.portable/wrap-navi.sh;[ -f $W ]||W=;exec ${W:+sh $W}'
         wrapper_properties=1
+    fi
+    if has_feature dipo; then
+        plain "$BASE/projection-stock.sh" && [ -f "$BASE/projection-stock.sh" ] || fail 'projection admission helper missing'
+        . "$BASE/projection-stock.sh"
+        pp_apk= pp_odex=
+        if [ -n "$ROOT" ]; then
+            pp_apk=${PORTABLE_TEST_PROJECTION_APK_SHA:-}
+            pp_odex=${PORTABLE_TEST_PROJECTION_ODEX_SHA:-}
+        fi
+        if projection_stock "$ROOT" "$HELPER" "$pp_apk" "$pp_odex"; then
+            # Android truncates "wrap." + nice-name to PROPERTY_KEY_MAX-1 (31).
+            add_wrapper_property wrap.com.daudio.app.phoneprojec 'W=/data/nemesis/apps/gen5w.kr.portable/wrap-pp.sh;[ -f $W ]||W=;exec ${W:+sh $W}'
+            status cp-consent prepared exact-v039-button
+            wrapper_properties=1
+        else
+            status cp-consent skipped unsupported-stock
+        fi
     fi
     [ "$wrapper_properties" = 0 ] || row runtime "$WORK/files/build.prop" /system/build.prop || fail 'wrapper property manifest failure'
     [ "$wrapper_properties" = 0 ] || add_boot_guard

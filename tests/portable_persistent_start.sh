@@ -71,6 +71,14 @@ seed_valid() {
     qb_applied=$(sha256sum "$t/root/system/etc/qb_runtime.sh" | cut -d' ' -f1)
     printf '/system/etc/qb_runtime.sh|file|%s|%s|%s|%s|644|system_file|%s|%s|644|system_file\n' \
         "$qb_orig" "$qb_applied" "$prop_uid" "$prop_gid" "$prop_uid" "$prop_gid" >> "$recovery/manifest"
+    mkdir -p "$t/root/system/lib" "$recovery/originals/system/lib"
+    printf 'patched lane library\n' > "$t/root/system/lib/libiap2session.so"
+    printf 'immutable lane original\n' > "$recovery/originals/system/lib/libiap2session.so"
+    chmod 644 "$t/root/system/lib/libiap2session.so" "$recovery/originals/system/lib/libiap2session.so"
+    lane_orig=$(sha256sum "$recovery/originals/system/lib/libiap2session.so" | cut -d' ' -f1)
+    lane_applied=$(sha256sum "$t/root/system/lib/libiap2session.so" | cut -d' ' -f1)
+    printf '/system/lib/libiap2session.so|file|%s|%s|%s|%s|644|system_file|%s|%s|644|system_file\n' \
+        "$lane_orig" "$lane_applied" "$prop_uid" "$prop_gid" "$prop_uid" "$prop_gid" >> "$recovery/manifest"
     rm -f "$fault"
 }
 detect() { mksh "$script" detect; }
@@ -85,7 +93,7 @@ if detect >/dev/null 2>&1; then echo 'FAIL absent manifest detected as persisten
 seed_valid
 detect
 
-for fault_kind in malformed hash metadata label partial; do
+for fault_kind in malformed hash metadata label partial lane; do
     seed_valid
     case "$fault_kind" in
       malformed) printf 'BAD\n' > "$recovery/manifest";;
@@ -93,6 +101,7 @@ for fault_kind in malformed hash metadata label partial; do
       metadata) chmod 600 "$live";;
       label) : > "$fault";;
       partial) printf 'stock payload\n' > "$live";;
+      lane) printf 'foreign lane library\n' > "$t/root/system/lib/libiap2session.so";;
     esac
     if detect >"$t/out" 2>&1; then echo "FAIL accepted manifest with $fault_kind state"; exit 1; fi
 done

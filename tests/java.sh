@@ -10,7 +10,7 @@ work=$(mktemp -d "$PWD/tests/java-tests.XXXXXX")
 trap 'rc=$?; rm -rf "$work"; exit $rc' EXIT
 javac -encoding UTF-8 -nowarn --release 8 -d "$work" \
     shared/src/kr/gen5w/diag/*.java app/src/kr/gen5w/ui/RecoveryStatus.java \
-    app/src/kr/gen5w/hud/*.java app/src/kr/gen5w/core/StockFlag.java app/src/kr/gen5w/core/HudSwitch.java app/src/kr/gen5w/ui/LogTranslator.java app/src/kr/gen5w/ui/I18n.java app/src/kr/gen5w/ui/ProjectionSettings.java app/src/kr/gen5w/ui/StatusModel.java app/src/kr/gen5w/ui/BoundedLines.java app/src/kr/gen5w/ui/SwitchRequest.java app/test/*Test.java \
+    app/src/kr/gen5w/hud/*.java app/src/kr/gen5w/map/*.java app/src/kr/gen5w/core/StockFlag.java app/src/kr/gen5w/core/HudSwitch.java app/src/kr/gen5w/ui/LogTranslator.java app/src/kr/gen5w/ui/I18n.java app/src/kr/gen5w/ui/ProjectionSettings.java app/src/kr/gen5w/ui/StatusModel.java app/src/kr/gen5w/ui/BoundedLines.java app/src/kr/gen5w/ui/SwitchRequest.java app/test/*Test.java \
     packages/wireless-bridge/src/kr/gen5w/wireless/WirelessSession.java \
     packages/wireless-bridge/src/kr/gen5w/wireless/BtRelaySession.java \
     packages/wireless-bridge/src/kr/gen5w/wireless/BtRelayPipe.java \
@@ -78,4 +78,11 @@ PY=$(command -v python3 || command -v python)
 java -cp "$work" AaWireFrameTest
 java -cp "$work" AaNavigationParserTest
 java -cp "$work" AaNavigationStateTest
+java -cp "$work" Iap2WireLaneParserTest
 java -cp "$work" StockTurnTest
+java -cp "$work" StockIdleLaneMergerTest
+java -cp "$work" CompactMapPackReaderTest
+java -cp "$work" HafMapReaderTest
+java -cp "$work" HudMapMatcherTest
+
+java -cp "$work" GuidanceRequestRecoveryTest

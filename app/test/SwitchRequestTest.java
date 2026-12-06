@@ -56,6 +56,16 @@ public final class SwitchRequestTest {
         writer.close();
         check("closed writer projection rejected", !writer.writeProjection(writer.issue(), dir, 10, 30,
                 "12345678-1234-1234-1234-123456789abc", "cp_split", true, "81"));
+        SwitchRequest.Writer flagWriter = new SwitchRequest.Writer();
+        for (String fk : new String[] { "cp_consent", "cp_autolaunch", "cp_display", "drivelog" }) {
+            long s = flagWriter.issue();
+            check("flag key " + fk, flagWriter.writeFlag(s, dir, 10, 30,
+                    "12345678-1234-1234-1234-123456789abc", fk, false)
+                    && read(target).equals("boot=12345678-1234-1234-1234-123456789abc\nexpires=30\n" + fk + "=off\n"));
+        }
+        check("invalid flag key rejected", !flagWriter.writeFlag(flagWriter.issue(), dir, 10, 30,
+                "12345678-1234-1234-1234-123456789abc", "evil", true));
+        flagWriter.close();
         target.delete();
         if (failures != 0) { System.out.println("== SwitchRequest: " + failures + " failed"); System.exit(1); }
         System.out.println("== SwitchRequest: all passed");

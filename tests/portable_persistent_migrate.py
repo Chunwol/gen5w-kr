@@ -375,6 +375,29 @@ class PersistentMigrationTest(unittest.TestCase):
             "etc/permissions/wireless.xml",
         ])
 
+    def test_migrates_native_lane_with_immutable_original(self):
+        target = '/system/lib/libiap2session.so'
+        original = b'stock-native-lane\x02\x52'
+        applied = b'stock-native-lane\x04\x52'
+        self._write(self.system / 'lib/libiap2session.so', original)
+        self._write(self.stock / target.lstrip('/'), original)
+        self._write(self.data / 'overlay/files/lane.so', applied)
+        with self.stock_index.open('a') as stream:
+            stream.write(target + '|' + self.digest(original) + '|0|0|644|system_file\n')
+        with self.manifest.open('a') as stream:
+            stream.write('lane|/data/overlay/files/lane.so|' + target + '|'
+                         + self.digest(applied) + '|0|0|644|static\n')
+        labels_path = self.root / '.labels.json'
+        labels = json.loads(labels_path.read_text())
+        labels[str(self.system / 'lib/libiap2session.so')] = 'system_file'
+        labels_path.write_text(json.dumps(labels))
+        result = self.run_migration()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual((self.system / 'lib/libiap2session.so').read_bytes(), applied)
+        self.assertEqual(self.backup(target).read_bytes(), original)
+        self.assertIn(target, self.read_recovery_rows())
+        self.assert_no_external_actions()
+
     def test_migrates_bootguard_qb_runtime_with_immutable_original(self):
         target = "/system/etc/qb_runtime.sh"
         original = b"#!/system/bin/sh\n# stock\n"

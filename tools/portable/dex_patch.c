@@ -1,4 +1,5 @@
 #include "dex_patch.h"
+#include "sha256.h"
 #include <stdint.h>
 #include <string.h>
 #define MAX 65536u
@@ -947,6 +948,20 @@ int dex_patch(const char *kind, unsigned char *data, size_t size) {
   base = 0;
   len = size;
   d = data;
+  if (!strcmp(kind, "lane")) {
+    char digest[65];
+    /* V039 stock libiap2session.so: the LaneGuidanceInformation entry is
+     * misregistered as 0x5202.  Keep the maneuver entry immediately before
+     * it (0x30c64) untouched; only this exact two-byte field is eligible. */
+    sha256(data, size, digest);
+    digest[64] = 0;
+    if (strcmp(digest, "910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2") ||
+        size < 0x30c88 || r32(0x30c7c) != 0x26f2f ||
+        r32(0x30c80) != 0x5202 || r32(0x30c84) != 0x26c26)
+      return 0;
+    w16(0x30c80, 0x5204);
+    return !bad && r16(0x30c80) == 0x5204;
+  }
   if (size < 112)
     return 0;
   if (!memcmp(data, "dey\n036\0", 8)) {

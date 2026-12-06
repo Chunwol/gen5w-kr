@@ -36,6 +36,8 @@ public final class AaNavigationParser {
   public int messageId, status=-1;
   public final List<Step> steps=new ArrayList<Step>();
   public long distanceMeters=-1;
+  public long destinationDistanceMeters=-1;
+  public String destination;
   public String currentRoad;
   public boolean clearsGuidance(){return status==0 || status==2;}
   public boolean rerouting(){return status==3;}
@@ -69,9 +71,11 @@ public final class AaNavigationParser {
   while(r.more()){
    int t=r.tag();
    if(id==0x8003 && t==8)out.status=r.integer();
-   else if(id==0x8006 && t==10){if(out.steps.size()>=16)throw new IllegalArgumentException("AA step count");out.steps.add(step(r.child()));}
-   else if(id==0x8007 && t==10){Reader s=r.child();while(s.more()){int st=s.tag();if(st==10)out.distanceMeters=distance(s.child());else s.skip(st);}}
-   else if(id==0x8007 && t==26)out.currentRoad=text(r.child());
+    else if(id==0x8006 && t==10){if(out.steps.size()<16)out.steps.add(step(r.child()));else r.skip(t);}
+    else if(id==0x8006 && t==18)out.destination=text(r.child());
+    else if(id==0x8007 && t==10){Reader s=r.child();while(s.more()){int st=s.tag();if(st==10)out.distanceMeters=distance(s.child());else s.skip(st);}}
+    else if(id==0x8007 && t==18){out.destinationDistanceMeters=distance(r.child());}
+    else if(id==0x8007 && t==26)out.currentRoad=text(r.child());
    else r.skip(t);
   }
   return out;
@@ -82,7 +86,7 @@ public final class AaNavigationParser {
    int t=r.tag();
    if(t==10){Reader m=r.child();while(m.more()){int mt=m.tag();if(mt==8)s.aaType=m.integer();else if(mt==16)s.roundaboutExit=m.integer();else if(mt==24)s.roundaboutAngle=m.integer();else m.skip(mt);}}
    else if(t==18)s.maneuver.desc=text(r.child());
-   else if(t==26){if(s.lanes.lanes.size()>=8)throw new IllegalArgumentException("AA lane count");s.lanes.lanes.add(lane(r.child(),s.lanes.lanes.size()));}
+    else if(t==26){if(s.lanes.lanes.size()<8)s.lanes.lanes.add(lane(r.child(),s.lanes.lanes.size()));else r.skip(t);}
    else if(t==34){Reader road=r.child();while(road.more()){int rt=road.tag();if(rt==10){String name=road.string();if(s.maneuver.afterRoad==null)s.maneuver.afterRoad=name;}else road.skip(rt);}}
    else r.skip(t);
   }
@@ -91,25 +95,24 @@ public final class AaNavigationParser {
  private static GuidanceParser.Lane lane(Reader r,int index){
   GuidanceParser.Lane lane=new GuidanceParser.Lane();lane.index=index;lane.status=1;
   List<Integer> a=new ArrayList<Integer>(), h=new ArrayList<Integer>();
-  while(r.more()){int t=r.tag();if(t!=10){r.skip(t);continue;}Reader d=r.child();int shape=0;boolean rec=false;
+   while(r.more()){int t=r.tag();if(t!=10){r.skip(t);continue;}if(a.size()>=3){r.skip(t);continue;}Reader d=r.child();int shape=0;boolean rec=false;
    while(d.more()){int dt=d.tag();if(dt==8)shape=d.integer();else if(dt==16)rec=d.varint()!=0;else d.skip(dt);}
-   if(a.size()>=3)throw new IllegalArgumentException("AA lane direction count");
    int angle=shape==1?0:shape==2?-45:shape==3?45:shape==4?-90:shape==5?90:shape==6?-135:shape==7?135:shape==8?-180:shape==9?180:Integer.MIN_VALUE;
-   a.add(angle);if(rec)h.add(angle);
+    if(angle!=Integer.MIN_VALUE){a.add(angle);if(rec)h.add(angle);}
   }
   lane.angles=ints(a);lane.highlights=ints(h);return lane;
  }
  private static int[] ints(List<Integer> x){int[] a=new int[x.size()];for(int i=0;i<a.length;i++)a[i]=x.get(i);return a;}
  private static void map(Step s){
-  Maneuver m=s.maneuver;m.drivingSide=0;m.junctionType=0;m.exitAngle=0;
+   Maneuver m=s.maneuver;m.drivingSide=0;m.junctionType=0;m.exitAngle=Maneuver.UNKNOWN_ANGLE;
   switch(s.aaType){
-   case 2:case 36:m.type=3;break;
-   case 3:case 5:m.type=49;m.exitAngle=-45;break;
-   case 4:case 6:m.type=50;m.exitAngle=45;break;
-   case 7:m.type=1;m.exitAngle=-90;break;
-   case 8:m.type=2;m.exitAngle=90;break;
-   case 9:m.type=47;m.exitAngle=-135;break;
-   case 10:m.type=48;m.exitAngle=135;break;
+   case 1:case 2:case 36:m.type=3;break;
+    case 3:case 5:m.type=49;break;
+    case 4:case 6:m.type=50;break;
+    case 7:m.type=1;break;
+    case 8:m.type=2;break;
+    case 9:m.type=47;break;
+    case 10:m.type=48;break;
    case 11:m.type=4;m.exitAngle=Maneuver.UNKNOWN_ANGLE;break;
    case 12:m.type=4;m.drivingSide=1;m.exitAngle=Maneuver.UNKNOWN_ANGLE;break;
    case 13:case 15:case 17:case 19:m.type=9;break;
@@ -122,7 +125,14 @@ public final class AaNavigationParser {
    // Stock GPM shows MERGE as straight ahead (65).
    case 27:case 28:case 29:m.type=3;break;
    // ROUNDABOUT_ENTER/EXIT without an exit: straight ahead unless a previous exit is kept.
-   case 30:case 31:m.type=3;break;
+    case 30:case 31:m.type=3;break;
+    case 38:case 47:case 48:case 49:case 50:m.type=37;break;
+    case 43:case 44:case 45:case 46:
+     m.type=3;m.junctionType=1;m.drivingSide=(s.aaType==43||s.aaType==44)?1:0;
+     m.roundaboutExit=s.roundaboutExit;
+     m.exitAngle=(s.roundaboutAngle==Maneuver.UNKNOWN_ANGLE||s.roundaboutAngle<=0||s.roundaboutAngle>360)
+       ?Maneuver.UNKNOWN_ANGLE:(m.drivingSide==1?(s.roundaboutAngle+180)%360:((180-s.roundaboutAngle)%360+360)%360);
+     break;
    case 32:case 33:case 34:case 35:{
     boolean cw=s.aaType==32 || s.aaType==33;
     m.type=3;
@@ -140,12 +150,23 @@ public final class AaNavigationParser {
    default:m.type=-1;
   }
  }
- private static String text(Reader r){String value=null;while(r.more()){int t=r.tag();if(t==10)value=r.string();else r.skip(t);}return value;}
+  private static String text(Reader r){String value=null;while(r.more()){int t=r.tag();if(t==10){String x=r.string();if(value==null&&!x.isEmpty())value=x;}else r.skip(t);}return value;}
  private static long distance(Reader r){
   long raw=-1;String display=null;int unit=0;
   while(r.more()){int t=r.tag();if(t==8)raw=r.integer();else if(t==18)display=r.string();else if(t==24)unit=r.integer();else r.skip(t);}
   if(raw>=0)return raw;
-  if(display==null || !display.matches("[0-9]+(?:\\.[0-9]+)?"))return -1;
+   if(display==null)return -1;
+   // AA phones use both decimal commas and thousands separators.  A comma
+   // followed by exactly three digits is a grouped integer (1,200), while a
+   // shorter fractional part (1,5) is decimal.  Never silently turn 1,200 m
+   // into 1.2 m.
+   if (display.indexOf(',') >= 0 && display.indexOf('.') < 0) {
+    int comma=display.lastIndexOf(',');
+    int tail=display.length()-comma-1;
+    if (tail==3 && comma>0) display=display.replace(",", "");
+    else display=display.replace(',', '.');
+   }
+   if(!display.matches("[0-9]+(?:\\.[0-9]+)?"))return -1;
   double scale=unit==1?1:unit==2||unit==3?1000:unit==4||unit==5?1609.344:unit==6?0.3048:unit==7?0.9144:0;
   if(scale==0)return -1;
   try{double value=Double.parseDouble(display)*scale;return Double.isNaN(value)||Double.isInfinite(value)||value>Integer.MAX_VALUE?-1:Math.round(value);}catch(NumberFormatException e){return -1;}

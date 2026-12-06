@@ -23,7 +23,8 @@ start-host|stop-host|start-core|stop-core)
   touch "$ACTIONS/core-start-entered"
   while [ ! -f "$ACTIONS/release-core-start" ]; do sleep .02; done
  fi;;
-host-ready|broker-ready|wireless-admit) :;;
+host-ready) [ ! -f "$ACTIONS/host-dead" ];;
+broker-ready|wireless-admit) :;;
 wireless-enabled) [ ! -f "$ACTIONS/wireless-off" ];;
 pause)
  if [ -f "$ACTIONS/hold" ]; then sleep 0.05
@@ -193,6 +194,36 @@ rc=0; wait "$runner" || rc=$?
 grep -q '|runtime health lost$' "$t/root/data/local/gen5w-portable/boot/health-lost"
 grep -qx stop-host "$ACTIONS/events"
 echo 'PASS post-ready runtime health failure records evidence for the controller and cleans owned services'
+
+# Transient health blips (<5 ticks) must recover without tearing down the session.
+rm -f "$ACTIONS/events" "$ACTIONS/notready" "$t/root/data/local/gen5w-portable/boot/health-lost"
+run run > "$ACTIONS/transient-health.log" 2>&1 & runner=$!
+for n in {1..100}; do [ ! -f "$state/ready" ] || break; sleep .02; done
+[ -f "$state/ready" ]
+touch "$ACTIONS/notready"; sleep 0.08; rm -f "$ACTIONS/notready"
+sleep 0.15
+kill -0 "$runner" 2>/dev/null || { cat "$ACTIONS/transient-health.log"; echo 'FAIL transient health blip killed session'; exit 1; }
+[ ! -f "$t/root/data/local/gen5w-portable/boot/health-lost" ] || { echo 'FAIL transient blip latched health-lost'; exit 1; }
+run stop; wait "$runner" 2>/dev/null || :
+echo 'PASS transient health blip recovers without ending the session'
+
+# Host exit performs bounded restarts (3 retries -> 4 total start-host) before latching.
+rm -f "$ACTIONS/events" "$ACTIONS/host-dead" "$t/root/data/local/gen5w-portable/boot/health-lost"
+: > "$ACTIONS/events"
+touch "$ACTIONS/host-dead"
+# First start_host uses wait loop up to 90 ticks, so start healthy first, then drop host-ready.
+rm -f "$ACTIONS/host-dead"
+run run > "$ACTIONS/host-recover.log" 2>&1 & runner=$!
+for n in {1..100}; do [ ! -f "$state/ready" ] || break; sleep .02; done
+[ -f "$state/ready" ]
+# Inject transient host-dead long enough for one restart (2 miss ticks), then restore host-ready.
+touch "$ACTIONS/host-dead"
+for n in {1..100}; do [ "$(grep -c '^start-host$' "$ACTIONS/events")" -ge 2 ] && break; sleep .02; done
+rm -f "$ACTIONS/host-dead"
+[ "$(grep -c '^start-host$' "$ACTIONS/events")" -ge 2 ] || { cat "$ACTIONS/host-recover.log"; echo 'FAIL host exit was not restarted'; exit 1; }
+kill -0 "$runner" 2>/dev/null || { echo 'FAIL host recovery killed session after bounded restart'; exit 1; }
+run stop; wait "$runner" 2>/dev/null || :
+echo 'PASS host exit triggers bounded restart and keeps session alive'
 
 # Opening Manager without a foreground session must not wedge disable/update.
 rm -f "$state/epoch" "$state/ready" "$state/owner"

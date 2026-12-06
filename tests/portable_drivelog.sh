@@ -3,7 +3,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d)
-trap 'rc=$?; rm -rf "$W"; exit $rc' EXIT
+trap 'rc=$?; chmod -R u+w "$W" 2>/dev/null || :; rm -rf "$W"; exit $rc' EXIT
 fail() { echo "FAIL $1"; exit 1; }
 ok() { echo "PASS $1"; }
 command -v mksh >/dev/null 2>&1 || { echo 'SKIP portable drive log: mksh missing'; exit 0; }
@@ -21,7 +21,7 @@ ln -s ../../devices/platform/soc/usb1/1-1/host0/target0:0:0/block/sda/sda1 "$SYS
 printf 'MAJOR=8\nMINOR=1\nDEVNAME=sda1\nDEVTYPE=partition\nPARTN=1\n' > "$SYS/devices/platform/soc/usb1/1-1/host0/target0:0:0/block/sda/sda1/uevent"
 printf '/dev/block/vold/8:1 %s vfat rw,relatime 0 0\n' "$USB" > "$MOUNTS"
 printf '100.00 1.00\n' > "$W/uptime"
-printf '#!/bin/sh\necho 1\n' > "$W/getprop"
+printf '#!/bin/sh\n[ "$1" = sys.boot_completed ] && echo 1\n' > "$W/getprop"
 printf '#!/bin/sh\necho "Filesystem Size Used Free Blksize"\necho "$1 14G 1G 13G 4096"\n' > "$W/df"
 printf '#!/bin/sh\nfor a in "$@"; do case "$a" in "Gen5W KR: "*) echo "$a" >> "%s";; esac; done\n' "$W/toasts" > "$W/am"
 # -v time format, as on the unit.
@@ -46,6 +46,10 @@ echo "11-26 10:00:00.807 D/ModeManagerService( 6666): setMode deviceName=private
 echo "11-26 10:00:00.808 V/ModeManagerService( 6666): ChangeModeAndBroadcast() Mode(1->115)"
 echo "11-26 10:00:00.809 D/ModeManagerService( 6666): task-stack polling"
 echo "11-26 10:00:00.810 D/ModeManagerService( 6666): splitscreen status : true 1"
+case " $* " in *' libc:F '*) echo '11-26 10:00:00.811 F/libc( 6666): Fatal signal 11 (SIGSEGV) at 0x00000000';; esac
+case " $* " in *' DEBUG:I '*) echo '11-26 10:00:00.812 I/DEBUG( 7777): backtrace: #00 pc 00001234 libgen5whook.so';; esac
+case " $* " in *' ActivityManager:I '*) echo '11-26 10:00:00.813 I/ActivityManager( 8888): Process com.daudio.app.dipo (pid 6666) has died';; esac
+case " $* " in *' lowmemorykiller:I '*) echo '11-26 10:00:00.814 I/lowmemorykiller( 9999): Killing com.daudio.app.dipo';; esac
 
 sleep 3
 EOF
@@ -76,6 +80,10 @@ grep -q 'deviceName=private' "$D/wire-00.log" || fail 'mode lines kept unfiltere
 grep -qx 'D1|99999999|1|40|7|1|0|0|0|0' "$D/drive-00.log" || fail 'finalize event accepted'
 grep -qx 'D1|99999999|1|41|8|1|99999998|2|7|0' "$D/drive-00.log" || fail 'handover event accepted'
 grep -q 'FATAL EXCEPTION'  "$D/wire-00.log" || fail 'crash line kept'
+grep -q 'Fatal signal 11' "$D/wire-00.log" || fail 'native fatal signal requested and kept'
+grep -q 'backtrace: #00 pc' "$D/wire-00.log" || fail 'native backtrace requested and kept'
+grep -q 'has died' "$D/wire-00.log" || fail 'process death requested and kept'
+grep -q 'Killing com.daudio.app.dipo' "$D/wire-00.log" || fail 'low memory death requested and kept'
 grep -q '00:11:22:33:44:55' "$D/wire-00.log" || fail 'MAC address line kept (no privacy filter)'
 grep -qi 'title=' "$D/wire-00.log" || fail 'media title line kept'
 grep -qi 'ssid' "$D/wire-00.log" || fail 'SSID line kept'
@@ -105,6 +113,14 @@ run timeout 6 mksh "$PKG/service.sh" > "$W/service.log" 2>&1 || true
 rm -f "$USB/GEN5W-LOG-OFF"
 ok 'GEN5W-LOG-OFF turns the log off for that USB'
 
+# 4b. UI marker gen5wkr.ui-drivelog-off turns the log off cleanly too.
+rm -rf "$D" "$W/toasts"
+: > "$W/data/nemesis/gen5wkr.ui-drivelog-off"
+run timeout 5 mksh "$PKG/service.sh" > "$W/service.log" 2>&1 || true
+[ ! -e "$D" ] || fail 'ui-drivelog-off wrote log dir'
+rm -f "$W/data/nemesis/gen5wkr.ui-drivelog-off"
+ok 'gen5wkr.ui-drivelog-off turns the log off'
+
 # 5. No USB mounted: silent wait, no toast.
 : > "$MOUNTS"
 run timeout 6 mksh "$PKG/service.sh" > "$W/service.log" 2>&1 || true
@@ -122,4 +138,16 @@ if [ -r /proc/sys/kernel/random/boot_id ]; then
     [ ! -e "$D" ] || fail 'held install: nothing written'
     ok 'install hold defers the service'
 fi
+
+# 7. Unmount or read-only remount during shutdown must not spam stderr or trigger the write-error toast.
+rm -rf "$D" "$W/toasts" "$W/data/nemesis/gen5wkr.noreboot" "$W/data/nemesis/gen5wkr.install-hold"
+printf '/dev/block/vold/8:1 %s vfat ro,relatime 0 0\n' "$USB" > "$MOUNTS"
+chmod 555 "$USB"
+run timeout 5 mksh "$PKG/service.sh" > "$W/service.log" 2>&1 || true
+chmod 755 "$USB"
+! grep -q "can't create\|Permission denied" "$W/service.log" || fail "raw shell error leaked on RO USB: $(cat "$W/service.log")"
+! grep -q "USB에 쓸 수 없음" "${W}/toasts" 2>/dev/null || fail "RO USB triggered spurious write-error toast"
+grep -q 'stopped: USB mounted read-only' "$W/service.log" || fail "RO USB stop note missing: $(cat "$W/service.log")"
+ok 'read-only USB stops quietly without spurious shell stderr or toast'
+
 echo 'portable drive log: all tests passed'

@@ -18,6 +18,9 @@ assert 'ClusterIcon.refineManeuver(second, road, null)' not in source, 'AA next 
 # Stock/unknown ownership must drop the AA tunnel request together with the AA route cache.
 assert 'if (!allowed) yieldToStock(next == StockGuidance.ACTIVE);' in source, 'refreshOwnership must yield AA PE_00 state to stock'
 assert 'maintainTunnelPe00();\n        io.postDelayed(this, 1000);' in source, 'outputRetry must maintain PE_00'
+assert 'session.expireStale(now())' in source, 'outputRetry must expire stale CarPlay guidance'
+assert 'session.recordActivity(now());' in source, 'notify must record CarPlay activity'
+assert 'NOTI_LIMIT_MAX_RESEND = 53' in source, 'notify must clear stalled iAP2 LinkMaxResend (53)'
 assert 'new StockTurn.Frame(0, 0, 0, 0, false)' not in source, 'clear must use TBT_DISPLAY_IDLE=8, not 0'
 
 def method(signature):
@@ -36,11 +39,11 @@ methods = '\n'.join(method(sig) for sig in [
     'private boolean sendTunnelPe00(', 'private boolean syncAaTunnel(',
     'private boolean applyTunnelPe00()', 'private boolean syncCarPlayTunnel(',
     'private void maintainTunnelPe00()', 'private void yieldAaToCarPlay()',
-    'private void finalTunnelClear()', 'private void shutdownOutputs()', 'private void yieldToStock(',
+    'private void finalTunnelClear()', 'private void shutdownOutputs()', 'private void yieldToStock(', 'private int smoothOwnership(',
     'private void flushAaClear()', 'private void renderAaTbt(', 'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel) {',
     'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel, final Maneuver maneuver) {',
     'private void renderAaLaneNow(byte[] frame)', 'private void renderAaLane(', 'private void writeAaLanes(', 'private void writeAaRoute()',
-    'private void retryAaOutput()', 'private void expireAaRoute()'])
+    'private void retryAaOutput()', 'private void expireAaRoute()']).replace('kr.gen5w.diag.DebugTrace', 'DebugTrace')
 # The production route cache and stock turn builder, nested so the harness stays self-contained.
 cache = (root/'app/src/kr/gen5w/hud/AaRouteCache.java').read_text(encoding='utf-8')
 cache = cache[cache.index('public final class AaRouteCache'):].replace('public final class', 'static final class', 1)
@@ -107,6 +110,7 @@ public class CoreLifecycleTest {
     static class TurnFrame {
         static final int ICON_STRAIGHT = 0x41, TBT_DISPLAY_IDLE = 8, DIST_ERR_OK = 0, DIST_ERR_UNKNOWN = -3, SCALE_METER = 0, BAR_ERR_OK = 0, BAR_ERR_INVALID = -1;
         static final long FAR_STRAIGHT_THRESHOLD_M = Long.MAX_VALUE;
+        static long farStraightThresholdMeters() { return FAR_STRAIGHT_THRESHOLD_M; }
         static byte[] clear() { return null; }
         static byte[] encode(int[] icons, String road) { return null; }
         static int effectiveIcon(int icon, long d) { return icon > 0 && d > FAR_STRAIGHT_THRESHOLD_M ? ICON_STRAIGHT : icon; }
@@ -122,6 +126,7 @@ public class CoreLifecycleTest {
         static int tbtBarGraphError(int icon, long d, boolean near) { return (icon <= 0 || !near || d < 0) ? BAR_ERR_INVALID : BAR_ERR_OK; }
     }
     static class Session {
+        static final long STOCK_IDLE_LANE_FALLBACK_DELAY_MS = 8000L;
         boolean active; int retries;
         boolean hasPhoneRoute() { return active; }
         void invalidateOutput() {}
@@ -129,7 +134,15 @@ public class CoreLifecycleTest {
         int disconnects; void disconnect() { disconnects++; }
         void setOutputAllowed(boolean value) {}
     }
+    static class NotificationEpoch { long ticket() { return 1L; } }
+    static class DebugTrace { static void event(String c, long a, long b) {} }
+    static class StockGuidance { static final int UNKNOWN = -1, IDLE = 0, ACTIVE = 1; }
+    static final int UNKNOWN_YIELD_THRESHOLD = 3;
+    boolean stopping;
+    int lastConfirmedOwner = StockGuidance.UNKNOWN, unknownStreak = 0;
+    NotificationEpoch epoch = new NotificationEpoch();
     Handler io = new Handler(); Session session = new Session();
+    static class GuidanceSession { static final long STOCK_IDLE_LANE_FALLBACK_DELAY_MS = 8000L; }
     AaRouteCache aaRoute = new AaRouteCache();
     { aaRoute.setOutputAllowed(true); }
     { NavigationCluster.reset(); }
@@ -150,6 +163,12 @@ public class CoreLifecycleTest {
     boolean aaClearPending, mediaOsdActive, allowed=true;
     boolean cpStockNear, aaStockNear; String cpNearManeuverKey, aaNearManeuverKey;
     long cpNearGuideDist, aaNearGuideDist;
+    long aaPhoneLaneAtMs = -1L, lastStockIdleLaneMs = -1L;
+    boolean mapMatchEnabled = true, stockIdleLaneEnabled = true, hafLaneEnabled = true;
+    byte[] lastMapMatchedLanes;
+    String lastMapMatchedRoadName = "";
+    String resolveMapMatchedRoadFallback() { return lastMapMatchedRoadName == null ? "" : lastMapMatchedRoadName; }
+    StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) { return base; }
     boolean pe00Missing, phoneTunnelSent;
     long lastPe00Bucket = Long.MIN_VALUE, lastPe00Ms = Long.MIN_VALUE;
     boolean cpTunnelWant, aaTunnelWant;
@@ -206,6 +225,14 @@ public class CoreLifecycleTest {
         check(r.shared.lastIcon==StockTurn.DISPLAY_TURN, "AA hysteresis holds near at 500m");
         r.renderAaTbt(66,65,600,"near-road");
         check(r.shared.lastIcon==66 && r.shared.lastSideStreet==0 && r.shared.lastBarErr==-1 && r.shared.lastBarLevel==0, "AA hysteresis exits to far icon at 600m with barErr=-1");
+        // Near-view baseline expands if the same maneuver jumps up in distance (e.g. 10m -> 200m).
+        CoreLifecycleTest expand = new CoreLifecycleTest(); expand.allowed = true;
+        expand.renderAaTbt(66, 0, 10, "same-road");
+        check(expand.shared.lastBarLevel == 100 && expand.aaNearGuideDist == 10L, "initial small near entry anchors baseline at 10m");
+        expand.renderAaTbt(66, 0, 200, "same-road");
+        check(expand.shared.lastBarLevel == 100 && expand.aaNearGuideDist == 200L, "larger distance within near view expands baseline to 200m");
+        expand.renderAaTbt(66, 0, 100, "same-road");
+        check(expand.shared.lastBarLevel == 50, "subsequent approach drains against expanded 200m baseline");
 
         // A turn with no update for EXPIRE_MS is cleared as if it had ended.
         CoreLifecycleTest x=new CoreLifecycleTest(); x.clock=1000;
@@ -305,6 +332,15 @@ public class CoreLifecycleTest {
         check(!unk.cpStockNear && unk.cpNearManeuverKey==null && unk.cpNearGuideDist==0L
                 && !unk.aaStockNear && unk.aaNearManeuverKey==null && unk.aaNearGuideDist==0L,
                 "confirmed STOCK owner must reset near-view gauge baselines");
+        CoreLifecycleTest sm = new CoreLifecycleTest();
+        check(sm.smoothOwnership(StockGuidance.UNKNOWN) == StockGuidance.UNKNOWN, "cold start UNKNOWN stays fail-closed");
+        check(sm.smoothOwnership(StockGuidance.IDLE) == StockGuidance.IDLE, "IDLE confirmed");
+        check(sm.smoothOwnership(StockGuidance.UNKNOWN) == StockGuidance.IDLE, "1st transient UNKNOWN smoothed");
+        check(sm.smoothOwnership(StockGuidance.UNKNOWN) == StockGuidance.IDLE, "2nd transient UNKNOWN smoothed");
+        check(sm.smoothOwnership(StockGuidance.UNKNOWN) == StockGuidance.UNKNOWN, "3rd consecutive UNKNOWN yields");
+        check(sm.smoothOwnership(StockGuidance.IDLE) == StockGuidance.IDLE, "IDLE re-confirmed");
+        check(sm.smoothOwnership(StockGuidance.ACTIVE) == StockGuidance.ACTIVE, "STOCK ACTIVE yields immediately");
+        check(sm.smoothOwnership(StockGuidance.UNKNOWN) == StockGuidance.UNKNOWN, "UNKNOWN after ACTIVE stays fail-closed");
         System.out.println("PASS Core lifecycle: stock ownership, deferred AA clear, CarPlay preservation, AA retry, expiry, and PE_00");
     }
 '''

@@ -22,15 +22,25 @@ public final class GuidanceSession {
     public interface TimeSink extends DestinationSink { boolean timeRemaining(long seconds); }
     /** Optional: auxiliary tunnel HVAC/ADASIS signal (PE_00). Clear is emitted only after an active tunnel was sent. */
     public interface TunnelSink extends TimeSink { boolean tunnel(boolean active, long distanceMeters); }
+    public interface Clock { long nowMs(); }
     public static final int STATE_LOCATING = 4;
     /** Maximum hold across tunnel/underpass GPS loss before clearing cluster/HUD output. */
     public static final long LOCATING_GRACE_MS = 60000L;
+    /** Clear an unclosed CarPlay route when DiPO stops delivering 0x78/0x79/0x7a updates. */
+    public static final long STALE_ROUTE_EXPIRE_MS = 180000L;
     public static final long TUNNEL_MAX_DISTANCE_M = 1000L;
+    public static final long STOCK_IDLE_LANE_FALLBACK_DELAY_MS = 8000L;
+    public static final long STOCK_IDLE_LANE_EXPIRE_MS = 15000L;
+    private static final Clock DEFAULT_CLOCK = new Clock() {
+        public long nowMs() { return System.nanoTime() / 1000000L; }
+    };
     private final Sink sink;
+    private final Clock clock;
     private boolean outputAllowed = true;
     private boolean holdingLocating;
     private boolean phoneRoute;
     private long locatingSinceMs = -1L;
+    private long lastActivityMs = -1L;
     private final Map<Long, Maneuver> maneuvers = new LinkedHashMap<Long, Maneuver>();
     private int component = -1, state = -1;
     private String source;
@@ -54,8 +64,16 @@ public final class GuidanceSession {
     private String destination = "", sentDestination;
     private long timeLeft = -1, sentTimeMinute = Long.MIN_VALUE, timeLeftAtMs = System.currentTimeMillis();
     private int sentIcon = Integer.MIN_VALUE, sentSecondIcon = Integer.MIN_VALUE;
+    private long lastPhoneLaneAtMs = -1L;
+    private byte[] stockIdleLanes;
+    private long stockIdleLaneAtMs = -1L;
+    private long phoneRouteStartedAtMs = -1L;
 
-    public GuidanceSession(Sink sink) { this.sink = sink; }
+    public GuidanceSession(Sink sink) { this(sink, DEFAULT_CLOCK); }
+    public GuidanceSession(Sink sink, Clock clock) {
+        this.sink = sink;
+        this.clock = clock != null ? clock : DEFAULT_CLOCK;
+    }
     /** Yield without emitting clears; retain only the latest desired CarPlay data. */
     public void setOutputAllowed(boolean allowed) {
         if (outputAllowed == allowed) return;
@@ -81,6 +99,7 @@ public final class GuidanceSession {
                 if (victim != null) laneSets.remove(victim);
             }
             laneSets.put(key(next.component,next.index), next);
+            lastPhoneLaneAtMs = clock.nowMs();
             if (component >= 0) renderLanes();
         }
     }
@@ -122,7 +141,14 @@ public final class GuidanceSession {
             state = update.state;
             // Route ownership is independent of a selected/loaded turn. States 4/5 are
             // locating/rerouting; only retain a previously established route there.
-            if (isNavigating(state)) phoneRoute = true;
+            if (isNavigating(state)) {
+                if (!phoneRoute) {
+                    phoneRouteStartedAtMs = clock.nowMs();
+                    stockIdleLanes = null;
+                    stockIdleLaneAtMs = -1L;
+                }
+                phoneRoute = true;
+            }
             else if (state != STATE_LOCATING && state != 5) phoneRoute = false;
             if (isNavigating(state)) {
                 holdingLocating = false;
@@ -193,12 +219,34 @@ public final class GuidanceSession {
         // Expire stale maneuver output, not route totals, ownership or the route's maneuver list.
         render();
     }
+    /** Record live iAP2 route activity so expireStale can bound an abrupt DiPO crash. */
+    public void recordActivity(long nowMs) {
+        if (nowMs >= 0L) lastActivityMs = nowMs;
+    }
+    /** Clears active CarPlay guidance if no 0x78/0x79/0x7a activity arrives within STALE_ROUTE_EXPIRE_MS. */
+    public boolean expireStale(long nowMs) {
+        if (!phoneRoute && !isDisplayActive()) {
+            lastActivityMs = -1L;
+            return false;
+        }
+        if (lastActivityMs < 0L || nowMs < lastActivityMs) {
+            lastActivityMs = nowMs;
+            return false;
+        }
+        if (nowMs - lastActivityMs < STALE_ROUTE_EXPIRE_MS) return false;
+        disconnect();
+        return true;
+    }
     public void disconnect() {
         phoneRoute = false;
         component = -1; state = -1; source = null;
-        holdingLocating = false; locatingSinceMs = -1L;
+        holdingLocating = false; locatingSinceMs = -1L; lastActivityMs = -1L;
         current = new int[0]; maneuvers.clear();
         clearLaneState();
+        lastPhoneLaneAtMs = -1L;
+        phoneRouteStartedAtMs = -1L;
+        stockIdleLanes = null;
+        stockIdleLaneAtMs = -1L;
         distance = -1; remaining = -1; destination = ""; timeLeft = -1;
         emit(TurnFrame.clear());
         emitLanes(LaneFrame.clear());
@@ -209,12 +257,11 @@ public final class GuidanceSession {
         emitTunnel(false, -1L);
     }
     private void render() {
-        renderLanes();
         boolean active = isDisplayActive();
         Maneuver selected = current.length == 0 ? null : maneuvers.get(key(component,current[0]));
         int rawIcon = active ? ClusterIcon.of(selected) : ClusterIcon.NONE;
         int selectedIcon = TurnFrame.effectiveIcon(rawIcon, distance);
-        boolean farStraight = rawIcon > 0 && distance > TurnFrame.FAR_STRAIGHT_THRESHOLD_M;
+        boolean farStraight = rawIcon > 0 && distance > TurnFrame.farStraightThresholdMeters();
         int secondIcon = ClusterIcon.NONE;
         if (!farStraight && active && current.length > 1) {
             Maneuver second = maneuvers.get(key(component, current[1]));
@@ -223,6 +270,7 @@ public final class GuidanceSession {
         int firstCode = selectedIcon < 0 ? 0 : selectedIcon;
         int secondCode = secondIcon < 0 ? 0 : secondIcon;
         emitTbt(active ? selected : null, firstCode, secondCode, selectedIcon < 0 ? -1 : distance);
+        renderLanes();
         emitRemaining(phoneRoute ? remaining : -1);
         emitDestination(phoneRoute ? destination : "");
         emitTime(phoneRoute ? timeLeft : -1);
@@ -326,13 +374,44 @@ public final class GuidanceSession {
     private void clearLaneSelection() {
         laneIndex = -1; laneTotal = -1; laneVisible = false; laneVisibleExplicit = false;
     }
-    private void renderLanes() {
-        if (!isDisplayActive() || !laneVisible || laneIndex < 0 || laneTotal == 0) {
-            emitLanes(LaneFrame.clear()); return;
+    /** Accept a passive 81-byte 0xF1 stock lane frame recorded while phone guidance holds the cluster. */
+    public void onStockIdleLane(byte[] frame, long nowMs) {
+        if (!StockIdleLaneMerger.isValidStockIdleFrame(frame)) return;
+        if (phoneRouteStartedAtMs >= 0L && nowMs < phoneRouteStartedAtMs) return;
+        if ((frame[1] & 0xff) == 0) {
+            stockIdleLanes = null;
+            stockIdleLaneAtMs = -1L;
+            if (isDisplayActive()) renderLanes();
+            return;
         }
+        stockIdleLanes = frame.clone();
+        stockIdleLaneAtMs = nowMs;
+        if (isDisplayActive()) renderLanes();
+    }
+    private void renderLanes() {
         Maneuver first = current.length == 0 ? null : maneuvers.get(key(component,current[0]));
         int laneIcon = TurnFrame.effectiveIcon(ClusterIcon.of(first), distance);
-        emitLanes(LaneFrame.encode(laneSets.get(key(component,laneIndex)), laneIcon));
+        if (isDisplayActive() && laneVisible && laneIndex >= 0 && laneTotal != 0) {
+            GuidanceParser.Lanes set = laneSets.get(key(component, laneIndex));
+            if (set != null) {
+                lastPhoneLaneAtMs = clock.nowMs();
+                emitLanes(LaneFrame.encode(set, laneIcon));
+                return;
+            }
+        }
+        long nowMs = clock.nowMs();
+        if (isDisplayActive()
+                && stockIdleLanes != null
+                && stockIdleLaneAtMs >= 0L
+                && nowMs - stockIdleLaneAtMs < STOCK_IDLE_LANE_EXPIRE_MS
+                && (lastPhoneLaneAtMs < 0L || nowMs - lastPhoneLaneAtMs >= STOCK_IDLE_LANE_FALLBACK_DELAY_MS)) {
+            byte[] merged = StockIdleLaneMerger.mergeWithPhoneTurn(stockIdleLanes, laneIcon, first);
+            if (merged != null) {
+                emitLanes(merged);
+                return;
+            }
+        }
+        emitLanes(LaneFrame.clear());
     }
     private void emitLanes(byte[] frame) {
         desiredLanes = frame;
@@ -367,6 +446,11 @@ public final class GuidanceSession {
         sentManeuverSig = null;
         sentRemaining = Long.MIN_VALUE; sentDestination = null; sentTimeMinute = Long.MIN_VALUE;
         sentTunnelBucket = Long.MIN_VALUE;
+    }
+    /** Re-evaluates and emits the active route with current display preferences. */
+    public void rerender() {
+        invalidateOutput();
+        render();
     }
     private static long key(int component, int index) { return ((long)component << 32) | (index & 0xffffffffL); }
 }

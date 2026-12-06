@@ -93,6 +93,8 @@ printf '%s\n/dev/block/platform/userdata /system/app/HKMC_DiPO.odex ext4 ro,rela
 refuse 'ignored leftover overlay bind' 'overlay target still mounted' restored /data/baseline
 printf '%s\ntmpfs /system/etc/permissions tmpfs ro 0 0\n' "$stock_mounts" > "$t/root/proc/mounts"
 refuse 'ignored leftover permissions bind' 'overlay target still mounted' restored /data/baseline
+printf '%s\n/dev/block/platform/userdata /system/lib/libiap2session.so ext4 ro,relatime 0 0\n' "$stock_mounts" > "$t/root/proc/mounts"
+refuse 'ignored leftover native lane bind' 'overlay target still mounted' restored /data/baseline
 echo "$stock_mounts" > "$t/root/proc/mounts"
 # Interfaces, modules and the hotspot profile are diagnostics: a stock boot may
 # legitimately differ, so they warn instead of rejecting.

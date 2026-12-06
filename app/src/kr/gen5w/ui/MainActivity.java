@@ -68,6 +68,8 @@ public final class MainActivity extends Activity {
     // Switch order: wireless, timer, bluelink, adb. A click shows its new state at once, until the collector confirms it.
     private final String[] pending = new String[4];
     private final long[] pendingAt = new long[4];
+    private final java.util.Map<String, String> pendingFlags = new java.util.HashMap<String, String>();
+    private final java.util.Map<String, Long> pendingFlagAt = new java.util.HashMap<String, Long>();
     private ScrollView scrollView;
     private HorizontalScrollView filterStrip;
     private int filterScrollX;
@@ -333,6 +335,65 @@ public final class MainActivity extends Activity {
         return reported;
     }
 
+    private String effectiveFlag(String key, String reported) {
+        String val = pendingFlags.get(key);
+        Long at = pendingFlagAt.get(key);
+        if (val != null && at != null && SystemClock.elapsedRealtime() - at < PENDING_MS) {
+            if (val.equals(reported)) {
+                pendingFlags.remove(key);
+                pendingFlagAt.remove(key);
+            }
+            return val;
+        }
+        pendingFlags.remove(key);
+        pendingFlagAt.remove(key);
+        return reported;
+    }
+
+    private void flagSwitchRow(LinearLayout page, String name, String help, String locked,
+            final String key, String reported) {
+        final String current = effectiveFlag(key, reported);
+        switchRowView(page, name, help, locked, current, new View.OnClickListener() {
+            public void onClick(View v) {
+                String state = effectiveFlag(key, current);
+                if (!"on".equals(state) && !"off".equals(state)) return;
+                sendFlagRequest(key, !"on".equals(state));
+            }
+        });
+    }
+
+    private void sendFlagRequest(final String key, final boolean targetOn) {
+        if (!model.portable() || !canRequest() || ppPending()) {
+            android.widget.Toast.makeText(this, I18n.t("새 상태를 기다린 뒤 다시 시도하세요."), android.widget.Toast.LENGTH_SHORT).show();
+            load();
+            return;
+        }
+        pendingFlags.put(key, targetOn ? "on" : "off");
+        pendingFlagAt.put(key, SystemClock.elapsedRealtime());
+        final long seq = requests.issue();
+        requestSeq = seq;
+        final String boot = model.bootId();
+        final long expires = SystemClock.elapsedRealtime() / 1000 + 30;
+        final File dir = getFilesDir();
+        new Thread(new Runnable() {
+            public void run() {
+                final boolean ok = requests.writeFlag(seq, dir, SystemClock.elapsedRealtime() / 1000, expires, boot, key, targetOn);
+                handler.post(new Runnable() {
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (!ok) {
+                            pendingFlags.remove(key);
+                            pendingFlagAt.remove(key);
+                        }
+                        render();
+                        load();
+                    }
+                });
+            }
+        }, "gen5w-flag-request").start();
+        render();
+    }
+
     private boolean ppPending() {
         return ProjectionSettings.isPending(
                 ppToken, ppWriteFailed, SystemClock.elapsedRealtime() - ppAskedAt, PP_PENDING_MS, model.projectionResult());
@@ -405,11 +466,22 @@ public final class MainActivity extends Activity {
         String lockMsg = !readable ? "상태를 읽을 수 없어 바꿀 수 없습니다" : busyPp ? "설정을 적용하는 중입니다..." : null;
         switchRow(page, "무선 CarPlay / Android Auto", "무선 연결 담당 서비스를 켜고 끕니다. 유선 연결은 그대로 동작합니다.",
                 wlock != null ? wlock : lockMsg, wireless, 0);
-        section(page, "안내창");
+        section(page, "안내창 · 동의 화면");
         switchRow(page, "시동 안내창 자동 닫기", "끄면 차 순정 10초 타이머로 돌아갑니다.",
                 lockMsg, effective(1, model.switchTimer()), 1);
+        if (model.portable()) {
+            flagSwitchRow(page, "CarPlay 동의 팝업 자동 닫기", "최초 연결 시 차량의 Apple CarPlay 주의 안내 팝업을 자동으로 닫습니다.",
+                    lockMsg, "cp_consent", model.switchCpConsent());
+        }
         switchRow(page, "블루링크 월간 안내 숨기기", "끄면 차의 원래 안내 시간 값을 되돌립니다.",
                 lockMsg, effective(2, model.switchBluelink()), 2);
+        if (model.portable()) {
+            section(page, "CarPlay 동작");
+            flagSwitchRow(page, "CarPlay 연결 시 자동 화면 진입", "CarPlay 연결이 완료되면 자동으로 CarPlay 화면으로 전환합니다.",
+                    lockMsg, "cp_autolaunch", model.switchCpAutolaunch());
+            flagSwitchRow(page, "CarPlay 동적 화면 전환 (1280↔1920)", "켜면 분할 화면 열림·닫힘에 맞춰 CarPlay를 1280/1920 해상도로 자동 조절합니다. 끄면 순정 해상도로 고정합니다(재연결 시 반영).",
+                    lockMsg, "cp_display", model.switchCpDisplay());
+        }
         section(page, "HUD");
         final boolean hudOff = HudSwitch.isOff(new File(getApplicationInfo().dataDir));
         switchRowView(page, "CarPlay / AA HUD 연동", "끄면 계기판·HUD 길안내 서비스를 멈춥니다. 켜면 바로 다시 시작합니다.",
@@ -419,6 +491,58 @@ public final class MainActivity extends Activity {
                         if (!HudSwitch.setOff(new File(getApplicationInfo().dataDir), !nowOff)) return;
                         Intent svc = new Intent(MainActivity.this, CoreService.class);
                         if (nowOff) startService(svc); else stopService(svc);
+                        render();
+                    }
+                });
+        final boolean mapMatch = HudSwitch.isMapMatchEnabled(new File(getApplicationInfo().dataDir));
+        switchRowView(page, "지도 매칭 갈래길/차선 보강", "켜면 오프라인 지도 데이터(HAF/OSM)와 5Hz GPS를 매칭해 교차로 갈래길과 차선 화살표를 보강합니다. 끄면 관찰 로그만 기록하며, 오래된 지도·신규 도로는 자동 차단됩니다.",
+                readable ? null : "상태를 읽을 수 없어 바꿀 수 없습니다", mapMatch ? "on" : "off", new View.OnClickListener() {
+                    public void onClick(View v) {
+                        File dir = new File(getApplicationInfo().dataDir);
+                        boolean cur = HudSwitch.isMapMatchEnabled(dir);
+                        if (!HudSwitch.setMapMatchEnabled(dir, !cur)) return;
+                        if (!HudSwitch.isOff(dir)) {
+                            startService(new Intent(MainActivity.this, CoreService.class).setAction(CoreService.ACTION_HUD_PREFS_CHANGED));
+                        }
+                        render();
+                    }
+                });
+        final boolean stockIdleLane = HudSwitch.isStockIdleLaneEnabled(new File(getApplicationInfo().dataDir));
+        switchRowView(page, "순정 내비 유휴 차선 패스스루", "켜면 폰 내비가 차선 정보를 주지 않을 때 순정 내비의 유휴 차선(0xF1)에 폰 안내 방향을 강조해 표시합니다.",
+                readable ? null : "상태를 읽을 수 없어 바꿀 수 없습니다", stockIdleLane ? "on" : "off", new View.OnClickListener() {
+                    public void onClick(View v) {
+                        File dir = new File(getApplicationInfo().dataDir);
+                        boolean cur = HudSwitch.isStockIdleLaneEnabled(dir);
+                        if (!HudSwitch.setStockIdleLaneEnabled(dir, !cur)) return;
+                        if (!HudSwitch.isOff(dir)) {
+                            startService(new Intent(MainActivity.this, CoreService.class).setAction(CoreService.ACTION_HUD_PREFS_CHANGED));
+                        }
+                        render();
+                    }
+                });
+        final boolean hafLane = HudSwitch.isHafLaneEnabled(new File(getApplicationInfo().dataDir));
+        switchRowView(page, "순정 지도(HAF) 차선 화살표 보강", "켜면 폰 내비와 순정 유휴 차선이 없을 때 순정 지도(HAF v4) 차선 화살표를 합성해 계기판·HUD에 표시합니다.",
+                readable ? null : "상태를 읽을 수 없어 바꿀 수 없습니다", hafLane ? "on" : "off", new View.OnClickListener() {
+                    public void onClick(View v) {
+                        File dir = new File(getApplicationInfo().dataDir);
+                        boolean cur = HudSwitch.isHafLaneEnabled(dir);
+                        if (!HudSwitch.setHafLaneEnabled(dir, !cur)) return;
+                        if (!HudSwitch.isOff(dir)) {
+                            startService(new Intent(MainActivity.this, CoreService.class).setAction(CoreService.ACTION_HUD_PREFS_CHANGED));
+                        }
+                        render();
+                    }
+                });
+        final boolean far3km = HudSwitch.isFarStraight3km(new File(getApplicationInfo().dataDir));
+        switchRowView(page, "3km 밖 원거리 회전 숨기기", "켜면 순정 내비처럼 3km가 넘는 구간은 직진으로 표시합니다. 끄면 멀리 있는 IC·분기 안내를 미리 표시합니다.",
+                readable ? null : "상태를 읽을 수 없어 바꿀 수 없습니다", far3km ? "on" : "off", new View.OnClickListener() {
+                    public void onClick(View v) {
+                        File dir = new File(getApplicationInfo().dataDir);
+                        boolean cur = HudSwitch.isFarStraight3km(dir);
+                        if (!HudSwitch.setFarStraight3km(dir, !cur)) return;
+                        if (!HudSwitch.isOff(dir)) {
+                            startService(new Intent(MainActivity.this, CoreService.class).setAction(CoreService.ACTION_HUD_PREFS_CHANGED));
+                        }
                         render();
                     }
                 });
@@ -435,6 +559,14 @@ public final class MainActivity extends Activity {
             ppRow(page, "Apple CarPlay 사용", "순정 Apple CarPlay 사용 설정을 켜고 끕니다.", ppLock, ProjectionSettings.KEY_CP_ENABLE);
             ppRow(page, "Android Auto 사용", "순정 Android Auto 활성화 설정을 켜고 끕니다.", ppLock, ProjectionSettings.KEY_AA_ENABLE);
             ppRow(page, "CarPlay 우핸들 레이아웃 (RHD)", "켜면 CarPlay 사이드바를 오른쪽(우핸들 차량 기준)으로 옮깁니다. 변경 시 CarPlay를 다시 연결해 적용합니다.", ppLock, ProjectionSettings.KEY_CP_RHD);
+            final boolean aaDyn = HudSwitch.isAaDynamicResize(new File(getApplicationInfo().dataDir));
+            switchRowView(page, "AA 동적 화면 전환 (1240↔1920, 실험)", "켜면 Android Auto 연결 중 INFO/분할 토글 시 0x8009 인셋 재협상을 시도합니다(미응답 시 자동 복귀).",
+                    readable ? null : "상태를 읽을 수 없어 바꿀 수 없습니다", aaDyn ? "on" : "off", new View.OnClickListener() {
+                        public void onClick(View v) { sendAaDynamicRequest(); }
+                    });
+            section(page, "주행 기록");
+            flagSwitchRow(page, "USB 주행 로그 자동 기록", "켜면 USB 메모리가 꽂혀 있을 때 주행·연결 기록을 GEN5W-DRIVELOG 폴더에 자동 저장합니다.",
+                    lockMsg, "drivelog", model.switchDrivelog());
         }
         if (!model.portable()) {
             section(page, "개발자 접속 (이번 부팅만)");
@@ -646,6 +778,22 @@ public final class MainActivity extends Activity {
             }});
         }},"gen5w-recovery-request").start();
         render();
+    }
+
+    private void sendAaDynamicRequest() {
+        final File dataDir = new File(getApplicationInfo().dataDir);
+        final boolean targetOn = !HudSwitch.isAaDynamicResize(dataDir);
+        if (!canRequest() || ppPending()) return;
+        if (!HudSwitch.setAaDynamicResize(dataDir, targetOn)) return;
+        render();
+        final long seq = requests.issue();
+        final String boot = model.bootId();
+        final long expires = SystemClock.elapsedRealtime() / 1000 + 30;
+        final File dir = getFilesDir();
+        new Thread(new Runnable() { public void run() {
+            requests.writeAaDynamic(seq, dir, SystemClock.elapsedRealtime() / 1000, expires, boot, targetOn);
+            handler.post(new Runnable() { public void run() { if (!isFinishing() && !isDestroyed()) load(); } });
+        }}, "gen5w-aa-dyn-request").start();
     }
 
     private void sendDebugRequest() {

@@ -103,7 +103,7 @@ capture_focus() {
     if [ -n "$ROOT" ]; then
         exec "$BASE/bin/dex-patch" supervise 180 "$TRUE_BIN" "$BASE/bin/dex-patch" lock-run "$STATE/focus-writer.lock" "$ADAPTER" capture "$STATE/focus.log"
     fi
-    exec "$BASE/bin/dex-patch" supervise 180 "$TRUE_BIN" "$BASE/bin/dex-patch" lock-run "$STATE/focus-writer.lock" /system/bin/logcat -v time -b main -b system -f "$STATE/focus.log" -r 1024 -n 3 '*:S' 'TccCarPlay:V' 'TccCarPlay_iAP:V' 'CarPlay_:V' 'CarPlayService:V' 'Iap2Service:V' 'iAP2:V' 'IAP2:V' 'Gen5wWireless:V' 'Gen5wDrive:V' 'Gen5wCore:V' 'Gen5wNavi:V' 'Gen5wTrace:V' 'Gen5wDiag:V' 'System.err:W' 'AudioFlinger:V' 'AudioPolicyManager:V' 'audio_a2dp_hw:V' 'audio_hw_primary:V' 'audio_hw_fm1288:V' 'AudioManager:V' 'AudioSystem:V' 'AudioServiceHelper:V' 'MicomAudioManager:V' 'MediaFocusControl:V' 'BTCMStateMachine:V' 'BluetoothRemoteDevices:V' 'SplitScreen:I' 'PhoneProjection:I'
+    exec "$BASE/bin/dex-patch" supervise 180 "$TRUE_BIN" "$BASE/bin/dex-patch" lock-run "$STATE/focus-writer.lock" /system/bin/logcat -v time -b main -b system -f "$STATE/focus.log" -r 1024 -n 3 '*:S' 'TccCarPlay:V' 'TccCarPlay_iAP:V' 'CarPlay_:V' 'CarPlayService:V' 'Iap2Service:V' 'iAP2:V' 'IAP2:V' 'Gen5wWireless:V' 'Gen5wDrive:V' 'Gen5wCore:V' 'Gen5wNavi:V' 'Gen5wTrace:V' 'Gen5wDiag:V' 'Gen5wDisplay:V' 'System.err:W' 'AudioFlinger:V' 'AudioPolicyManager:V' 'audio_a2dp_hw:V' 'audio_hw_primary:V' 'audio_hw_fm1288:V' 'AudioManager:V' 'AudioSystem:V' 'AudioServiceHelper:V' 'MicomAudioManager:V' 'MediaFocusControl:V' 'BTCMStateMachine:V' 'BluetoothRemoteDevices:V' 'SplitScreen:I' 'PhoneProjection:I'
 }
 case "${1:-run}" in
 properties-on) property_transaction on;;

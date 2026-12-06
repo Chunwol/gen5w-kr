@@ -49,6 +49,12 @@ __attribute__((visibility("hidden"))) int aa_route(u32 type,const unsigned char 
      * absent. Stock video/audio and the phone's nav channel must keep running. */
     return 0;
 }
+__attribute__((visibility("hidden"))) int aa_media_route(u32 type,const unsigned char *data,int length) {
+    (void)type; (void)data; (void)length;
+    /* 0x800A/0x8012 are consumed in-process by aa_display_native.c; the
+     * stock GAN1 TBT parser rejects them, so do not forward them. */
+    return 0;
+}
 __attribute__((visibility("hidden"))) int aa_status(u32 value) {
     if(value>3) return 0;
     unsigned char payload[2]={8,(unsigned char)value};

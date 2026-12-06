@@ -94,3 +94,8 @@ A retained `/data/local/gen5w-portable/network-adb/journal` also prevents early
 already-restored completion. The external owned `restore.sh` must reconcile
 that journal before completion; a missing or unsafe helper fails closed.
 Verification mode does not write ADB properties.
+
+The 0.3.102 allowlist additionally includes `/system/lib/libiap2session.so`.
+The native lane dispatcher correction is an ordinary immutable-original file
+row. Startup, migration, overlay checking, USB restore, uninstall and the
+retained bootguard restore all validate this target through the same manifest.

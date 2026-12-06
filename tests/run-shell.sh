@@ -30,7 +30,20 @@ for f in $(find packages probe/package probe/usb tools -name '*.sh' -o -name '*.
     grep -q $'\r' "$f" && { echo "FAIL CRLF in $f"; rc=1; }
 done
 python3 tools/portable/build.py --host-only || exit 1
+python3 tests/portable_display_state.py || exit 1
+python3 tests/portable_display_thumb.py || exit 1
+python3 tests/portable_display_stock.py || exit 1
+python3 tests/portable_display_protocol.py || exit 1
+python3 tests/portable_display_install.py || exit 1
+python3 tests/portable_display_provenance.py || exit 1
+python3 tests/portable_display_memory.py || exit 1
+python3 tests/portable_display_modules.py || exit 1
+python3 tests/portable_display_prepare.py || exit 1
+python3 tests/portable_display_native_prepare.py || exit 1
+python3 tests/portable_display_session.py || exit 1
+python3 tests/portable_lane.py || exit 1
 bash tests/portable_label.sh || exit 1
+bash tests/portable_projection_stock.sh || exit 1
 python3 tests/portable_lock.py || exit 1
 python3 tests/portable_recovery_usb.py || exit 1
 python3 tests/portable_recovery_restore.py || exit 1

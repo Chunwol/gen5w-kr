@@ -63,6 +63,40 @@ public final class RelayBridge {
     private static long startedGeneration = -1;
     /** Relay counters (diagnostics only): car->iAP2 queued/delivered/dropped, iAP2->car sent/dropped. */
     private static long carIn, carDelivered, carDropped, iapOut, iapDropped;
+    private static volatile Iap2LaneTap.Sink laneSink;
+    private static volatile java.lang.reflect.Method laneEnqueue;
+    private static volatile boolean laneEnqueueChecked;
+    private static final Iap2LaneTap LANE_TAP = new Iap2LaneTap(new Iap2LaneTap.Sink() {
+        public void onLaneMessage(byte[] rawControlMessage) {
+            Iap2LaneTap.Sink custom = laneSink;
+            if (custom != null) {
+                custom.onLaneMessage(rawControlMessage);
+                return;
+            }
+            forwardLaneToCore(rawControlMessage);
+        }
+    });
+
+    public static void setLaneSinkForTest(Iap2LaneTap.Sink sink) {
+        laneSink = sink;
+    }
+
+    private static void forwardLaneToCore(byte[] rawControlMessage) {
+        java.lang.reflect.Method target = laneEnqueue;
+        if (target == null && !laneEnqueueChecked) {
+            laneEnqueueChecked = true;
+            try {
+                Class<?> sender = Class.forName("kr.gen5w.dipo.Iap2LaneSender", false, RelayBridge.class.getClassLoader());
+                target = sender.getMethod("enqueue", byte[].class);
+                laneEnqueue = target;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (target != null) {
+            try { target.invoke(null, new Object[]{rawControlMessage}); }
+            catch (Throwable ignored) { }
+        }
+    }
 
     private RelayBridge() {}
 
@@ -349,6 +383,7 @@ public final class RelayBridge {
             clearPending();
             sentAt = android.os.SystemClock.elapsedRealtime();
         }
+        LANE_TAP.reset();
         kr.gen5w.diag.SafeDiagnostic.failure(code, failure);
         notifyOwner(owner, HANDOVER_DISCONNECTED, sentAt);
     }
@@ -380,6 +415,7 @@ public final class RelayBridge {
             owner = carPlay; token = generation;
             eventAt = android.os.SystemClock.elapsedRealtime();
         }
+        LANE_TAP.reset();
         notifySession(owner, token, HANDOVER_DISCONNECTED, eventAt);
         return true;
     }
@@ -397,6 +433,7 @@ public final class RelayBridge {
             carIn = carDelivered = carDropped = iapOut = iapDropped = 0;
             clearPending();
         }
+        LANE_TAP.reset();
     }
 
     /**
@@ -487,6 +524,7 @@ public final class RelayBridge {
             clearPending();
             if (carPlay == owner) carPlay = null;
         }
+        LANE_TAP.reset();
         // Stock CarPlayService.java:768-789 native finalize notifies session end, not camera visibility.
         boolean delivered = false;
         try {
@@ -638,6 +676,7 @@ public final class RelayBridge {
         boolean overflow;
         long token;
         long n; String st;
+        byte[] tapCopy = null;
         synchronized (LOCK) {
             if (!present || carPlay != owner || wired || usb) {
                 n = ++carDropped; st = state();
@@ -657,11 +696,17 @@ public final class RelayBridge {
                 connectNow = true;
             }
             sendNow = connected && target != null;
-            if (!overflow) { PENDING.addLast(Arrays.copyOf(data, length)); pendingBytes += length; }
+            if (!overflow) {
+                byte[] copy = Arrays.copyOf(data, length);
+                PENDING.addLast(copy);
+                pendingBytes += length;
+                tapCopy = copy;
+            }
         }
         synchronized (LOCK) { st = state(); }
         count("car-to-iap2.queued", n, length, st);
         if (overflow) { abort(token, "cp5.buffer.limit", null); return true; }
+        if (tapCopy != null) LANE_TAP.feed(tapCopy, tapCopy.length);
         if (requestNow) notifySession(owner, token, HANDOVER_REQUESTED);
         if (connectNow) notifySession(owner, token, HANDOVER_CONNECTED);
         if (!sendNow) return true;

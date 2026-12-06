@@ -118,5 +118,23 @@ echo 1 > "$W/booted"
 echo 0 > "$W/booted"; feed "$OK|5"; ( sleep 2; echo 1 > "$W/booted" ) & TEST_OLD_BOOT_WAIT=1 TEST_BOOT_WAIT= run; wait
 check 'slow boot is not abandoned at the old 30-second limit' closed
 echo 1 > "$W/booted"
+# Exercise the actual production startup branch, not TIMER_TEST_GETPROP.
+mkdir -p "$W/startup-bin"
+cp "$W/getprop" "$W/startup-bin/getprop"
+cat > "$W/startup-bin/sleep" <<'S'
+#!/bin/sh
+echo "$1" >> "$TIMER_STARTUP_POLLS"
+echo 1 > "$TIMER_STARTUP_BOOT"
+S
+chmod 755 "$W/startup-bin/sleep" "$W/startup-bin/getprop"
+printf '#!/bin/sh\necho %s\n' "\"$OK\"" > "$W/logcat"
+chmod 755 "$W/logcat"
+echo 0 > "$W/booted"; rm -rf "$PKG/run"; : > "$W/am.log"; : > "$W/startup-polls"
+env -u TIMER_TEST_GETPROP PATH="$W/startup-bin:$PATH" TIMER_STARTUP_POLLS="$W/startup-polls" TIMER_STARTUP_BOOT="$W/booted" \
+ TIMER_TEST_SYS="$W/sys" TIMER_TEST_LOGCAT="$W/logcat" TIMER_TEST_AM="$W/am" TIMER_TEST_ONCE=1 TIMER_AM_LOG="$W/am.log" \
+ mksh "$PKG/scripts/timer.sh" > "$W/startup.log" 2>&1
+check 'production boot completion is sampled at one second, not five' grep -qx 1 "$W/startup-polls"
+check 'production startup still closes through the stock request' closed
+
 echo "== timer: $pass passed, $fail failed"
 [ "$fail" = 0 ]

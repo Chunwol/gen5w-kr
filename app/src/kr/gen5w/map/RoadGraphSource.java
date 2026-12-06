@@ -1,0 +1,131 @@
+package kr.gen5w.map;
+
+/**
+ * Abstract read-only road-network graph source used by offline HUD map matching.
+ * Implementations exist for compiled compact map packs (G5M1) and OEM HAF probes.
+ */
+public interface RoadGraphSource {
+    int HWY_LOCAL = 0;
+    int HWY_ARTERIAL = 1;
+    int HWY_EXPRESSWAY = 2;
+
+    int ATTR_TUNNEL = 1 << 0;
+    int ATTR_OVERPASS = 1 << 1;
+    int ATTR_UNDERPASS = 1 << 2;
+    int ATTR_BRIDGE = 1 << 3;
+    int ATTR_ROTARY = 1 << 4;
+
+    final class EdgeMatch {
+        public final int edgeId;
+        public final int nodeFrom;
+        public final int nodeTo;
+        public final String roadName;
+        public final float headingDeg;
+        public final double distanceToNodeToM;
+        public final double crossTrackErrorM;
+        public final int laneCount;
+        public final int[][] laneAngles;
+        public final int highwayClass;
+        public final float confidence;
+        public final int linkAttrs;
+
+        public EdgeMatch(
+                int edgeId,
+                int nodeFrom,
+                int nodeTo,
+                String roadName,
+                float headingDeg,
+                double distanceToNodeToM,
+                double crossTrackErrorM,
+                int laneCount,
+                int[][] laneAngles,
+                int highwayClass,
+                float confidence) {
+            this(edgeId, nodeFrom, nodeTo, roadName, headingDeg, distanceToNodeToM,
+                    crossTrackErrorM, laneCount, laneAngles, highwayClass, confidence, 0);
+        }
+
+        public EdgeMatch(
+                int edgeId,
+                int nodeFrom,
+                int nodeTo,
+                String roadName,
+                float headingDeg,
+                double distanceToNodeToM,
+                double crossTrackErrorM,
+                int laneCount,
+                int[][] laneAngles,
+                int highwayClass,
+                float confidence,
+                int linkAttrs) {
+            this.edgeId = edgeId;
+            this.nodeFrom = nodeFrom;
+            this.nodeTo = nodeTo;
+            this.roadName = roadName == null ? "" : roadName;
+            this.headingDeg = headingDeg;
+            this.distanceToNodeToM = distanceToNodeToM;
+            this.crossTrackErrorM = crossTrackErrorM;
+            this.laneCount = laneCount;
+            this.laneAngles = laneAngles;
+            this.highwayClass = highwayClass;
+            this.confidence = confidence;
+            this.linkAttrs = linkAttrs;
+        }
+    }
+
+    final class NodeSpokes {
+        public final int nodeId;
+        public final float incomingHeadingDeg;
+        public final float[] outgoingBearingsDeg;
+        public final String[] outgoingRoadNames;
+        public final int[] outgoingEdgeIds;
+        public final boolean roundabout;
+        public final double walkedDistanceM;
+        public final EdgeMatch approachEdge;
+        public final int[] outgoingLinkAttrs;
+
+        public NodeSpokes(
+                int nodeId,
+                float incomingHeadingDeg,
+                float[] outgoingBearingsDeg,
+                String[] outgoingRoadNames,
+                int[] outgoingEdgeIds,
+                boolean roundabout,
+                double walkedDistanceM,
+                EdgeMatch approachEdge) {
+            this(nodeId, incomingHeadingDeg, outgoingBearingsDeg, outgoingRoadNames,
+                    outgoingEdgeIds, roundabout, walkedDistanceM, approachEdge, null);
+        }
+
+        public NodeSpokes(
+                int nodeId,
+                float incomingHeadingDeg,
+                float[] outgoingBearingsDeg,
+                String[] outgoingRoadNames,
+                int[] outgoingEdgeIds,
+                boolean roundabout,
+                double walkedDistanceM,
+                EdgeMatch approachEdge,
+                int[] outgoingLinkAttrs) {
+            this.nodeId = nodeId;
+            this.incomingHeadingDeg = incomingHeadingDeg;
+            this.outgoingBearingsDeg = outgoingBearingsDeg;
+            this.outgoingRoadNames = outgoingRoadNames;
+            this.outgoingEdgeIds = outgoingEdgeIds;
+            this.roundabout = roundabout;
+            this.walkedDistanceM = walkedDistanceM;
+            this.approachEdge = approachEdge;
+            this.outgoingLinkAttrs = outgoingLinkAttrs;
+        }
+    }
+
+    boolean isAvailable();
+
+    EdgeMatch snap(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg);
+
+    NodeSpokes walkToJunction(
+            EdgeMatch start,
+            double targetDistanceM,
+            double toleranceM,
+            String preferredAfterRoad);
+}

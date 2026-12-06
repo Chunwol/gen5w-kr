@@ -203,12 +203,37 @@ class RecoveryRestoreTest(unittest.TestCase):
             "GEN5W_RECOVERY_TEST_HELPER": str(self.helper),
         })
         env.update(extra_env)
+        # WSL /mnt source + one Python process per metadata operation can take
+        # over ten seconds under the concurrent JVM suite. Keep a bounded host
+        # fixture budget without changing any vehicle recovery timeout.
         return subprocess.run(["mksh", str(RESTORE), *args], env=env, text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
 
     def events(self):
         path = self.root / ".events"
         return path.read_text().splitlines() if path.exists() else []
+
+    def test_lane_native_library_restored_byte_exact_and_verified(self):
+        target = '/system/lib/libiap2session.so'
+        original = b'V039-native-stock\x00\x02\x52'
+        self.add_file(target, b'V039-native-stock\x00\x04\x52', original)
+        self.write_manifest()
+        result = self.run_restore()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.live(target).read_bytes(), original)
+        verify = self.run_restore(['--verify-only'])
+        self.assertEqual(verify.returncode, 0, verify.stdout)
+
+    def test_lane_corrupt_backup_prevents_all_restore_writes(self):
+        target = '/system/lib/libiap2session.so'
+        self.add_file(target, b'patched-lane', b'stock-lane')
+        self.write_manifest()
+        self.backup(target).write_bytes(b'corrupt')
+        result = self.run_restore()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.live(TARGET).read_bytes(), b'patched-dipo')
+        self.assertEqual(self.live(target).read_bytes(), b'patched-lane')
+        self.assertNotIn('remount-rw', self.events())
 
     def test_restores_original_and_absent_targets_then_reboots_once(self):
         result = self.run_restore()
@@ -260,6 +285,7 @@ class RecoveryRestoreTest(unittest.TestCase):
     def test_bootguard_invokes_real_restore_and_restores_qb_runtime(self):
         target = "/system/etc/qb_runtime.sh"
         self.add_file(target, b"#!/system/bin/sh\n# hook\n", b"#!/system/bin/sh\n# stock\n")
+        self.add_file('/system/lib/libiap2session.so', b'patched-lane', b'stock-lane')
         self.write_manifest()
         guard = self.root / "data/local/gen5w-portable/persistent/bootguard"
         (guard / "bin").mkdir(parents=True)
@@ -277,12 +303,16 @@ class RecoveryRestoreTest(unittest.TestCase):
             "GEN5W_RECOVERY_TEST_USB": str(guard),
             "GEN5W_RECOVERY_TEST_HELPER": str(guard / "bin/dex-patch"),
         })
+        # This fixture launches Python metadata helpers through the WSL/Windows
+        # mount. Its host I/O budget is independent of the vehicle boot guard;
+        # 15s intermittently expired before restore assertions could run.
         result = subprocess.run(["mksh", str(ROOT / "tools/portable/bootguard.sh")],
                                 env=env, text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=15)
+                                stderr=subprocess.STDOUT, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + (guard / "guard.log").read_text())
         self.assertEqual(self.live(target).read_bytes(), b"#!/system/bin/sh\n# stock\n")
         self.assertEqual(self.live(TARGET).read_bytes(), b"stock-dipo")
+        self.assertEqual(self.live('/system/lib/libiap2session.so').read_bytes(), b'stock-lane')
         self.assertEqual((state / "enabled").read_text(), "0\n")
         self.assertEqual((state / "reason").read_text(), "bootguard-restored\n")
         self.assertTrue((guard / "tripped").is_file())
@@ -291,7 +321,7 @@ class RecoveryRestoreTest(unittest.TestCase):
         # Next boot: the restored report latches the guard; no second restore or reboot.
         again = subprocess.run(["mksh", str(ROOT / "tools/portable/bootguard.sh")],
                                env=env, text=True, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, timeout=15)
+                               stderr=subprocess.STDOUT, timeout=60)
         self.assertEqual(again.returncode, 0, again.stdout)
         self.assertEqual(self.events().count("reboot"), 1)
         self.assertIn("latched: stock was already restored", (guard / "guard.log").read_text())
@@ -566,6 +596,36 @@ class RecoveryRestoreTest(unittest.TestCase):
         result = self.run_restore(GEN5W_RECOVERY_DEFER_REBOOT="1", GEN5W_FAIL_RO="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("reboot", self.events())
+
+    def test_deferred_restore_allows_rw_until_reboot_when_opted_in(self):
+        result = self.run_restore(
+            GEN5W_RECOVERY_DEFER_REBOOT="1",
+            GEN5W_RECOVERY_ALLOW_RW_UNTIL_REBOOT="1",
+            GEN5W_FAIL_RO="1",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("reboot", self.events())
+        self.assertEqual(self.live(TARGET).read_bytes(), b"stock-dipo")
+        self.assertFalse(self.live(ABSENT).exists())
+        self.assertTrue((self.recovery / "restore.done").exists())
+        report = (self.usb / "GEN5W-RECOVERY-RESULT.txt").read_text()
+        self.assertIn("system=rw-until-reboot", report)
+        self.assertIn("reboot=required", report)
+        again = self.run_restore(
+            GEN5W_RECOVERY_DEFER_REBOOT="1",
+            GEN5W_RECOVERY_ALLOW_RW_UNTIL_REBOOT="1",
+            GEN5W_FAIL_RO="1",
+        )
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertIn("reboot=required", (self.usb / "GEN5W-RECOVERY-RESULT.txt").read_text())
+        normal = self.run_restore(args=("--verify-only",))
+        self.assertNotEqual(normal.returncode, 0)
+        self.assertIn("system-not-read-only", normal.stdout)
+        bad_verify = self.run_restore(
+            args=("--verify-only",),
+            GEN5W_RECOVERY_ALLOW_RW_UNTIL_REBOOT="1",
+        )
+        self.assertEqual(bad_verify.returncode, 64)
 
     def test_field_restore_restores_admitted_hotspot_setting_before_completion(self):
         (self.root / ".saved-ap").write_text("1")

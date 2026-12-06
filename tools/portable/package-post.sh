@@ -25,8 +25,8 @@ echo "portable install: Wi-Fi $backend"
 wifi_reason=${backend#*'|'}
 backend=${backend%%'|'*}
 case "$backend" in
-dongle) features='bt dipo gpm hotspot audio projection dongle';;
-builtin|none) features='bt dipo gpm hotspot audio projection';;
+dongle) features='bt lane dipo gpm hotspot audio projection dongle';;
+builtin|none) features='bt lane dipo gpm hotspot audio projection';;
 *) exit 1;;
 esac
 "$SH" "$BASE/prepare.sh" "$PLAN" --stock-origins $features || {
@@ -40,6 +40,18 @@ esac
     if [ -f "$BOOT_STATE/update-held" ]; then "$SH" "$BASE/boot.sh" update-restore || :; fi
     exit 1
 }
+# Publish the retained recovery tools BEFORE a manifest gains a new target or
+# migration writes /system. An interrupted upgrade must not leave an old
+# allowlist unable to restore the newly patched native library.
+GUARD=$TEST_ROOT/data/local/gen5w-portable/persistent/bootguard
+[ ! -L "$GUARD" ] && [ ! -L "$GUARD/bin" ] || exit 1
+mkdir -p "$GUARD/bin" && chmod 700 "$GUARD" "$GUARD/bin" || exit 1
+for pair in "bootguard.sh guard.sh" "bootguard-restore.sh restore.sh" "bin/dex-patch bin/dex-patch"; do
+    set -- $pair
+    [ ! -L "$GUARD/$2" ] && [ ! -e "$GUARD/$2.new" ] && [ ! -L "$GUARD/$2.new" ] &&
+        cp "$BASE/$1" "$GUARD/$2.new" && chmod 700 "$GUARD/$2.new" && mv "$GUARD/$2.new" "$GUARD/$2" || exit 1
+done
+sync || exit 1
 "$SH" "$BASE/persistent-migrate.sh" apply "$PLAN/manifest" "$PLAN/stock-origins" || exit 1
 # The migration finalizes any held live-overlay retirement only after all
 # persistent targets and /system read-only state have been verified.
@@ -50,15 +62,7 @@ esac
 "$SH" "$BASE/persistent-start.sh" verify || exit 1
 # Read by the dongle service and the in-car screen; before startup is enabled.
 "$SH" "$BASE/wifi-backend.sh" record "$backend" "$wifi_reason" || exit 1
-# Install the pre-zygote boot guard outside the package so uninstall cannot
-# remove it while the /system hook line is still present.
-GUARD=$TEST_ROOT/data/local/gen5w-portable/persistent/bootguard
-[ ! -L "$GUARD" ] && [ ! -L "$GUARD/bin" ] || exit 1
-mkdir -p "$GUARD/bin" && chmod 700 "$GUARD" "$GUARD/bin" || exit 1
-for pair in "bootguard.sh guard.sh" "bootguard-restore.sh restore.sh" "bin/dex-patch bin/dex-patch"; do
-    set -- $pair
-    [ ! -L "$GUARD/$2" ] && cp "$BASE/$1" "$GUARD/$2.new" && chmod 700 "$GUARD/$2.new" && mv "$GUARD/$2.new" "$GUARD/$2" || exit 1
-done
+# Clear the prior guard latch only after migration and read-back validation.
 rm -f "$GUARD/tripped" "$GUARD/GEN5W-RECOVERY-RESULT.txt" && echo 0 > "$GUARD/count" && sync || exit 1
 # Final prerequisite: retire the stock network-ADB switch without changing
 # custom/disabled TCP ports. Recovery state is retained outside the package.

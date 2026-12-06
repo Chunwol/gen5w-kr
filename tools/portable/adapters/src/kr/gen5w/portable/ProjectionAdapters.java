@@ -71,6 +71,8 @@ public final class ProjectionAdapters {
       implementation = "kr.gen5w.portable.GpmAdapters";
     else if ("com.mnsoft.navi".equals(name))
       implementation = "kr.gen5w.portable.NaviAdapters";
+    else if ("com.daudio.app.phoneprojection".equals(name))
+      implementation = "kr.gen5w.portable.ProjectionConsentAdapters";
     else
       return null;
     try {

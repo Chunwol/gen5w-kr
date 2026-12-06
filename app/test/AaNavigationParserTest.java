@@ -28,6 +28,7 @@ public class AaNavigationParserTest {
   ok(icon(b(8,27))==0x41);ok(icon(b(8,28))==0x41);ok(icon(b(8,29))==0x41);
   ok(icon(b(8,39))==0x70);ok(icon(b(8,40))==0x70);ok(icon(b(8,41))==0x72);ok(icon(b(8,42))==0x71);
   ok(icon(b(8,37))==0xb0);ok(icon(b(8,38))==-1);
+  ok(icon(b(8,1))==0x41); // TYPE_DEPART maps to straight instead of clearing the HUD
   // Korean apps send underpass/overpass entries and side roads as forks.
   ok(iconWithRoad(b(8,25),"지하차도")==ClusterIcon.UNDERPASS_ENTRY_LC);
   ok(iconWithRoad(b(8,26),"지하차도")==ClusterIcon.UNDERPASS_ENTRY_R);

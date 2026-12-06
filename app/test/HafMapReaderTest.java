@@ -1,0 +1,632 @@
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.Charset;
+import java.util.zip.Deflater;
+import kr.gen5w.hud.Maneuver;
+import kr.gen5w.hud.StockIdleLaneMerger;
+import kr.gen5w.hud.StockTurn;
+import kr.gen5w.map.HafMapReader;
+import kr.gen5w.map.HudMapMatcher;
+import kr.gen5w.map.RoadGraphSource;
+import kr.gen5w.map.VehiclePose;
+
+public class HafMapReaderTest {
+    private static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+
+    private static byte[] buildSection1(int cx2, int cy2, int normX, int normY, boolean includePedestrian) throws Exception {
+        // Construct minimal valid HAF v4 section-1 road parcel at (0,0)..(cx2,cy2)
+        // Intersection at center (x=1500, y=1500) -> sNode=10 -> 20 (Center) -> 30 (North), 40 (East), 50 (West)
+        Charset utf16 = Charset.forName("UTF-16LE");
+        ByteArrayOutputStream strBos = new ByteArrayOutputStream();
+        byte[] gnb = "강남대로".getBytes(utf16);
+        int gOff = 0;
+        strBos.write(gnb.length);
+        strBos.write(0x02);
+        strBos.write(gnb);
+        if ((strBos.size() & 1) != 0) strBos.write(0);
+
+        byte[] thb = "테헤란로".getBytes(utf16);
+        int tOff = strBos.size();
+        strBos.write(thb.length);
+        strBos.write(0x02);
+        strBos.write(thb);
+        if ((strBos.size() & 1) != 0) strBos.write(0);
+
+        byte[] beb = "봉은사로".getBytes(utf16);
+        int beOff = strBos.size();
+        strBos.write(beb.length);
+        strBos.write(0x02);
+        strBos.write(beb);
+        if ((strBos.size() & 1) != 0) strBos.write(0);
+
+        byte[] ssb = "삼성로".getBytes(utf16);
+        int ssOff = strBos.size();
+        strBos.write(ssb.length);
+        strBos.write(0x02);
+        strBos.write(ssb);
+        if ((strBos.size() & 1) != 0) strBos.write(0);
+
+        byte[] ydb = "영동대로".getBytes(utf16);
+        int ydOff = strBos.size();
+        strBos.write(ydb.length);
+        strBos.write(0x02);
+        strBos.write(ydb);
+        if ((strBos.size() & 1) != 0) strBos.write(0);
+        byte[] strTable = strBos.toByteArray();
+
+        // Multi-links inside bucket 4:
+        // m0: South->Center->North ("강남대로", 2 sublinks, node 10 -> 20 -> 30)
+        // m1: Center->East ("테헤란로", 1 sublink, node 20 -> 40)
+        // m2: Center->West (unnamed, 1 sublink, node 20 -> 50)
+        // optional m3: pedestrian non-vehicular linkType=0xb South-East from node 20 (must be ignored)
+        // Roundabout around (750, 750) [nodes 101..104] + 60-deg diagonal fork at (2400, 1500) [node 201]:
+        byte[] m0 = buildMultiLink(
+                gOff >> 1,
+                new int[][]{
+                        // sNode, eNode, ow, lt, x0, y0, x1, y1
+                        {10, 20, 1, 1, 1500, 300, 1500, 1500},
+                        {20, 30, 1, 1, 1500, 1500, 1500, 2700},
+                });
+        byte[] m1 = buildMultiLink(
+                tOff >> 1,
+                new int[][]{
+                        {20, 40, 0, 1, 1500, 1500, 2500, 1500},
+                });
+        byte[] m2 = buildMultiLink(
+                -1,
+                new int[][]{
+                        {20, 50, 0, 1, 1500, 1500, 500, 1500},
+                });
+        byte[] m3 = includePedestrian
+                ? buildMultiLink(-1, new int[][]{{20, 60, 0, 0x0b, 1500, 1500, 2000, 1000}})
+                : new byte[0];
+
+        // Roundabout + approach + 3 exits (North exit has ATTR_TUNNEL bit 12):
+        byte[] mRotIn = buildMultiLink(beOff >> 1, new int[][]{{100, 101, 1, 1, 750, 650, 750, 735}});
+        byte[] mRotRing = buildMultiLink(-1, new int[][]{
+                {101, 102, 1, 9, 750, 735, 765, 750},
+                {102, 103, 1, 9, 765, 750, 750, 765},
+                {103, 104, 1, 9, 750, 765, 735, 750},
+                {104, 101, 1, 9, 735, 750, 750, 735},
+        });
+        byte[] mRotEx1 = buildMultiLink(ssOff >> 1, new int[][]{{102, 112, 0, 1, 765, 750, 865, 750}});
+        byte[] mRotEx2 = buildMultiLink(ydOff >> 1, new int[][]{{103, 113, 0, 1, 750, 765, 750, 815, 1 << 12}}); // ATTR_TUNNEL
+        byte[] mRotEx3 = buildMultiLink(-1, new int[][]{{104, 114, 0, 1, 735, 750, 635, 750}});
+
+        // Skewed ~60 deg right fork at node 201 (x=2400, y=1500): dx=131, dy=30 => ~60 deg
+        byte[] mDiag = buildMultiLink(gOff >> 1, new int[][]{
+                {200, 201, 1, 1, 2400, 1440, 2400, 1500},
+                {201, 202, 1, 1, 2400, 1500, 2400, 1580},
+                {201, 203, 1, 1, 2400, 1500, 2531, 1530},
+        });
+
+        byte[][] extras = new byte[][]{mRotIn, mRotRing, mRotEx1, mRotEx2, mRotEx3, mDiag};
+        int extrasLen = 0;
+        for (byte[] ex : extras) extrasLen += ex.length;
+
+        int totalMl = (includePedestrian ? 4 : 3) + extras.length;
+        int rfOff = 0x2c;
+        // stRoadDistHeader (4B) + nBuckets=5 * 6B = 30B -> total 34B
+        int rfHdrLen = 4 + 5 * 6;
+        int bucket4Off = rfHdrLen; // relative to rfOff
+        // Bucket 4 data: dispHdr (2B) + m0 + m1 + m2 (+ m3) + extras
+        int strBaseOff = rfOff + bucket4Off + 2 + m0.length + m1.length + m2.length + m3.length + extrasLen;
+        if ((strBaseOff & 1) != 0) strBaseOff++;
+
+        ByteBuffer bb = ByteBuffer.allocate(strBaseOff + strTable.length + 16).order(ByteOrder.LITTLE_ENDIAN);
+        // MainMapDistHeader: w0 = 0x00201f16? We need: (w0 & 0x6000)==0, (w0 & 0x100)!=0 (TEXTPTR),
+        // optional bits: 0x1000=1 (+2), 0x800=1 (+2), 0x400=1 (+4), 0x200=1 (+8) -> total 0x1c!
+        int sw0 = 0x1f00; // bits 12..8 set, bits 14..13 clear
+        bb.putInt(0x00, sw0);
+        // [0x04]: rfByte in bits [31:24] -> (rfOff >> 1) << 24
+        bb.putInt(0x04, (rfOff >> 1) << 24);
+        // [0x1c]: string base halfword offset
+        bb.putInt(0x1c, strBaseOff >> 1);
+
+        // RoadFrame at rfOff: rhdr with nBuckets=5 -> (5 << 2) in b1, also b1 bits 7,6 set (no off8/offc skips) -> b1 = 0xd4 -> rhdr = 0x0000d400
+        bb.putInt(rfOff, 0x0000d400);
+        for (int bi = 0; bi < 4; bi++) {
+            bb.putInt(rfOff + 4 + bi * 6, -1);
+            bb.putShort(rfOff + 4 + bi * 6 + 4, (short) 0);
+        }
+        bb.putInt(rfOff + 4 + 4 * 6, bucket4Off >> 1);
+        bb.putShort(rfOff + 4 + 4 * 6 + 4, (short) totalMl);
+
+        // Bucket 4 dispHdr at rfOff + bucket4Off: dispHdr = 0x0000 (dispHdr&4==0 has sNode/eNode, dispHdr&0x80==0 -> ao skips +6)
+        int pos = rfOff + bucket4Off;
+        bb.putShort(pos, (short) 0x0000);
+        pos += 2;
+        bb.position(pos);
+        bb.put(m0);
+        bb.put(m1);
+        bb.put(m2);
+        bb.put(m3);
+        for (byte[] ex : extras) bb.put(ex);
+        bb.position(strBaseOff);
+        bb.put(strTable);
+        return java.util.Arrays.copyOf(bb.array(), strBaseOff + strTable.length);
+    }
+
+    private static byte[] buildMultiLink(int nameHwOff, int[][] subs) {
+        int hdrBytes = 14; // 7 u16 -> hw=7
+        int stride = 10;   // sW0(2), sW1(2), sW2(2), sNode(2), eNode(2), extCnt=0
+        int scnt = subs.length;
+        int ptsBytes = 0;
+        for (int[] s : subs) ptsBytes += 2 * 6; // 2 points * 6B each (x,y,z)
+        int totalBytes = hdrBytes + scnt * stride + ptsBytes;
+        ByteBuffer b = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN);
+
+        int w0 = 7 | ((scnt & 0xff) << 6) | ((totalBytes >> 1) << 14);
+        int w1 = ((totalBytes >> 1) >>> 2) & 0x3fff; // w1&0x4000 == 0
+        int mw4 = (nameHwOff < 0 ? 0x0200 : 0x0000); // mw4&1==0 -> name ao = 10+6+2? Look: with dispHdr&0x80==0 (+6) and mw4&0x400==0 (+2) -> ao=18?!
+        // Wait: in hdrBytes=14, ao with dispHdr=0x0000 & mw4=0: ao starts at 10 + 6 + 2 = 18!
+        // Make dispHdr=0x0080 (so no +6) and set mw4 |= 0x0400 (no +2), leaving ao = 10 cleanly!
+        // Let's check decodeSection1: ao = 10 (mw4&1==0) + 0 (if mw4&0x400 !=0) + 0 (if dispHdr&0x80 !=0)? Wait! Look at buildSection1 dispHdr = 0x0000 above:
+        // Wait if dispHdr=0x0000 & mw4=0x0400: ao = 10 + 6 = 16; let's set mw4 |= 0x0400 and make hdrBytes = 18 (hw=9) so name sits cleanly at cur + 16!
+        hdrBytes = 18;
+        totalBytes = hdrBytes + scnt * stride + ptsBytes;
+        b = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN);
+        int d = 9 | ((scnt & 0xff) << 6) | ((totalBytes >> 1) << 14);
+        b.putShort(0, (short) (d & 0xffff));
+        b.putShort(2, (short) ((d >>> 16) & 0x3fff));
+        b.putShort(8, (short) (nameHwOff < 0 ? 0x0600 : 0x0400));
+        if (nameHwOff >= 0) b.putShort(16, (short) nameHwOff);
+
+        int subBase = hdrBytes;
+        int ptsCursor = hdrBytes + scnt * stride;
+        for (int i = 0; i < scnt; i++) {
+            int sp = subBase + i * stride;
+            int sn = subs[i][0], en = subs[i][1], ow = subs[i][2], lt = subs[i][3];
+            int x0 = subs[i][4], y0 = subs[i][5], x1 = subs[i][6], y1 = subs[i][7];
+            int extraSw1 = subs[i].length > 8 ? subs[i][8] : 0;
+            b.putShort(sp, (short) ((3 << 12) | 2)); // 3 lanes, 2 pts
+            b.putShort(sp + 2, (short) ((ow << 14) | ((lt & 0xf) << 4) | extraSw1));
+            b.putShort(sp + 4, (short) (ptsCursor - sp));
+            b.putShort(sp + 6, (short) sn);
+            b.putShort(sp + 8, (short) en);
+
+            b.putShort(ptsCursor, (short) x0);
+            b.putShort(ptsCursor + 2, (short) y0);
+            b.putShort(ptsCursor + 4, (short) 0);
+            b.putShort(ptsCursor + 6, (short) x1);
+            b.putShort(ptsCursor + 8, (short) y1);
+            b.putShort(ptsCursor + 10, (short) 0);
+            ptsCursor += 12;
+        }
+        return b.array();
+    }
+
+    private static byte[] compressParcel(byte[] sec) {
+        Deflater def = new Deflater();
+        def.setInput(sec);
+        def.finish();
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] lenHdr = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(sec.length).array();
+        bos.write(lenHdr, 0, 4);
+        byte[] tmp = new byte[512];
+        while (!def.finished()) {
+            int n = def.deflate(tmp);
+            bos.write(tmp, 0, n);
+        }
+        def.end();
+        return bos.toByteArray();
+    }
+
+    private static void writeMultiVolFixture(File dir, boolean includePedestrian) throws Exception {
+        // Bbox: lon [126.90, 127.10] (w = 72000), lat [37.40, 37.60] (h = 72000)
+        // Lv7 grid: nx0=2,ny0=1, nx1=1,ny1=1, nx2=1,ny2=1 -> cell0 [126.90..127.00,37.40..37.60] on vol0 (raw), cell1 [127.00..127.10] on vol1 (zlib)
+        int minLon = (int) HafMapReader.toHafUnit(126.90);
+        int minLat = (int) HafMapReader.toHafUnit(37.40);
+        int maxLon = (int) HafMapReader.toHafUnit(127.10);
+        int maxLat = (int) HafMapReader.toHafUnit(37.60);
+        int cx2 = (maxLon - minLon) / 2; // 36000
+        int cy2 = maxLat - minLat;       // 72000
+        byte[] sec = buildSection1(cx2, cy2, 3000, 3000, includePedestrian);
+        byte[] secZlib = compressParcel(sec);
+
+        // Layout of vol0: [0..0x3ff header] [0x400..0x4ff idxBuf] [0x500..0x57f t2blk0] [0x580..0x5ff t2blk1] [0x600.. sec0]
+        // Layout of vol1: [0x100.. sec1Zlib]
+        int idxOff = 0x400;
+        int t0Off = 0x20; // relative to idxBuf
+        int t1Off = 0x40;
+        int idxLen = 0x60;
+        int t2Blk0Off = 0x500;
+        int t2Blk1Off = 0x580;
+        int sec0Off = 0x600;
+        int sec1Off = 0x100;
+
+        byte[] vol0 = new byte[sec0Off + sec.length + 16];
+        ByteBuffer v0 = ByteBuffer.wrap(vol0).order(ByteOrder.LITTLE_ENDIAN);
+        v0.put("FORMAT_VERSION_04.11.00\0".getBytes("US-ASCII"));
+        v0.position(0x40);
+        v0.put("DATA_VERSION_2026.07.23.00\0".getBytes("US-ASCII"));
+        v0.putInt(0x80, minLon);
+        v0.putInt(0x84, minLat);
+        v0.putInt(0x88, maxLon);
+        v0.putInt(0x8c, maxLat);
+        v0.putShort(0xa2, (short) 1); // numSplits = 2 (.hafp + .hafp01)
+        v0.putInt(0x200, idxOff >> 2);
+        v0.putShort(0x204, (short) (idxLen >> 1));
+
+        v0.putShort(idxOff + 4, (short) (8 >> 1)); // t0Stride = 8
+        v0.putShort(idxOff + 6, (short) (6 >> 1)); // t1Stride = 6
+        v0.putShort(idxOff + 8, (short) 1);        // nLevels = 1
+        // Descriptor Lv7 at idxOff + 0x0c:
+        v0.putShort(idxOff + 0x0c, (short) (7 << 11));
+        v0.put(idxOff + 0x0e, (byte) 1); // nx0=2
+        v0.put(idxOff + 0x0f, (byte) 0); // ny0=1
+        v0.put(idxOff + 0x10, (byte) 0); // nx1=1
+        v0.put(idxOff + 0x11, (byte) 0); // ny1=1
+        v0.put(idxOff + 0x12, (byte) 0); // nx2=1
+        v0.put(idxOff + 0x13, (byte) 0); // ny2=1
+        v0.putShort(idxOff + 0x1a, (short) 3000); // normX
+        v0.putShort(idxOff + 0x1c, (short) 3000); // normY
+        v0.putShort(idxOff + 0x1e, (short) (t0Off >> 1));
+
+        // T0 entries: cell 0 -> vol=0, t1Base = t1Off; cell 1 -> vol=1, t1Base = t1Off + 6
+        v0.putShort(idxOff + t0Off, (short) (0 << 8));
+        v0.putShort(idxOff + t0Off + 2, (short) (t1Off >> 1));
+        v0.putShort(idxOff + t0Off + 6, (short) 8);
+
+        v0.putShort(idxOff + t0Off + 8, (short) (1 << 8));
+        v0.putShort(idxOff + t0Off + 10, (short) ((t1Off + 6) >> 1));
+        v0.putShort(idxOff + t0Off + 14, (short) 8);
+
+        // T1 entries:
+        v0.putShort(idxOff + t1Off, (short) (t2Blk0Off >> 2));
+        v0.putShort(idxOff + t1Off + 4, (short) (32 >> 1));
+        v0.putShort(idxOff + t1Off + 6, (short) (t2Blk1Off >> 2));
+        v0.putShort(idxOff + t1Off + 10, (short) (32 >> 1));
+
+        // T2 blocks (mode=1):
+        v0.putShort(t2Blk0Off, (short) (1 << 1));
+        v0.putInt(t2Blk0Off + 4, sec0Off >> 2);
+        v0.putInt(t2Blk0Off + 8, sec.length); // uncompressed
+
+        v0.putShort(t2Blk1Off, (short) (1 << 1));
+        v0.putInt(t2Blk1Off + 4, sec1Off >> 2);
+        v0.putInt(t2Blk1Off + 8, secZlib.length | 0x01000000); // compressed!
+
+        v0.position(sec0Off);
+        v0.put(sec);
+
+        byte[] vol1 = new byte[sec1Off + secZlib.length + 16];
+        System.arraycopy(secZlib, 0, vol1, sec1Off, secZlib.length);
+
+        File kor = new File(dir, "DATA/NATION/KOR");
+        kor.mkdirs();
+        writeFile(new File(kor, "MapDataVersion.bin"), "KOR.TEST.001\n".getBytes("US-ASCII"));
+        writeFile(new File(kor, "VIT_KOR_LE_3D.hafp"), vol0);
+        writeFile(new File(kor, "VIT_KOR_LE_3D.hafp01"), vol1);
+    }
+
+    private static void writeFile(File f, byte[] data) throws Exception {
+        FileOutputStream fos = new FileOutputStream(f);
+        try { fos.write(data); } finally { fos.close(); }
+    }
+
+    private static void deleteTree(File f) {
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) for (File c : children) deleteTree(c);
+        }
+        f.delete();
+    }
+
+    public static void main(String[] args) throws Exception {
+        File tmp = File.createTempFile("hafv4test", "");
+        tmp.delete();
+        tmp.mkdirs();
+        try {
+            // 1. Fail-closed checks
+            HafMapReader missing = HafMapReader.probeReadOnly(new File(tmp, "absent"));
+            check(!missing.isAvailable(), "missing dir fails closed");
+            missing.close();
+
+            File badDir = new File(tmp, "bad");
+            badDir.mkdirs();
+            writeFile(new File(badDir, "VIT_KOR_LE_3D.hafp"), new byte[]{1, 2, 3, 4});
+            HafMapReader bad = HafMapReader.probeReadOnly(badDir);
+            check(!bad.isAvailable(), "short corrupt hafp fails closed");
+            bad.close();
+
+            // 2. Full synthetic multi-volume test
+            File okDir = new File(tmp, "ok");
+            writeMultiVolFixture(okDir, true);
+            HafMapReader haf = HafMapReader.probeReadOnly(okDir);
+            check(haf.isAvailable(), "synthetic HAF v4 multi-vol available: " + haf.getProbeSummary());
+
+            // Volume 0 (uncompressed parcel at [126.90..127.00, 37.40..37.60]):
+            // Center intersection is at x=1500/3000 -> lon = 126.95, y=1500/3000 -> lat = 37.50
+            // Approach heading Northbound at (37.46, 126.95), dist to node 20 = ~4448m -> test near at ~37.498 (~222m)
+            VehiclePose poseVol0 = new VehiclePose(37.498, 126.95, 0.0f, 12.0f, 3.0f, 1000L);
+            RoadGraphSource.EdgeMatch snap0 = haf.snap(poseVol0, 35.0, 45.0);
+            check(snap0 != null && "강남대로".equals(snap0.roadName), "vol0 snap decoded UTF-16LE 강남대로: " + (snap0 == null ? "null" : snap0.roadName));
+
+            // Test full HudMapMatcher + 15-spoke mask (East right turn onto 테헤란로 + North + West spokes, ignoring linkType=0xb pedestrian):
+            HudMapMatcher matcher = new HudMapMatcher(haf);
+            Maneuver rightTurn = new Maneuver();
+            rightTurn.type = 2;
+            rightTurn.exitAngle = 90;
+            rightTurn.afterRoad = "테헤란로";
+            HudMapMatcher.MatchResult res0 = matcher.match(poseVol0, rightTurn, 0x43, 222L, 1200L);
+            check(res0.confident, "vol0 confident match: " + res0.diagnostic);
+            int expectedMask = StockTurn.maskFromAnglesAndMain(new int[]{0, res0.mainExitAngleDeg, -90}, res0.mainExitAngleDeg);
+            check(res0.sideStreetMask == expectedMask && (res0.sideStreetMask & 0x0801) == 0x0801,
+                    "vol0 15-spoke mask includes North + West spokes while filtering pedestrian 0xb: 0x" + Integer.toHexString(res0.sideStreetMask));
+
+            // Volume 1 (zlib-compressed continuation volume .hafp01 at [127.00..127.10, 37.40..37.60]):
+            // Center intersection is at (37.50, 127.05)
+            VehiclePose poseVol1 = new VehiclePose(37.498, 127.05, 0.0f, 12.0f, 3.0f, 1000L);
+            HudMapMatcher.MatchResult res1 = matcher.match(poseVol1, rightTurn, 0x43, 222L, 1200L);
+            check(res1.confident && res1.sideStreetMask == res0.sideStreetMask,
+                    "vol1 zlib continuation matches identically: " + res1.diagnostic);
+            check("강남대로".equals(matcher.snapRoadName(poseVol0, 1200L)),
+                    "snapRoadName returns UTF-16LE road name");
+
+            // 3. Roundabout ring tracing (linkType=9) + exit numbering + ATTR_TUNNEL propagation:
+            // Approach at x=750 -> 126.925, y=710 -> 37.40 + 710/3000 * 0.20 = 37.447333, dist ~185m to node 101 (y=735)
+            VehiclePose poseRot = new VehiclePose(37.44733, 126.925, 0.0f, 10.0f, 3.0f, 1000L);
+            RoadGraphSource.EdgeMatch rotSnap = haf.snap(poseRot, 35.0, 45.0);
+            check(rotSnap != null && "봉은사로".equals(rotSnap.roadName), "roundabout approach snapped");
+            RoadGraphSource.NodeSpokes rotSpokes = haf.walkToJunction(rotSnap, 185.0, 80.0, null);
+            check(rotSpokes != null && rotSpokes.roundabout, "walkToJunction detects linkType=9 rotary ring");
+            check(rotSpokes.outgoingBearingsDeg.length == 3,
+                    "rotary trace finds all 3 non-entry exits, got " + rotSpokes.outgoingBearingsDeg.length);
+
+            // Exit 2 (Northbound, ATTR_TUNNEL):
+            Maneuver rotEx2Mv = new Maneuver();
+            rotEx2Mv.type = 6; // roundabout
+            rotEx2Mv.junctionType = 1;
+            rotEx2Mv.roundaboutExit = 2;
+            HudMapMatcher.MatchResult rotRes2 = matcher.match(poseRot, rotEx2Mv, 0x60, 185L, 1200L);
+            check(rotRes2.confident && rotRes2.roundabout && rotRes2.exitTunnel,
+                    "rotary exit 2 matches North tunnel exit: " + rotRes2.diagnostic);
+            check("영동대로".equals(rotRes2.exitRoadName) && "봉은사로".equals(rotRes2.snappedRoadName),
+                    "rotary exit/snapped names populated");
+            check(Math.abs(rotRes2.mainExitAngleDeg) <= 10 && (rotRes2.sideStreetMask & 0x0811) == 0x0811,
+                    "rotary exit 2 angle ~0 & mask covers East+North+West spokes: mask=0x"
+                            + Integer.toHexString(rotRes2.sideStreetMask) + " dir=" + rotRes2.mainExitAngleDeg);
+
+            // Exit 1 (Eastbound "삼성로"):
+            Maneuver rotEx1Mv = new Maneuver();
+            rotEx1Mv.type = 6;
+            rotEx1Mv.junctionType = 1;
+            rotEx1Mv.roundaboutExit = 1;
+            HudMapMatcher.MatchResult rotRes1 = matcher.match(poseRot, rotEx1Mv, 0x63, 185L, 1200L);
+            check(rotRes1.confident && "삼성로".equals(rotRes1.exitRoadName)
+                    && rotRes1.mainExitAngleDeg >= 80 && rotRes1.mainExitAngleDeg <= 100,
+                    "rotary exit 1 picks East +90 deg exit: " + rotRes1.diagnostic);
+
+            // 4. Skewed 60-deg diagonal right turn: exact geometry directionType == 9 (67.5 deg) instead of 12 (90 deg)
+            // Start x=2400 -> 126.98, y=1470 -> 37.498 (dist to y=1500 is 30 units -> 30/3000 * 22239m = 222m)
+            VehiclePose poseDiag = new VehiclePose(37.498, 126.98, 0.0f, 10.0f, 3.0f, 1000L);
+            Maneuver diagMv = new Maneuver();
+            diagMv.type = 2; // no explicit exitAngle!
+            diagMv.drivingSide = 0;
+            HudMapMatcher.MatchResult diagRes = matcher.match(poseDiag, diagMv, 0x43, 222L, 1200L);
+            check(diagRes.confident && diagRes.directionType == 9,
+                    "skewed 60-deg right turn yields directionType=9 (67.5 deg), got " + diagRes.diagnostic);
+
+            // 5. V039 HAF v4 RGFrame GetLaneInfo decoding (stock rgCode maps lane 0=-90, lanes 1..2=0, lane 3=0/+90, 0x1011 ignored)
+            File rgDir = new File(tmp, "rg");
+            writeRgLaneFixture(rgDir);
+            HafMapReader rgHaf = HafMapReader.probeReadOnly(rgDir);
+            check(rgHaf.isAvailable(), "rg fixture HAF available");
+            VehiclePose rgPose = new VehiclePose(37.498, 126.95, 0.0f, 12.0f, 3.0f, 1000L);
+            RoadGraphSource.EdgeMatch rgSnap = rgHaf.snap(rgPose, 25.0, 40.0);
+            check(rgSnap != null && rgSnap.laneCount == 4 && rgSnap.laneAngles != null
+                    && rgSnap.laneAngles.length == 4
+                    && rgSnap.laneAngles[0].length == 1 && rgSnap.laneAngles[0][0] == -90
+                    && rgSnap.laneAngles[3].length == 2 && rgSnap.laneAngles[3][1] == 90,
+                    "HAF RGFrame GetLaneInfo decoded 4 arterial lanes & filtered bus-only 0x1011");
+            HudMapMatcher rgMatcher = new HudMapMatcher(rgHaf);
+            HudMapMatcher.MatchResult rgRes = rgMatcher.match(rgPose, rightTurn, 0x43, 222L, 1200L);
+            check(rgRes.confident && rgRes.synthesizedLanes != null
+                    && StockIdleLaneMerger.isValidStockIdleFrame(rgRes.synthesizedLanes)
+                    && rgRes.synthesizedLanes[1] == 4
+                    && (rgRes.synthesizedLanes[3 + 3] & 0x0f) != 0
+                    && (rgRes.synthesizedLanes[3 + 1] & 0x0c) != 0x08,
+                    "HAF GetLaneInfo synthesizes valid 4-lane 0xF1 highlighting lane 3 for right turn: " + rgRes.diagnostic);
+            rgHaf.close();
+
+            // 6. V039 real layout regression tests for HafMapReader.decodeRgLanes(fmtVer=41100):
+            // (a) Multi-record with (w1 & 1) != 0 and skipWords > 0 (leading 1B + skipWords*4 + trailing 1B pad)
+            // r0: w0 = 0x02000000 | (1 << 26) | (135 << 12) | 0x400 (lane0=-90, cnt2=1), w1=1, rg=2, 1 odd + 4 skip + 1 pad = 16B
+            // r1: w0 = 0x02000000 | (0 << 12) | 0x300 (lanes1..2=0), w1=0, rg=1 (10B)
+            byte[] v039OddSec = new byte[4 + 6 + 4 + 16 + 10];
+            ByteBuffer ob = ByteBuffer.wrap(v039OddSec).order(ByteOrder.LITTLE_ENDIAN);
+            int rgO = 4;
+            ob.putShort(rgO + 2, (short) 0x2000);
+            ob.putShort(rgO + 4, (short) 3); // dirBase = rgO + 6
+            ob.putInt(rgO + 6, 0x2192);      // baseLanes=3 (3<<7), left=2, right=2, recCnt=2
+            int rp = rgO + 10;
+            ob.putInt(rp, 0x02000000 | (1 << 26) | (135 << 12) | 0x400);
+            ob.putInt(rp + 4, 1);
+            ob.putShort(rp + 8, (short) 2);
+            rp += 16; // 10B rec + 1B odd + 4B skipWord + 1B V039 alignment pad
+            ob.putInt(rp, 0x02000000 | 0x300);
+            ob.putInt(rp + 4, 0);
+            ob.putShort(rp + 8, (short) 1);
+            int[][] oddLanes = HafMapReader.decodeRgLanes(v039OddSec, rgO, 0, 41100);
+            check(oddLanes != null && oddLanes.length == 3
+                    && oddLanes[0].length == 1 && oddLanes[0][0] == -90
+                    && oddLanes[1].length == 1 && oddLanes[1][0] == 0
+                    && oddLanes[2].length == 1 && oddLanes[2][0] == 0,
+                    "V039 (w1&1)!=0 alignment pad preserves subsequent stDirRecord");
+
+            // (b) Leading empty median bus-only lane (Gangnam-daero 6-lane: bl=5, lr=3, rr=2 => totalLanes=6,
+            // per[0] empty, lanes 1..5 populated: [-88], [-88], [0], [0], [92, 0])
+            byte[] busTrimSec = new byte[4 + 6 + 4 + 16 + 16 + 10];
+            ByteBuffer bbTrim = ByteBuffer.wrap(busTrimSec).order(ByteOrder.LITTLE_ENDIAN);
+            bbTrim.putShort(4 + 2, (short) 0x2000);
+            bbTrim.putShort(4 + 4, (short) 3);
+            bbTrim.putInt(4 + 6, 0x329a); // bl=5 (5<<7=0x280), left=3 (3<<3=0x18), right=2 (2), recCnt=3 (0x3000)
+            int bp = 14;
+            bbTrim.putInt(bp, 0x02000000 | (1 << 26) | (46 << 12) | 0x020); // lane5 +92 (bit 5 = 10-5)
+            bbTrim.putInt(bp + 4, 1); bbTrim.putShort(bp + 8, (short) 3); bp += 16;
+            bbTrim.putInt(bp, 0x02000000 | (1 << 26) | (136 << 12) | 0x300); // lanes1..2 -88 (bits 9,8)
+            bbTrim.putInt(bp + 4, 1); bbTrim.putShort(bp + 8, (short) 2); bp += 16;
+            bbTrim.putInt(bp, 0x02000000 | 0x0e0); // lanes3..5 0 (bits 7,6,5)
+            bbTrim.putInt(bp + 4, 0); bbTrim.putShort(bp + 8, (short) 1);
+            int[][] trimmedLanes = HafMapReader.decodeRgLanes(busTrimSec, 4, 0, 41100);
+            check(trimmedLanes != null && trimmedLanes.length == 5
+                    && trimmedLanes[0][0] == -90 && trimmedLanes[1][0] == -90
+                    && trimmedLanes[2][0] == 0 && trimmedLanes[3][0] == 0
+                    && trimmedLanes[4].length == 2 && trimmedLanes[4][0] == 90 && trimmedLanes[4][1] == 0,
+                    "leading empty bus-only lane trimmed to 5 passenger lanes");
+
+            // (c) Interior empty-lane gap fails closed cleanly
+            byte[] holeSec = new byte[4 + 6 + 4 + 10 + 10];
+            ByteBuffer hb = ByteBuffer.wrap(holeSec).order(ByteOrder.LITTLE_ENDIAN);
+            hb.putShort(4 + 2, (short) 0x2000);
+            hb.putShort(4 + 4, (short) 3);
+            hb.putInt(4 + 6, 0x2192); // baseLanes=3, left=2, right=2, recCnt=2
+            hb.putInt(14, 0x02000000 | 0x400); hb.putInt(18, 0); hb.putShort(22, (short) 1); // lane0
+            hb.putInt(24, 0x02000000 | (45 << 12) | 0x100); hb.putInt(28, 0); hb.putShort(32, (short) 3); // lane2 (gap at lane1)
+            check(HafMapReader.decodeRgLanes(holeSec, 4, 0, 41100) == null,
+                    "interior empty-lane gap fails closed");
+
+            haf.close();
+            System.out.println("PASS HafMapReaderTest");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    private static void writeRgLaneFixture(File dir) throws Exception {
+        // Construct RGFrame buffer appended right after sec from buildSection1:
+        // BaseAttHeader (6B): [2..3]=0x2000 (DirInfo), [4..5]=3 (dirBase = rgBase + 6)
+        // DirInfo (4B, ver32): baseLanes=4 (4<<7), left=2 (2<<3), right=2 (2), recCnt=4 (4<<12) => 0x4212
+        // 4 stDirRecords (10B each since verW1 > 0x9f62):
+        //   r0: w0=0x02000000 | (135<<12) | 0x400 (lane0 -90), w1=0, rgCode=2
+        //   r1: w0=0x02000000 | (0<<12)   | 0x380 (lanes1..3 0), w1=0, rgCode=1
+        //   r2: w0=0x02000000 | (45<<12)  | 0x080 (lane3 +90), w1=0, rgCode=3
+        //   r3: w0=0x02000000 | (0<<12)   | 0x400 (bus-only on lane0, MUST be ignored), w1=0, rgCode=0x1011
+        int minLon = (int) HafMapReader.toHafUnit(126.90);
+        int minLat = (int) HafMapReader.toHafUnit(37.40);
+        int maxLon = (int) HafMapReader.toHafUnit(127.00);
+        int maxLat = (int) HafMapReader.toHafUnit(37.60);
+        int cx2 = maxLon - minLon;
+        int cy2 = maxLat - minLat;
+
+        Charset utf16 = Charset.forName("UTF-16LE");
+        byte[] gnb = "강남대로".getBytes(utf16);
+        byte[] thb = "테헤란로".getBytes(utf16);
+        ByteArrayOutputStream strBos = new ByteArrayOutputStream();
+        strBos.write(gnb.length); strBos.write(0x02); strBos.write(gnb);
+        int tOff = strBos.size();
+        strBos.write(thb.length); strBos.write(0x02); strBos.write(thb);
+        byte[] strTable = strBos.toByteArray();
+
+        // MultiLinks with stride=14 (10B + fwdGuideOff(2) + bwdGuideOff(2)):
+        byte[] m0 = buildMultiLinkWithGuide(0, new int[][]{
+                {10, 20, 1, 1, 1500, 300, 1500, 1500, 0, 0xffff},
+                {20, 30, 1, 1, 1500, 1500, 1500, 2700, 0xffff, 0xffff},
+        });
+        byte[] m1 = buildMultiLinkWithGuide(tOff >> 1, new int[][]{
+                {20, 40, 0, 1, 1500, 1500, 2500, 1500, 0xffff, 0xffff},
+        });
+        byte[] m2 = buildMultiLinkWithGuide(-1, new int[][]{
+                {20, 50, 0, 1, 1500, 1500, 500, 1500, 0xffff, 0xffff},
+        });
+
+        int rfOff = 0x2c;
+        int rfHdrLen = 4 + 5 * 6;
+        int b4Off = rfHdrLen;
+        int strBaseOff = rfOff + b4Off + 2 + m0.length + m1.length + m2.length;
+        if ((strBaseOff & 1) != 0) strBaseOff++;
+        int rgBaseOff = strBaseOff + strTable.length;
+        if ((rgBaseOff & 1) != 0) rgBaseOff++;
+
+        byte[] rgFrame = new byte[6 + 4 + 4 * 10];
+        ByteBuffer rb = ByteBuffer.wrap(rgFrame).order(ByteOrder.LITTLE_ENDIAN);
+        rb.putShort(2, (short) 0x2000); // DirInfo present
+        rb.putShort(4, (short) 3);      // dirBase = rgBase + 6
+        rb.putInt(6, 0x4212);           // 4 lanes, left=2, right=2, 4 dir records
+        int p = 10;
+        rb.putInt(p, 0x02000000 | (135 << 12) | 0x400); rb.putInt(p + 4, 0); rb.putShort(p + 8, (short) 2); p += 10;
+        rb.putInt(p, 0x02000000 | (0 << 12)   | 0x380); rb.putInt(p + 4, 0); rb.putShort(p + 8, (short) 1); p += 10;
+        rb.putInt(p, 0x02000000 | (45 << 12)  | 0x080); rb.putInt(p + 4, 0); rb.putShort(p + 8, (short) 3); p += 10;
+        rb.putInt(p, 0x02000000 | (0 << 12)   | 0x400); rb.putInt(p + 4, 0); rb.putShort(p + 8, (short) 0x1011);
+
+        byte[] sec = new byte[rgBaseOff + rgFrame.length];
+        ByteBuffer bb = ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0x00, 0x1f00); // includes bit 9 (0x200) -> rgPtr at 0x14, nameBase at 0x1c
+        bb.putInt(0x04, (rfOff >> 1) << 24);
+        bb.putInt(0x14, rgBaseOff >> 1);
+        bb.putInt(0x1c, strBaseOff >> 1);
+        bb.putInt(rfOff, 0x0000d400);
+        for (int bi = 0; bi < 4; bi++) {
+            bb.putInt(rfOff + 4 + bi * 6, -1);
+            bb.putShort(rfOff + 4 + bi * 6 + 4, (short) 0);
+        }
+        bb.putInt(rfOff + 4 + 4 * 6, b4Off >> 1);
+        bb.putShort(rfOff + 4 + 4 * 6 + 4, (short) 3);
+        bb.putShort(rfOff + b4Off, (short) 0);
+        bb.position(rfOff + b4Off + 2);
+        bb.put(m0); bb.put(m1); bb.put(m2);
+        bb.position(strBaseOff); bb.put(strTable);
+        bb.position(rgBaseOff); bb.put(rgFrame);
+
+        int idxOff = 0x400, t0Off = 0x20, t1Off = 0x30, idxLen = 0x50, t2Off = 0x500, secOff = 0x600;
+        byte[] vol0 = new byte[secOff + sec.length + 16];
+        ByteBuffer v0 = ByteBuffer.wrap(vol0).order(ByteOrder.LITTLE_ENDIAN);
+        v0.put("FORMAT_VERSION_04.11.00\0".getBytes("US-ASCII"));
+        v0.position(0x40); v0.put("DATA_VERSION_2026.07.23.00\0".getBytes("US-ASCII"));
+        v0.putInt(0x80, minLon); v0.putInt(0x84, minLat); v0.putInt(0x88, maxLon); v0.putInt(0x8c, maxLat);
+        v0.putShort(0xa2, (short) 0);
+        v0.putInt(0x200, idxOff >> 2);
+        v0.putShort(0x204, (short) (idxLen >> 1));
+        v0.putShort(idxOff + 4, (short) 4); v0.putShort(idxOff + 6, (short) 3); v0.putShort(idxOff + 8, (short) 1);
+        v0.putShort(idxOff + 0x0c, (short) (7 << 11));
+        v0.putShort(idxOff + 0x1a, (short) 3000); v0.putShort(idxOff + 0x1c, (short) 3000);
+        v0.putShort(idxOff + 0x1e, (short) (t0Off >> 1));
+        v0.putShort(idxOff + t0Off + 2, (short) (t1Off >> 1)); v0.putShort(idxOff + t0Off + 6, (short) 8);
+        v0.putShort(idxOff + t1Off, (short) (t2Off >> 2)); v0.putShort(idxOff + t1Off + 4, (short) (32 >> 1));
+        v0.putShort(t2Off, (short) (1 << 1)); v0.putInt(t2Off + 4, secOff >> 2); v0.putInt(t2Off + 8, sec.length);
+        v0.position(secOff); v0.put(sec);
+
+        File kor = new File(dir, "DATA/NATION/KOR");
+        kor.mkdirs();
+        writeFile(new File(kor, "MapDataVersion.bin"), "KOR.RG.TEST\n".getBytes("US-ASCII"));
+        writeFile(new File(kor, "VIT_KOR_LE_3D.hafp"), vol0);
+    }
+
+    private static byte[] buildMultiLinkWithGuide(int nameHwOff, int[][] subs) {
+        int hdrBytes = 18;
+        int stride = 14; // sW0, sW1, sW2, sNode, eNode, fwdGuideOff, bwdGuideOff
+        int scnt = subs.length;
+        int ptsBytes = scnt * 12;
+        int totalBytes = hdrBytes + scnt * stride + ptsBytes;
+        ByteBuffer b = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN);
+        int d = 9 | ((scnt & 0xff) << 6) | ((totalBytes >> 1) << 14);
+        b.putShort(0, (short) (d & 0xffff));
+        b.putShort(2, (short) ((d >>> 16) & 0x3fff));
+        b.putShort(8, (short) (nameHwOff < 0 ? 0x0600 : 0x0400));
+        if (nameHwOff >= 0) b.putShort(16, (short) nameHwOff);
+        int subBase = hdrBytes;
+        int ptsCursor = hdrBytes + scnt * stride;
+        for (int i = 0; i < scnt; i++) {
+            int sp = subBase + i * stride;
+            b.putShort(sp, (short) ((4 << 12) | 2));
+            b.putShort(sp + 2, (short) ((subs[i][2] << 14) | ((subs[i][3] & 0xf) << 4)));
+            b.putShort(sp + 4, (short) (ptsCursor - sp));
+            b.putShort(sp + 6, (short) subs[i][0]);
+            b.putShort(sp + 8, (short) subs[i][1]);
+            b.putShort(sp + 10, (short) subs[i][8]);
+            b.putShort(sp + 12, (short) subs[i][9]);
+            b.putShort(ptsCursor, (short) subs[i][4]);
+            b.putShort(ptsCursor + 2, (short) subs[i][5]);
+            b.putShort(ptsCursor + 6, (short) subs[i][6]);
+            b.putShort(ptsCursor + 8, (short) subs[i][7]);
+            ptsCursor += 12;
+        }
+        return b.array();
+    }
+}

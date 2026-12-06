@@ -93,6 +93,23 @@ normal_priority() { # this (sub)shell: /proc/self is opened by the builtin read
     IFS=' ' read -r me rest < /proc/self/stat 2>/dev/null && renice 0 "$me" >/dev/null 2>&1
     return 0
 }
+host_running() {
+    grep -q 'gen5wkr.ap.broker.v1' /proc/net/unix 2>/dev/null && return 0
+    local process command
+    for process in /proc/[0-9]*/cmdline; do
+        IFS= read -r -d '' command 2>/dev/null < "$process" || continue
+        case "$command" in kr.gen5w.wirelesshost*) return 0;; esac
+    done
+    return 1
+}
+core_running() {
+    local process command
+    for process in /proc/[0-9]*/cmdline; do
+        IFS= read -r -d '' command 2>/dev/null < "$process" || continue
+        case "$command" in kr.gen5w.core*) return 0;; esac
+    done
+    return 1
+}
 op() {
     if [ -n "$ROOT" ]; then "$ADAPTER" "$@"; return $?; fi
     case "$1" in
@@ -101,16 +118,31 @@ op() {
     adapter-ready)
         [ "$(getprop sys.boot_completed)" = 1 ] && [ "$(getprop init.svc.zygote)" = running ] && dipo_ready;;
     ready)
-        [ "$(getprop sys.boot_completed)" = 1 ] && [ "$(getprop init.svc.zygote)" = running ] || return 1
-        if [ "${GEN5W_PERSISTENT:-0}" = 1 ]; then
-            plain /data/local/gen5w-portable/persistent/manifest && [ -f /data/local/gen5w-portable/persistent/manifest ] &&
-                plain /data/local/gen5w-portable/persistent/recovery/manifest && [ -f /data/local/gen5w-portable/persistent/recovery/manifest ] || return 1
-        else
-            overlay=$(/system/bin/sh "$BASE/overlay.sh" status) && has_feature bt && has_feature projection || return 1
-            runtime=$(/system/bin/sh "$BASE/runtime.sh" status) || return 1
-            case "$runtime" in 'runtime|pending'|'runtime|committed') :;; *) return 1;; esac
+        if [ "$(getprop sys.boot_completed)" != 1 ] || [ "$(getprop init.svc.zygote)" != running ]; then
+            echo 'session: ready check failed: boot_completed/zygote' >&2
+            return 1
         fi
-        dipo_ready;;
+        if [ "${GEN5W_PERSISTENT:-0}" = 1 ]; then
+            if ! plain /data/local/gen5w-portable/persistent/manifest || [ ! -f /data/local/gen5w-portable/persistent/manifest ] ||
+               ! plain /data/local/gen5w-portable/persistent/recovery/manifest || [ ! -f /data/local/gen5w-portable/persistent/recovery/manifest ]; then
+                echo 'session: ready check failed: persistent-manifest' >&2
+                return 1
+            fi
+        else
+            if ! overlay=$(/system/bin/sh "$BASE/overlay.sh" status) || ! has_feature bt || ! has_feature projection; then
+                echo 'session: ready check failed: overlay' >&2
+                return 1
+            fi
+            if ! runtime=$(/system/bin/sh "$BASE/runtime.sh" status); then
+                echo 'session: ready check failed: runtime-status' >&2
+                return 1
+            fi
+            case "$runtime" in 'runtime|pending'|'runtime|committed') :;; *) echo "session: ready check failed: runtime=$runtime" >&2; return 1;; esac
+        fi
+        if ! dipo_ready; then
+            echo 'session: ready check failed: dipo_ready' >&2
+            return 1
+        fi;;
     busy)
         grep -q 'gen5wkr.ap.broker.v1' /proc/net/unix 2>/dev/null && return 0
         local command
@@ -134,12 +166,19 @@ op() {
     owner) normal_priority; exec "$NEM" root 1000 -c "CLASSPATH=$BASE/app/gen5w-core.apk:$BASE/dalvik/engine.jar exec /system/bin/app_process /system/bin kr.gen5w.portable.OwnerSupervisor $SUPERVISOR";;
     start-host) service_command 30 startservice -n kr.gen5w.wirelesshost/kr.gen5w.wireless.BridgeHostService --ez relay_v039 true;;
     start-core) service_command 30 startservice -n kr.gen5w.core/.CoreService;;
-    stop-host) service_command 10 stopservice -n kr.gen5w.wirelesshost/kr.gen5w.wireless.BridgeHostService
-        # Relay shutdown drains a bounded 20-second AP cleanup queue. Keep the
-        # root broker alive until that queue has had time to finish.
-        sleep 22
-        service_command 10 force-stop kr.gen5w.wirelesshost;;
-    stop-core) service_command 10 stopservice -n kr.gen5w.core/.CoreService; service_command 10 force-stop kr.gen5w.core;;
+    stop-host)
+        if host_running; then
+            service_command 10 stopservice -n kr.gen5w.wirelesshost/kr.gen5w.wireless.BridgeHostService
+            # Relay shutdown drains a bounded AP cleanup queue; exit early once host exits.
+            local drain=0
+            while [ "$drain" -lt 22 ] && host_running; do sleep 1; drain=$((drain + 1)); done
+            service_command 10 force-stop kr.gen5w.wirelesshost
+        fi;;
+    stop-core)
+        if core_running; then
+            service_command 10 stopservice -n kr.gen5w.core/.CoreService
+            service_command 10 force-stop kr.gen5w.core
+        fi;;
     host-ready)
         local marker=/data/data/kr.gen5w.wirelesshost/files/bridge-ready pid boot start extra
         plain "$marker" && [ -f "$marker" ] || return 1
@@ -316,16 +355,50 @@ run)
     }
     monitoring=1
     health_tick=0
+    ready_fails=0
+    host_miss=0
+    host_restarts=0
+    host_alive_ticks=0
     while [ ! -f "$STATE/stop" ]; do
         # Check loaded DiPO/runtime view even when the host process stays alive.
-        # No in-drive framework restart: fail only stops our services and latches.
-        if [ "$health_tick" = 0 ]; then op ready || fail 'runtime health lost'; fi
+        # Debounce transient blips during DiPO GC/restart before latching;
+        # shutdown latching remains the controller's decision in boot.sh.
+        if [ "$health_tick" = 0 ] || [ "$ready_fails" -gt 0 ]; then
+            if op ready; then
+                ready_fails=0
+            else
+                ready_fails=$((ready_fails + 1))
+                echo "session: runtime health transient fail=$ready_fails/5" >&2
+                [ "$ready_fails" -lt 5 ] || fail 'runtime health lost'
+            fi
+        fi
         health_tick=$(((health_tick+1)%10))
         [ "$(process_key "$PPID" 2>/dev/null)" = "$parent_key" ] || fail 'supervisor parent exited'
         if op wireless-enabled; then
-            if [ "$host" = 0 ]; then start_host; else op host-ready || fail 'host exited; automatic retries disabled'; fi
+            if [ "$host" = 0 ]; then
+                host_miss=0; host_alive_ticks=0
+                start_host
+            elif op host-ready; then
+                host_miss=0
+                host_alive_ticks=$((host_alive_ticks + 1))
+                if [ "$host_alive_ticks" -ge 300 ] && [ "$host_restarts" -gt 0 ]; then
+                    host_restarts=0
+                fi
+            else
+                host_miss=$((host_miss + 1))
+                if [ "$host_miss" -ge 2 ]; then
+                    if [ "$host_restarts" -lt 3 ] && op wireless-admit; then
+                        host_restarts=$((host_restarts + 1))
+                        host_miss=0; host_alive_ticks=0
+                        echo "session: host exited; bounded restart $host_restarts/3" >&2
+                        start_host
+                    else
+                        fail 'host exited; automatic retries disabled'
+                    fi
+                fi
+            fi
         else
-            wireless_denied=0
+            wireless_denied=0; host_miss=0; host_alive_ticks=0
             if [ "$host" = 1 ]; then op stop-host || fail 'host shutdown failed'; host=0; fi
         fi
         check_worker broker "$broker"

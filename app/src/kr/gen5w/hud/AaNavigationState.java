@@ -21,21 +21,28 @@ public final class AaNavigationState {
  }
  private AaNavigationParser.Step first,second;
  private long distance=-1;
+ private String currentRoad;
  private boolean inactive, allowInitialDistance=true;
- public synchronized void reset(){first=null;second=null;distance=-1;inactive=false;allowInitialDistance=true;}
+ public synchronized void reset(){first=null;second=null;distance=-1;currentRoad=null;inactive=false;allowInitialDistance=true;}
  public synchronized Snapshot accept(AaNavigationParser.Event e){
   if(e==null)throw new IllegalArgumentException("AA event");
   if(e.messageId==0x8003){
-   if(e.status==0 || e.status==2 || e.status==3){
-    first=null;second=null;distance=-1;
+    if(e.status==0 || e.status==2){
+    first=null;second=null;distance=-1;currentRoad=null;
     inactive=e.status!=3;allowInitialDistance=false;
-    return clear();
-   }
+     return clear();
+    }
+    if(e.status==3){
+     // Keep the last rendered turn during recalculation, but require a fresh
+     // 0x8007 distance before emitting it again.
+     first=null; second=null; distance=-1; allowInitialDistance=false; return null;
+    }
    if(e.status==1){if(inactive)allowInitialDistance=true;inactive=false;}
    return null;
   }
   if(inactive)return null;
   if(e.messageId==0x8007){
+   if(e.currentRoad!=null && !e.currentRoad.isEmpty())currentRoad=e.currentRoad;
    if(e.distanceMeters<0)return null;
    if(first==null){if(allowInitialDistance)distance=e.distanceMeters;return null;}
    distance=e.distanceMeters;return snapshot();
@@ -56,9 +63,13 @@ public final class AaNavigationState {
   if(changed)distance=-1;
   first=next;second=e.steps.size()>1?e.steps.get(1):null;allowInitialDistance=false;
   if(distance>=0)return snapshot();
-  return changed && hadGuidance?clear():null;
+   return null;
  }
- private Snapshot snapshot(){return new Snapshot(first.icon(),second==null?0:Math.max(0,second.icon()),distance,first.maneuver.afterRoad,ClusterIcon.isTunnelText(first.maneuver.afterRoad,first.maneuver.desc),first.laneFrame(),false,first.maneuver);}
+ private Snapshot snapshot(){
+  String road=(first.maneuver.afterRoad!=null && !first.maneuver.afterRoad.isEmpty())?first.maneuver.afterRoad:currentRoad;
+  int laneIcon=TurnFrame.effectiveIcon(first.icon(),distance);
+  return new Snapshot(first.icon(),second==null?0:Math.max(0,second.icon()),distance,road,ClusterIcon.isTunnelText(road,first.maneuver.desc),LaneFrame.encode(first.lanes,laneIcon),false,first.maneuver);
+ }
  private static Snapshot clear(){return new Snapshot(0,0,-1,null,false,LaneFrame.clear(),true,null);}
  private static boolean same(AaNavigationParser.Step a,AaNavigationParser.Step b){
   return a.aaType==b.aaType && a.roundaboutExit==b.roundaboutExit && a.roundaboutAngle==b.roundaboutAngle

@@ -16,7 +16,8 @@ javac -encoding UTF-8 -nowarn --release 8 -cp "$JAR" -d build/stubs \
     $(find stubs ../probe/stubs -name '*.java')
 javac -encoding UTF-8 -nowarn --release 8 -cp "$JAR${sep}build/stubs" -d build/classes \
     $(find src ../shared/src -name '*.java') ../probe/src/kr/gen5w/probe/Item.java ../probe/src/kr/gen5w/probe/Convert.java
-"$(t d8)" --min-api 18 --release --lib "$JAR" --classpath build/stubs --output build/dex $(find build/classes -name '*.class')
+find build/classes -name '*.class' > build/d8-inputs.txt
+"$(t d8)" --min-api 18 --release --lib "$JAR" --classpath build/stubs --output build/dex @build/d8-inputs.txt
 "$(t dexdump)" build/dex/classes.dex > build/dexdump.txt
 grep -q "Class descriptor" build/dexdump.txt || { echo "empty dex" >&2; exit 1; }
 if grep "Class descriptor" build/dexdump.txt | grep -qv "Lkr/gen5w/"; then echo "non-app class in dex" >&2; exit 1; fi

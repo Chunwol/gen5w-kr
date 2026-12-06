@@ -7,6 +7,8 @@ ROOT=Path(__file__).resolve().parents[1]
 module=ast.parse((ROOT/'tests/dipo_relay_runtime.py').read_text())
 STUBS=ast.literal_eval(next(n.value for n in module.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='STUBS' for t in n.targets)))
 STUBS.update({
+'android/net/LocalSocketAddress.java':'''package android.net;public class LocalSocketAddress{public final String name;public LocalSocketAddress(String n){this.name=n;}}''',
+'android/net/LocalSocket.java':'''package android.net;public class LocalSocket{public static final java.util.List<byte[]> sent=new java.util.ArrayList<byte[]>();public void setSoTimeout(int ms){}public void connect(LocalSocketAddress a){}public java.io.OutputStream getOutputStream(){return new java.io.ByteArrayOutputStream(){public void flush(){sent.add(toByteArray());reset();}};}public void close(){}}''',
 'android/content/ContentResolver.java':'''package android.content;public class ContentResolver{}''',
 'android/provider/Settings.java':'''package android.provider;public final class Settings{public static final class System{public static final java.util.Map<String,Integer> VALUES=new java.util.HashMap<String,Integer>();public static int getInt(android.content.ContentResolver r,String name,int def){Integer v=VALUES.get(name);return v!=null?v.intValue():def;}}}''',
 'com/hkmc/userprofile/UserProfileManager.java':'''package com.hkmc.userprofile;public class UserProfileManager{public int userType;public int getUserType(){return userType;}}''',
@@ -18,7 +20,7 @@ STUBS.update({
 'android/content/BroadcastReceiver.java':'''package android.content;public abstract class BroadcastReceiver{public static class PendingResult{public volatile int code=-1;public volatile boolean finished;public void setResultCode(int c){code=c;}public void finish(){finished=true;}}public static PendingResult last;public PendingResult goAsync(){last=new PendingResult();return last;}public abstract void onReceive(Context c,Intent i);}''',
 'android/content/IntentFilter.java':'''package android.content;public class IntentFilter{public String action;public IntentFilter(String a){action=a;}}''',
 'android/util/Log.java':'''package android.util;public class Log{public static java.util.List<String> lines=new java.util.ArrayList<String>();public static int i(String t,String m){lines.add(t+": "+m);return 0;}public static int w(String t,String m){return 0;}public static int e(String t,String m){return 0;}public static int d(String t,String m){return 0;}}''',
-'android/os/Looper.java':'''package android.os;public class Looper{public static final Looper MAIN=new Looper();}''',
+'android/os/Looper.java':'''package android.os;public class Looper{public static final Looper MAIN=new Looper();public static Looper getMainLooper(){return MAIN;}}''',
 'android/os/Handler.java':'''package android.os;public class Handler{public static final java.util.List<Runnable> pending=new java.util.ArrayList<Runnable>();public Handler(Looper l){}public boolean post(Runnable r){pending.add(r);return true;}public boolean postDelayed(Runnable r,long delayMs){pending.add(r);return true;}public static void flush(){while(!pending.isEmpty()){pending.remove(0).run();}}}''',
 'android/os/SystemClock.java':'''package android.os;public class SystemClock{public static long nowMs=1000L;public static long elapsedRealtime(){return nowMs;}}''',
 'com/hkmc/cluster/NavigationCluster.java':'''package com.hkmc.cluster;public class NavigationCluster{public static class CrossroadName{}public static class DestinationName{}public static class TurnList{}public static class LaneInformation{}public int pe00Calls,pe00Parking,pe00Warning,pe00Type;public void updateSTD_NAVI_PE_00_Info(int d,int r,int e,int p,int w,int t){pe00Calls++;pe00Parking=p;pe00Warning=w;pe00Type=t;}public int tbtCalls,lastDisplayType,subCalls,sub2Calls,sub2cCalls,remainCalls,crossCalls,destCalls,listCalls,listNewCalls,tpLaneCalls,laneCalls,slifCalls;public void updateTBTInfo(int dt,int ss,float dir,float dist,int err,int css,int sc,int bg,int bge){tbtCalls++;lastDisplayType=dt;}public void updateTBTSubInfo(float d,int e,int u,int h,int m,int tt,int tf,float c,int ce){subCalls++;}public void updateTBTSubInfo(float d,int e,int u,int h,int m,int tt,int tf,float c,int ce,int ep){subCalls++;}public void updateTBTSubInfo2(float p1,int e1,float p2,int e2,float p3,int e3,int u){sub2Calls++;}public void updateTBTSubInfo2(float p1,int e1,int u1,float p2,int e2,int u2,float p3,int e3,int u3){sub2Calls++;}public void updateTBTSubInfo2C(int a,int b,int c,int d,int e,int f,int g,int h,int i){sub2cCalls++;}public void updateRemainDis(int r,int u,int d,int t){remainCalls++;}public void updateTPCrossroadName(CrossroadName n){crossCalls++;}public void updateTPFlexibleDestinationName(DestinationName n){destCalls++;}public void updateTPTurnList(TurnList[] l){listCalls++;}public void updateTPTurnListNew(byte[] b){listNewCalls++;}public void updateTPLaneInfo(LaneInformation l){tpLaneCalls++;}public void updateLaneInfo(byte[] b){laneCalls++;}public void updateSLIFNaviInformation(int a,int b,int c,int d,int e){slifCalls++;}}''',
@@ -149,6 +151,7 @@ public class AdapterTest {
  ProjectionAdapters.Transaction bootstrapTx=ProjectionAdapters.beginInstall(c);
  check(bootstrapTx!=null&&c.registeredReceiver==null,"restart receiver stays unregistered until commit");
  bootstrapTx.commit();
+ check("kr.gen5w.wireless.RELAY_HANDOVER_DISCONNECTED".equals(c.sentAction),"DiPO install commit emits handover disconnect to cancel orphaned cp5 relay");
  check(c.registeredReceiver!=null&&"kr.gen5w.permission.HUD_INPUT".equals(c.registeredPermission),"beginInstall+commit (Bootstrap path) registers RESTART_CARPLAY receiver with HUD_INPUT permission");
  c.registeredReceiver.onReceive(c,new Intent("kr.gen5w.dipo.RESTART_CARPLAY"));
  for(int n=0;n<200&&!android.content.BroadcastReceiver.last.finished;n++)Thread.sleep(5);
@@ -247,7 +250,21 @@ public class AdapterTest {
  }
 }'''
 GPM_HARNESS='import kr.gen5w.portable.*;import android.content.*;import android.hardware.usb.*;public class GpmOnlyTest{static void check(boolean b,String m){if(!b)throw new AssertionError(m);}public static void main(String[] args)throws Throwable{Context c=new Context();'+HARNESS.split('if(mode.startsWith("gpm")){',1)[1].split('return;}\n',1)[0]+'}}'
+STUBS['com/hkmc/split/manager/SplitScreenManager.java']='''package com.hkmc.split.manager;public class SplitScreenManager{public interface SplitListener{void onChangeOnOff(boolean on);}}'''
+STUBS['com/daudio/app/dipo/renamed/PanelListener.java']='''package com.daudio.app.dipo.renamed;public class PanelListener implements com.hkmc.split.manager.SplitScreenManager.SplitListener{public com.daudio.app.dipo.service.DipoService owner=new com.daudio.app.dipo.service.DipoService();public int calls;public boolean last;public void onChangeOnOff(boolean on){calls++;last=on;}}'''
+STUBS['com/daudio/app/dipo/ui/DipoActivity.java']='''package com.daudio.app.dipo.ui;public class DipoActivity{public int resumes,pauses;protected void onResume(){resumes++;}protected void onPause(){pauses++;}}'''
+HARNESS=HARNESS.replace('"com.daudio.app.dipo.service.DipoService$Details"};', '"com.daudio.app.dipo.service.DipoService$Details","com.daudio.app.dipo.renamed.PanelListener"};')
+HARNESS=HARNESS.replace('Hook.targets.size()==23','Hook.targets.size()==26')
+HARNESS=HARNESS.replace('CarPlayService$1iAPSendMessage packet=', '''PanelListener panel=new PanelListener();Hook.call("splitPanelChanged",panel,true);check(panel.calls==1&&panel.last&&!panel.owner.stockSplit,"panel probe preserves callback and split setting");
+ com.daudio.app.dipo.ui.DipoActivity probeScreen=new com.daudio.app.dipo.ui.DipoActivity();Hook.call("displayResumed",probeScreen);Hook.call("displayPaused",probeScreen);check(probeScreen.resumes==1&&probeScreen.pauses==1,"display probe preserves lifecycle exactly once");
+ CarPlayService$1iAPSendMessage packet=''')
+
 def main():
+ module=ast.parse((ROOT/'tests/portable_projection_consent.py').read_text(encoding='utf-8'))
+ consent=ast.literal_eval(next(n.value for n in module.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='FILES' for t in n.targets)))
+ for name in ('android/app/Activity.java','android/app/AlertDialog.java','android/widget/Button.java'):
+  STUBS[name]=consent[name]
+ STUBS['com/daudio/app/dipo/telechips/CarPlayReturn.java']=(ROOT/'tools/v039-relay/dipo-stubs/com/daudio/app/dipo/telechips/CarPlayReturn.java').read_text()
  source=ROOT/'tools/portable/adapters/src/kr/gen5w/portable/ProjectionAdapters.java'
  assert source.exists(),'app-local structural adapter is missing'
  with tempfile.TemporaryDirectory(dir=ROOT/'tests') as temporary:
@@ -256,7 +273,7 @@ def main():
    path=tmp/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content);sources.append(path)
   sources+=list((ROOT/'tools/portable/adapters/src').rglob('*.java'))
   sources += [ROOT/'shared/src/kr/gen5w/diag/DebugTrace.java']
-  sources += [ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java',ROOT/'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
+  sources += [ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java',ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java',ROOT/'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
   subprocess.run(['javac','--release','8','-Xlint:-options','-d',str(tmp/'classes'),*map(str,sources)],check=True)
   for case in ['dipo','ambiguous','rollback','reconnect','navi','gpm']:
    if case=='gpm':

@@ -507,7 +507,10 @@ public final class NaviAdapters {
       boolean drop = isPhoneGuidingLocked();
       driveLog(KIND_TEXT, drop, 0, 0);
       rawLog("oneArg:" + (arg == null ? "null" : arg instanceof byte[] ? "bytes" + ((byte[]) arg).length : arg.getClass().getSimpleName()), arg);
-      if (drop) return;
+      if (drop) {
+        if (arg instanceof byte[]) StockLaneForwarder.forward((byte[]) arg);
+        return;
+      }
       Hook.original(handle, receiver, new Object[] {arg});
     }
   }

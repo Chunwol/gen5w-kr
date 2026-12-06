@@ -6,4 +6,29 @@ BASE=${0%/*}; [ "$BASE" != "$0" ] || BASE=.
 /system/bin/sh "$BASE/bluelink/preun.sh" || :
 # Restore only our owned network-ADB values before disabling startup.
 /system/bin/sh "$BASE/network-adb.sh" restore || exit 1
-exec /system/bin/sh "$BASE/boot.sh" disable
+/system/bin/sh "$BASE/boot.sh" disable || exit 1
+# If live persistent /system files were restored while stock apps still held
+# the old inodes open, /system remains rw-until-reboot. Wait in a detached
+# background watcher until NEMESIS finishes removing this package (and its
+# APKs), then sync and reboot cleanly into read-only stock.
+RESULT=/data/local/gen5w-portable/persistent/bootguard/GEN5W-RECOVERY-RESULT.txt
+if [ -z "${PORTABLE_TEST_ROOT:-}" ] && [ "${GEN5W_SKIP_PREUN_REBOOT:-0}" != 1 ] &&
+   [ -f "$RESULT" ] && [ ! -L "$RESULT" ] && grep -qx 'reboot=required' "$RESULT" 2>/dev/null; then
+    (
+        trap '' HUP INT TERM
+        waited=0
+        while [ -e /data/nemesis/apps/gen5w.kr.portable/NEMESIS.data ] && [ "$waited" -lt 45 ]; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        if [ -x /system/bin/am ]; then
+            /system/bin/am broadcast -a com.hkmc.intent.action.TOAST \
+                -e com.hkmc.intent.extra.TOAST_MESSAGE "Gen5W 삭제 완료. 순정 적용을 위해 자동 재부팅합니다." \
+                --ez com.hkmc.intent.extra.TOAST_POPUPSHOWING true </dev/null >/dev/null 2>&1 || :
+        fi
+        sleep 2
+        sync
+        /system/bin/reboot
+    ) </dev/null >/dev/null 2>&1 &
+fi
+exit 0

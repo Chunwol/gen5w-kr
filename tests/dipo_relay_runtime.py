@@ -293,13 +293,79 @@ public class DipoRelayRuntimeTest {
     check(owner.disconnects==(pending?1:0),"H(true) without a replacement session falls back to exactly one disconnect; apply/reject/unavailable never disconnect: "+owner.disconnects);
     check(((Integer)stock.getField("calls").get(null)).intValue()==(args[0].endsWith("unavailable")?0:1),"exactly one H(true) request");
    }catch(Exception e){throw new AssertionError(e);}
-  }else if(args[0].equals("restart-carplay")){
-   check(!RelayBridge.requestCarPlayRestart() && owner.disconnects == 0, "idle restart does nothing");
-   RelayBridge.sessionCreated(owner); RelayBridge.sessionStarted(owner, 1);
-   check(RelayBridge.requestCarPlayRestartAndWait(0)==RelayBridge.RESTART_REQUESTED && owner.disconnects == 1, "missing stock method invokes disconnect exactly once, never claims applied");
+   }else if(args[0].equals("restart-carplay")){
+    check(!RelayBridge.requestCarPlayRestart() && owner.disconnects == 0, "idle restart does nothing");
+    RelayBridge.sessionCreated(owner); RelayBridge.sessionStarted(owner, 1);
+    check(RelayBridge.requestCarPlayRestartAndWait(0)==RelayBridge.RESTART_REQUESTED && owner.disconnects == 1, "missing stock method invokes disconnect exactly once, never claims applied");
+   }else if(args[0].equals("lane-tap")){
+    final java.util.List<byte[]> got = new java.util.ArrayList<byte[]>();
+    kr.gen5w.dipo.Iap2LaneTap tap = new kr.gen5w.dipo.Iap2LaneTap(new kr.gen5w.dipo.Iap2LaneTap.Sink() {
+     public void onLaneMessage(byte[] raw) { got.add(raw); }
+    });
+    byte[] laneMsg = new byte[]{0x40,0x40,0,18,0x52,0x04, 0,6,0,0,0,1, 0,6,0,1,0,7};
+    byte[] otherMsg = new byte[]{0x40,0x40,0,6,0x52,0x02};
+    byte[] link1 = wrapIap2(0x40, 1, 0, 10, concat(otherMsg, laneMsg));
+    // Fragment across two chunks + verify deduplication on identical retransmitted packet.
+    tap.feed(java.util.Arrays.copyOfRange(link1, 0, 11), 11);
+    check(got.size() == 0, "incomplete packet waits");
+    tap.feed(java.util.Arrays.copyOfRange(link1, 11, link1.length), link1.length - 11);
+    check(got.size() == 1 && java.util.Arrays.equals(got.get(0), laneMsg), "extracted 0x5204 after 0x5202 in same packet");
+    tap.feed(link1, link1.length);
+    check(got.size() == 1, "retransmitted seq/sid deduplicated");
+    // Corrupt checksum packet must be ignored.
+    byte[] bad = link1.clone(); bad[bad.length - 1] ^= 1;
+    bad[5] = 2;
+    tap.feed(bad, bad.length);
+    check(got.size() == 1, "corrupt payload checksum skipped");
+    // SYN resets seq deduplication so seq=1 after SYN is accepted again.
+    tap.feed(wrapSyn(10), 9);
+    tap.feed(link1, link1.length);
+    check(got.size() == 2, "SYN resets deduplication state");
+    // End-to-end RelayBridge.fromCarPlay wireless vs wired isolation.
+    RelayBridge.setLaneSinkForTest(new kr.gen5w.dipo.Iap2LaneTap.Sink() {
+     public void onLaneMessage(byte[] raw) { got.add(raw); }
+    });
+    try {
+     RelayBridge.bind(p);
+     RelayBridge.sessionCreated(owner);
+     RelayBridge.sessionStarted(owner, 1);
+     RelayBridge.fromCarPlay(owner, link1, link1.length);
+     check(got.size() == 3, "wireless RelayBridge.fromCarPlay forwards 0x5204");
+     RelayBridge.sessionFinalized(owner);
+     RelayBridge.sessionCreated(owner);
+     RelayBridge.sessionStarted(owner, 0);
+     RelayBridge.fromCarPlay(owner, link1, link1.length);
+     check(got.size() == 3, "wired session must not tap into wireless relay sink");
+    } finally {
+     RelayBridge.setLaneSinkForTest(null);
+    }
+   }
+   System.out.println("PASS actual DiPO relay "+args[0]);
   }
-  System.out.println("PASS actual DiPO relay "+args[0]);
- }
+  static byte[] concat(byte[] a, byte[] b) {
+   byte[] out = new byte[a.length + b.length];
+   System.arraycopy(a, 0, out, 0, a.length);
+   System.arraycopy(b, 0, out, a.length, b.length);
+   return out;
+  }
+  static byte[] wrapSyn(int sid) {
+   byte[] p = new byte[]{(byte)0xff, 0x5a, 0, 9, (byte)0x80, 0, 0, (byte)sid, 0};
+   int sum = 0; for (int i = 0; i < 8; i++) sum += p[i] & 0xff;
+   p[8] = (byte)((256 - (sum & 0xff)) & 0xff);
+   return p;
+  }
+  static byte[] wrapIap2(int ctrl, int seq, int ack, int sid, byte[] payload) {
+   int total = 9 + payload.length + 1;
+   byte[] p = new byte[total];
+   p[0] = (byte)0xff; p[1] = 0x5a; p[2] = (byte)(total >> 8); p[3] = (byte)total;
+   p[4] = (byte)ctrl; p[5] = (byte)seq; p[6] = (byte)ack; p[7] = (byte)sid;
+   int hsum = 0; for (int i = 0; i < 8; i++) hsum += p[i] & 0xff;
+   p[8] = (byte)((256 - (hsum & 0xff)) & 0xff);
+   System.arraycopy(payload, 0, p, 9, payload.length);
+   int psum = 0; for (int i = 0; i < payload.length; i++) psum += payload[i] & 0xff;
+   p[9 + payload.length] = (byte)((256 - (psum & 0xff)) & 0xff);
+   return p;
+  }
 }'''
 
 with tempfile.TemporaryDirectory(prefix='gen5w-dipo-runtime-') as folder:
@@ -310,11 +376,12 @@ with tempfile.TemporaryDirectory(prefix='gen5w-dipo-runtime-') as folder:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
         sources.append(str(path))
-    sources += [str(ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java'),
+    sources += [str(ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java'),
+                str(ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java'),
                 str(ROOT/'shared/src/kr/gen5w/diag/SafeDiagnostic.java')]
     subprocess.run(['javac', '-encoding', 'UTF-8', '-Xlint:-options', '--release', '8', '-d', str(work), *sources], check=True)
     failed = []
-    for case in ('consumed','reconnect','register-exception','register-false','early','late-bind','connect-in-init','overflow','byte-overflow','read-false','read-binder-failure','replace-during-flush','reentrant-order','finalize-during-flush','rejected-listener','old-listener','early-outbound','wired-inbound','wired','usb-early','stale-owner','stale-start','finalized','finalize-wireless-owner','finalize-observation','restart-carplay','listener-bt','listener-usb','listener-cp5','cp5-early-ready','cp5-finalized-stale-ready','ignore-disconnect','ignore-during-handover','wired-disconnect','drop-notify','wireless-start','bluetooth-disable','wireless-start-usb'):
+    for case in ('consumed','reconnect','register-exception','register-false','early','late-bind','connect-in-init','overflow','byte-overflow','read-false','read-binder-failure','replace-during-flush','reentrant-order','finalize-during-flush','rejected-listener','old-listener','early-outbound','wired-inbound','wired','usb-early','stale-owner','stale-start','finalized','finalize-wireless-owner','finalize-observation','restart-carplay','lane-tap','listener-bt','listener-usb','listener-cp5','cp5-early-ready','cp5-finalized-stale-ready','ignore-disconnect','ignore-during-handover','wired-disconnect','drop-notify','wireless-start','bluetooth-disable','wireless-start-usb'):
         result = subprocess.run(['java','-cp',str(work),'DipoRelayRuntimeTest',case], timeout=10)
         if result.returncode:
             failed.append(case)

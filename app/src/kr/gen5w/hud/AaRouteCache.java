@@ -67,6 +67,7 @@ public final class AaRouteCache {
     public synchronized boolean lanePending() { return lanePending && lanes != null && isActive(); }
     public synchronized void routeSent() { routePending = false; }
     public synchronized void laneSent() { lanePending = false; }
+    public synchronized void invalidateOutput() { if (isActive()) routePending = true; }
     public synchronized int icon() { return icon; }
     public synchronized int secondIcon() { return secondIcon; }
     public synchronized long distance() { return distance; }

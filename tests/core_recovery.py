@@ -214,9 +214,9 @@ if 'private void recordHudHealth()' in core:
 harness = r'''
 public class HudHealthTest {
     static final String TAG="test";
-    static class Log { static void w(String a,String b) {} }
+    static class Log { static void w(String a,String b) {} static void i(String a,String b) {} }
     static class Handler { void postDelayed(Runnable r,long delay) {} }
-    static class Session { void retryOutput() {} void expireLocating(long ms) {} }
+    static class Session { void retryOutput() {} void expireLocating(long ms) {} boolean expireStale(long ms) { return false; } }
     Handler io=new Handler(); Session session=new Session();
     long now() { return 0; }
     boolean stopping; String ownerState="UNKNOWN";
@@ -227,6 +227,9 @@ public class HudHealthTest {
     void expireAaRoute() {}
     void retryAaOutput() {}
     void maintainTunnelPe00() {}
+    void rearmGuidanceRequest() {}
+    boolean isAaGuidanceActive() { return false; }
+    void notifyNaviPhoneGuiding(boolean active) {}
     public static void main(String[] args) throws Exception {
         HudHealthTest service=new HudHealthTest();
         service.folder=new java.io.File(args[0]);

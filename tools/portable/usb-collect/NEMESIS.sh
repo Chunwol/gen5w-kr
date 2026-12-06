@@ -317,6 +317,36 @@ fi
 if plain "$ROOT/storage/log" && [ -d "$ROOT/storage/log" ]; then
     grab storage-log-list.txt ls -l "$ROOT/storage/log"
 fi
+if [ ! -L "$OUT/map-probe" ]; then
+    mkdir -p "$OUT/map-probe" 2>/dev/null || :
+    if [ -d "$OUT/map-probe" ] && [ ! -L "$OUT/map-probe" ]; then
+        {
+            for d in "$ROOT/oem_data" "$ROOT/storage/navi" "$ROOT/storage/navi/navi" "$ROOT/storage/navi/navi/DATA/NATION/KOR" "$ROOT/storage/navi2" "$ROOT/storage/navi2/navi" "$ROOT/storage/navi2/navi/DATA/NATION/KOR"; do
+                echo "=== $d ==="
+                ls -l "$d" 2>&1 || :
+            done
+        } > "$OUT/map-probe/navi-ls.txt" 2>/dev/null || :
+        {
+            id 2>&1 || :
+            for p in "$ROOT/oem_data/map_index.cfg" "$ROOT/storage/navi" "$ROOT/storage/navi/navi" "$ROOT/storage/navi/navi/DATA/NATION/KOR/MapDataVersion.bin" "$ROOT/storage/navi/navi/DATA/NATION/KOR/MAPMODULE.bin" "$ROOT/storage/navi/navi/DATA/NATION/KOR/VIT_KOR_LE_3D.hafp" "$ROOT/storage/navi2/navi" "$ROOT/storage/navi2/navi/DATA/NATION/KOR/VIT_KOR_LE_3D.hafp"; do
+                ls -ln "$p" 2>&1 || :
+                if [ -r "$p" ]; then echo "readable=1 $p"; else echo "readable=0 $p"; fi
+            done
+            if [ -r "$ROOT/oem_data/map_index.cfg" ]; then
+                echo -n "map_index.cfg="; cat "$ROOT/oem_data/map_index.cfg" 2>/dev/null; echo ""
+            fi
+        } > "$OUT/map-probe/navi-perm.txt" 2>/dev/null || :
+        copy_raw_bounded "$ROOT/oem_data/map_index.cfg" "$OUT/map-probe/oem_map_index.cfg" 4
+        for pair in "navi:$ROOT/storage/navi/navi/DATA/NATION/KOR" "navi2:$ROOT/storage/navi2/navi/DATA/NATION/KOR"; do
+            tag=${pair%%:*}
+            base=${pair#*:}
+            plain "$base" && [ -d "$base" ] || continue
+            copy_raw_bounded "$base/MapDataVersion.bin" "$OUT/map-probe/${tag}_MapDataVersion.bin" 64
+            copy_raw_bounded "$base/MAPMODULE.bin" "$OUT/map-probe/${tag}_MAPMODULE.bin" 64
+            copy_raw_bounded "$base/VIT_KOR_LE_3D.hafp" "$OUT/map-probe/${tag}_VIT_KOR_LE_3D.hafp.head256k" 64
+        done
+    fi
+fi
 { cat "$ROOT/proc/sys/kernel/random/boot_id"; cat "$ROOT/proc/uptime"; date; } > "$OUT/boot-end.txt" 2>/dev/null
 sync
 echo done > "$OUT/DONE"

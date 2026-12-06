@@ -136,7 +136,7 @@ mksh -c 'W=/data/nemesis/apps/gen5w.kr.portable-absent/wrap-dipo.sh;[ -f $W ]||W
 echo 'PASS wrapper refuses unsafe sourced path and falls back to the stock start'
 # Zygote blocks all app starts until a wrapped child reports its pid; the wrapper
 # reports it before anything slow and hands WrapperInit fd 0 (VM 2026-11-20).
-for w in wrap-dipo.sh wrap-gpm.sh wrap-navi.sh; do
+for w in wrap-dipo.sh wrap-gpm.sh wrap-navi.sh wrap-pp.sh; do
     rm -f "$t/pid-pipe" "$t/pid-bytes" "$t/stock-ran"; mkfifo "$t/pid-pipe"
     ( od -An -tu1 < "$t/pid-pipe" | tr -s ' ' ' ' > "$t/pid-bytes" ) & reader=$!
     printf '#!/bin/sh\necho "pid=$$ args=$*" > "%s"\n' "$t/stock-ran" > "$t/stock-pid"; chmod +x "$t/stock-pid"

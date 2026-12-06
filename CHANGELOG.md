@@ -1,5 +1,118 @@
 # 변경 내역
 
+## 0.3.116 (2026-12-06, 후보·실차 미검증)
+
+- V039 stock HAF one-way 방향, parcel 계층/seam·RG 차선 경계와 map-match 예외/정확도 검사를 보강하고, map-derived HUD sideStreet/direction/lanes는 일치·신선한 pose일 때만 전송하도록 fail-closed 처리했습니다.
+- CarPlay/AA 차선 렌더 순서와 SLN1 stock idle lane UID·epoch·clear 처리를 수정하고, AA 빈 lane 덮어쓰기·합성 exitAngle을 제거했습니다. AA roundabout/ferry 및 큰 lane/step 입력은 stock 근거 범위 안에서 보존·절단합니다.
+- CarPlay consent는 검토된 무선 팝업만 자동 처리하고, touch reflection 실패는 순정 경로로 폴백하며, split video는 순정 enum을 유지합니다. 0x800A/0x8012는 GAN1 TBT 소켓으로 전달하지 않습니다.
+- 실차에서 Naver Map·Kakao Navi·Tmap의 CarPlay(iAP2)/Android Auto HUD·lane·touch 결과는 아직 검증하지 않았습니다.
+- 리뷰 수정 중 순정 근거와 어긋난 두 변경은 되돌림: AA 길안내 수신을 켜는 GPM ODEX 패치는 유지하고, AA 회전 갱신마다 순정 GPM과 같은 `updateTBTTrapInfo` 초기화를 보냄(`GpmNaviTBTManager.java:529-532`).
+
+## 0.3.115
+
+- Fix the native RendererIf::_setCrop(int,int,int,int) hook ABI: preserve all four inclusive coordinates in baseline and dynamic paths instead of forwarding a rectangle pointer. Host forwarding regression and original V039 ARM crop verification cover the boundary; causation of the reported vehicle restart remains unconfirmed.
+- USB wire logging now requests main/system buffers and native fatal/backtrace, ActivityManager process death, low-memory and Telechips error tags so a future restart retains its cause.
+- Vehicle/iPhone validation pending.
+
+## 0.3.114 (2026-12-04)
+
+- Accept view-area SETUP before the display UUID query; defer presentation/input until UUID and Surface are available, retaining an early video config header. Start the transition deadline at presentation readiness instead of timing out while awaiting display identity.
+- Re-arm guidance subscription after authentication and stale-route expiry even if the prior epoch was confirmed. Preserve pending Stop/Start restoration and renew the bounded retry budget.
+- Add numeric debug snapshots of managed/native display state at lifecycle, panel and update boundaries for diagnosis after USB insertion.
+- Host/ARM fixture and USB delivery checks are separate from actual iPhone/vehicle verification; this release does not assert the reported field failures are resolved.
+
+## 범용판 v0.3.113 (2026-12-04, 실차 미검증)
+
+- HUD 구독 복구 중 Stop 이후 확인 메시지가 와도 Start를 생략하지 않습니다. Start 거절/예외는 동일 Start를 다시 시도하며 불필요한 Stop을 추가하지 않습니다. Stop 응답 유실 시에도 복구 의무를 보존하며, 순정 HUD가 중간에 활성화돼도 이미 보낸 Stop의 Start 복구는 완료합니다(순정 출력 소유권은 유지).
+- 빈 차선 삭제와 불완전 maneuver를 안내 수신 완료로 오인하지 않습니다. Core는 현재 maneuver가 실제 파싱·선택된 후 복구 완료를 판단하며, listener 등록 뒤 1초 추가 지연을 없앴습니다.
+- CarPlay 동적 협상이 성립하기 전에는 창 크기만으로 Surface를 확대하지 않습니다. 영상과 순정 터치 좌표계가 어긋나는 경로를 제거했습니다.
+- INFO 열림 상태는 V039 SplitScreenManager.isSplitScreenOn()으로 확인합니다. decor가1920으로 유지돼도 실제 패널이 열리면1280을 요청합니다.
+- 크기 변경(surfaceChanged)은 실제 Surface 생성/삭제와 구분해 전환 중 header/frame serial을 다시 초기화하지 않습니다. INFO split/full 반복·입력 취소·새 Surface 생성 경계를 회귀 검증합니다.
+- 실제 iPhone·차량에서 선행 안내 HUD 및 영상/터치 왕복 성공 여부는 별도 확인이 필요합니다. 0.3.112의 설치/복구·USB 보고서 내성 수정은 유지합니다.
+
+## 범용판 v0.3.111 (2026-12-02, 후보·실차 미검증)
+
+- **V039 순정 지도(HAF v4) 개별 차선 화살표(`GetLaneInfo` / `RGFrame`) 완전 구현 (`HafMapReader`)**:
+  - `libExSLNavi.so`(`ParcelGetRGFrame_k`, `CSubLinkUnit::GetObj`, `GetRGFrameRecord`, `GetBaseAttHeader`, `GetDirInfo`, `GetDirRecordByCnt`, `CHafkParcel::GetLaneInfo`) 역공학 기반으로 서브링크별 `fwdGuideOff`/`bwdGuideOff`와 `stDirInfo`/`stDirRecord`를 직접 해독해, 고속도로·국도·시내 교차로의 차선별 화살표 방향과 포켓 차선 수(`1~8`차선), 전용차로(`0x1011`) 제외를 파싱합니다.
+  - `HudMapMatcher`에서 일반 교차로(`HWY_ARTERIAL` 등)까지 `0xF1` 차선 합성을 확장해 폰 내비와 순정 유휴 차선(`SLN1`)이 모두 비어 있을 때 계기판에 차선별 안내 화살표를 표시합니다.
+- **미갱신/신규 도로·구형 지도 충돌 방어 강화 (`HudMapMatcher`)**:
+  - 스냅 반경(`35m→25m`), 진행 방향 오차(`45°→40°`), 최소 신뢰도(`0.35→0.45`), 분기 허용 각도(`55°/65°→45°/55°`)를 강화하고 ① 반대 방향(`좌↔우`) 차단, ② 회전교차로↔일반 교차로 불일치(`rotary_mismatch`) 차단, ③ 구형 지도에 신규 분기/램프가 없는 경우(`stale_no_branch`) 차단, ④ 폰이 우/좌회전을 요구하는데 구형 지도에 직진 화살표만 남아 있는 경우 차선 합성을 중단하고 순정 폰 내비 출력으로 안전 폴백(fail-closed)합니다.
+- **지도 매칭 기본 켜짐 및 전 기능 차량 내 ON/OFF 스위치 개방 (`versionCode=46`)**:
+  - `HudSwitch.isMapMatchEnabled` 기본값을 켜짐(`hud-map-match-off` 부재 시 활성)으로 전환하고, `순정 내비 유휴 차선 패스스루`(`hud-idle-lane-off`)·`순정 지도(HAF) 차선 화살표 보강`(`hud-haf-lane-off`) 스위치를 추가했습니다.
+  - `CarPlay 동의 팝업 자동 닫기`(`cp_consent`, `gen5wkr.ui-cp-consent-off`)를 시동 안내창 타이머(`timer`)에서 완전히 분리하고, `CarPlay 연결 시 자동 화면 진입`(`cp_autolaunch`), `CarPlay 동적 화면 전환 (1280↔1920)`(`cp_display`), `USB 주행 로그 자동 기록`(`drivelog`)까지 `ui.sh` ↔ `StatusModel` ↔ `SwitchRequest` ↔ `MainActivity` + `I18n`에 독립 토글(모두 기본 켜짐)로 추가했습니다.
+
+## 범용판 v0.3.110 (2026-12-02, 후보·실차 미검증)
+
+- CarPlay 최초 연결 동의 팝업(`AlertDialogActivity`, `INIT_POPUP`) 자동 스킵 누락 및 다이얼로그 포커스 판정 수정 (`versionCode=45`):
+  - 실차 로그(`wire-02.log:5999~6089`, `wire-05.log:6586~6638`, `wire-06.log:138~144`)에서 실제 CarPlay 동의 팝업이 `WirelessAlertDialogActivity`가 아닌 `com.daudio.app.phoneprojection.popup.AlertDialogActivity`로 표시됨을 확인하고, `ProjectionConsentAdapters.java`에 `AlertDialogActivity.a(boolean, boolean, int)`(`init==true && kind==1`, `ad.Io` 다이얼로그, `b.isSupportWirelessCarPlay()`에 따른 `-2`/`-1` 버튼 매핑) 훅과 `dialog.getWindow().getDecorView().hasWindowFocus()` 확인(`hasDialogFocus`)을 추가했습니다.
+  - `tests/portable_dalvik/ProjectionConsentVmTest.java`(2개 훅 검증) 및 `tests/portable_projection_consent.py`(`AlertDialogActivity` 2페이지 무선/1페이지 비무선·다이얼로그 창 포커스·일반/AA 제외·롤백)를 확장해 검증했습니다(실차 미검증).
+
+## 범용판 v0.3.109 (2026-12-02, 후보·실차 미검증)
+
+- `0.3.107`/`0.3.108` 실차 로그(`wire-02.log`, `wire-05.log`, `wire-06.log`) 및 GPT(`gpt-6.1-sol`) 정밀 진단 기반 CarPlay 검은 화면·세션 끊김·우측 여백 수정 및 원샷 진단 보강 (`versionCode=44`):
+  - `tools/portable/dalvik/display/display_native.c`: `classify_render()`를 도입해 `BASELINE`(미협상 또는 `DP_FAILED`·`DP_STOPPED`), `DYNAMIC`(협상 완료 + 출처/지오메트리 일치), `SKIP`(활성 협상/전환 중 일치 대기) 3경로로 분리했습니다. 미협상이나 협상 실패 후에도 `SkipRender()`로 영상을 차단하지 않고 순정 렌더링으로 자동 폴백합니다.
+  - `tools/portable/dalvik/display/display_session.h`, `display_session.c`: `feature_offered`/`offer_area`를 추적해 `SETUP` `features` 제안 기록을 `uuid` 발견 여부와 분리하고, 세션 종료/삭제 시 함께 초기화합니다.
+  - `tools/portable/adapters/src/kr/gen5w/portable/DipoDisplayCoordinator.java`: `visible && !negotiated` 5초 타임아웃 기반 `reject()`를 제거하고 `isDynamicManaged()` 상태를 추가했으며, 미협상 기본 모드에서도 `decor` 크기(`1920x720` / `1280x720`)에 맞춰 `SurfaceView`를 정렬합니다.
+  - `tools/portable/adapters/src/kr/gen5w/portable/DipoDisplayBindings.java`: `SurfaceView.INVISIBLE` 숨김 및 파괴적인 `initialLegacyFallback()`(`DipoService.bP()`/`bO()`) 자동 재연결 경로를 제거하고, `!isDynamicManaged()` 상태에서 터치를 순정 OEM 경로로 통과시킵니다.
+  - `display_native.c`, `display_jni.c`, `DipoDisplayBindings.java`, `DipoAdapters.java`, `drivelog.sh`, `debug.sh`: `DebugTrace.enabled()`와 무관하게 `Gen5wDisplay` 태그로 주요 네이티브/자바 경계를 상한 제한 기록하고 `DL_FILTER`/`capture_focus`에 포함했습니다.
+
+## 범용판 v0.3.108 (2026-12-01, 후보·실차 미검증)
+
+- `0.3.107` 실차 주행 로그(`wire-02.log:4943~4999`) 기반 P0 `Iap2Service` 크래시 긴급 수정 및 진단 보강 (`versionCode=43`):
+  - `tools/iap2-lane-native/entry.S`: `iAP2ControlLaneGuidanceInformation`(`0x23638`)에서 `0x5204` `CPL1` 프레임을 송신한 뒤 깨진 순정 본문(`0x2363d`, 4바이트 미구현 스텁 `0x22cd0` 호출 경로)으로 점프하던 분기를 제거하고, 즉시 `r0=0`으로 호출자에게 정상 리턴(`pop.w {r4..r11, pc}`)하도록 수정(`packages/core/bin/iap2-lane-patch` 재생성, Unicorn `0x2363c` 미진입 검증 추가).
+  - `app/src/kr/gen5w/core/CoreService.java`: `route.start` 시점에 부팅 시 초기화된 `MAPMATCH_INIT` 요약(`haf=... pack=...`)을 재출력해 주행 로그에서도 순정 HAF 접근 가능 여부를 바로 확인할 수 있도록 보강.
+  - `tools/portable/dalvik/display/display_jni.c`, `DisplayNative.java`, `DipoDisplayBindings.java`: `DisplayNative.prepare()`가 `0`(순정 폴백) 또는 스킵(`decision 1/2`)을 반환할 때 `cp.display.prepare(0, reason, width)` 및 `cp.display.skip(decision, width, height)` 트레이스를 기록.
+
+## 범용판 v0.3.107 (2026-12-01, 후보·실차 미검증)
+
+- 순정 V039 HAF v4 HUD 매칭 정밀 연동 고도화 (`versionCode=42`):
+  - `RoadGraphSource`에 서브링크 속성 비트마스크(`ATTR_TUNNEL`, `ATTR_OVERPASS`, `ATTR_UNDERPASS`, `ATTR_BRIDGE`, `ATTR_ROTARY`) 및 `EdgeMatch.linkAttrs`/`NodeSpokes.outgoingLinkAttrs` 추가.
+  - `HafMapReader`에서 `CSubLinkUnit` `sW1` 비트(`9/10/11/12`)와 로터리 링크 타입(`linkType == 9 || 13`, `CHafParserLink::GetType`)을 추출하고, 최대 28홉(`GetSideStreetRotaryLinks` 동일 상한) 회전교차로 링 추적(`buildRotarySpokes`)과 링 중심→출구 방사형 방위각 계산 구현.
+  - `HudMapMatcher`에서 회전교차로 아이콘(`0x60..0x6b`, `0xc0..0xcb`) 기대 각도·출구 번호(`roundaboutExit`) 순서 매칭·스냅 도로명 조회(`snapRoadName`)·`exitTunnel` 전파 지원.
+  - `CoreService`에서 ① 폰 `exitAngle` 미제공 시 HAF 실형상 `directionType` 보정, ② `DISPLAY_ROTARY_CCW`/`DISPLAY_ROTARY_CW` 및 `DISPLAY_FORK_Y`→`DISPLAY_TURN` 업그레이드, ③ `DISPLAY_UNDERPASS_*` 터널 출구 정제(`UNDERPASS_ENTRY_LC`), ④ 폰 내비 도로명 공백 시 HAF 도로명 폴백(`updateTPCrossroadName`) 연결.
+  - `HafMapReaderTest`·`HudMapMatcherTest` 확장 및 공식 V039 실지도(`KOR.19.47.63.000.511.0`) 울산 신복·태화·공업탑 로터리·강남대로 실형상 각도 검증 통과 (실차 미검증).
+
+## 범용판 v0.3.106 (2026-12-01, 후보·실차 미검증)
+
+- 순정 V039 내비 지도(HAF v4, `VIT_KOR_LE_3D.hafp/.hafp01/.hafp02`) 온디바이스 직접 파서(`HafMapReader`) 구현 (`versionCode=41`):
+  - 공식 V039 `navi_backup.tar1~2` + `libExSLNavi.so`(`hafp_v4::*`) 역공학 검증 기반으로 `Lv7` 3단 `mParcelId` 셀 인덱스, 3분할 `.hafp/.hafp01/.hafp02` 다중 볼륨 I/O, 섹션 1 zlib 복원, `stRoadDistHeader` 버킷, `CRoadUnit_k` UTF-16LE 도로명(`MAINMAPDISTHEADER_TEXTPTR`), `CSubLinkUnit` 16B 확장(`sNode`/`eNode`/일방통행 `ow`/차량 제외 `linkType=0xb`), `i16 (x,y,z)` 형상 정점, 4-파셀 LRU 캐시(`LinkedHashMap`), 파셀 경계 심(seam) 폴백 및 18m 현 방향각 스무딩을 순수 Java 7(Android API 18+ 호환)으로 구현.
+  - `CoreService`에서 `HudMapMatcher(hafMapReader, compactMapPackReader)` 순으로 연결해 차량 내 순정 HAF 읽기 가능 시 별도 맵팩 없이 순정 지도로 즉시 교차로 15방위 매칭(불가 시 `CompactMapPackReader` 폴백), `onDestroy()` 시 리더 정리.
+  - `tools/portable/usb-collect/NEMESIS.sh`의 `map-probe` 경로를 `/oem_data/map_index.cfg`, `/storage/navi(2)/navi/DATA/NATION/KOR`, `MapDataVersion.bin`, `MAPMODULE.bin`, `VIT_KOR_LE_3D.hafp` 헤더(256 KiB 상한)로 교정.
+  - 합성 멀티볼륨 단위 테스트(`HafMapReaderTest`) 및 공식 V039 실지도(`KOR.19.47.63.000.511.0`) 6개 권역(서울 강남·판교 IC·인천·대전·부산·제주) `snap`·강남대로→테헤란로 `HudMapMatcher`(`0x805`) 호스트 검증 통과 (실차 미검증).
+
+## 범용판 v0.3.105 (2026-12-01, 후보·실차 미검증)
+
+- **유선(USB) CarPlay 차선 안내(`0x5204`) 네이티브 패치(`tools/iap2-lane-native`, `bin/iap2-lane-patch`)**: V039 `libiap2session.so`의 미구현 `iAP2ControlLaneGuidanceInformation`(`0x23638`) 경로를 PIC ARM Thumb 네이티브 프로듀서로 구현하고 `0x30c80` 테이블의 `0x5202→0x5204` 오타를 교정해, 유선 USB CarPlay에서도 `0x5204` TLV를 소켓(`CPL1`)으로 추출하고 `CoreService` 계기판 차선(`0xF1`)까지 연결합니다(`prepare.sh`/`package-post.sh`/`candidate.py`/`artifact.py` 통합, Unicorn ASLR·패키지 회귀 통과, 실차 미검증).
+- **Android Auto INFO 동일 세션 동적 화면 전환(`1240×720 ↔ 1920×720`, `tools/aa-native`, `aa_display_native.c`, `GpmDisplayCoordinator`)**: `libautoreceiver_infobank.so`의 `MediaSinkBase::routeMessage`(`0xb532c`)에서 `0x800A`/`0x8012` 응답을 가로채 `MessageRouter::sendUnexpectedMessage`를 차단하고, Dalvik JNI(`DisplayNative`)에서 `_ZTV9VideoSink` 슬롯 7(`routeMessage`) 후킹·`0x8009 UpdateUiConfigRequest` 송출·`1500ms` ACK 타임아웃 롤백·전환 중 터치 게이트를 구현했습니다. 차 화면 HUD 설정의 `"AA 동적 화면 전환 (시험, 재부팅 필요)"` 토글로 켜고 끕니다(기본 꺼짐, 실차 미검증).
+- **오프라인 지도 매칭 HUD · 순정 유휴 차선(`0xF1`) 패스스루 · 5Hz GPS/DR · USB 지도 프로브**:
+  - `NaviAdapters.dropOneArg`→`StockLaneForwarder`(`SLN1`)→`StockIdleLaneMerger`→`GuidanceSession`/`CoreService` 경로로 폰 안내 중 phone 차선(`0x7a`/`CPL1`/AA)이 8초 이상 없을 때 억압된 순정 `0xF1` 차선을 폰 회전 방향으로 재강조해 계기판에 표시합니다(폰 실제 차선이 항상 최우선).
+  - `VehiclePoseTracker`(5Hz GPS/DR, `ACCESS_FINE_LOCATION`)와 순수 Java 오프라인 지도 매칭 엔진(`app/src/kr/gen5w/map/*`: `G5M1` 공간 그리드 리더 `CompactMapPackReader`, `HafMapReader` 읽기 전용 프로브, `HudMapMatcher` 15방위 `sideStreet` 및 고속도로 `turn:lanes` `0xF1` 합성) + PC 맵팩 컴파일러(`tools/map-pack/build_map_pack.py`)를 구현했습니다. 차 화면 `"지도 매칭 HUD (교차로·고속도로 차선)"` 토글(기본 꺼짐)이 꺼진 상태에서는 `MAPMATCH:` 섀도 로그만 기록합니다.
+  - 로그 수집 스크립트(`tools/portable/usb-collect/NEMESIS.sh`)가 `/storage/navi(2)/navi` 권한 및 `MapDataVersion.bin`, `MAP/MAPMODULE.bin`, `MAP/NATIONINFO.bin` 앞 `256 KiB`를 `$OUT/map-probe/`로 수집(`GEN5W-MAP-PROBE`)합니다.
+
+## 범용판 v0.3.104 (2026-12-01, 후보·실차 미검증)
+
+- **무선 CarPlay 차선 안내(`0x5204`) 우회 파싱 구현(`Iap2LaneTap`/`Iap2LaneSender`/`Iap2WireLaneParser`)**: `/system/lib/libiap2session.so`를 순정 상태로 유지해 길안내 시작 시 `Iap2Service` 크래시(`DeadObjectException`)를 방지하면서, `RelayBridge.fromCarPlay()`를 지나는 무선 iAP2 Link Layer 패킷(`0xFF 0x5A`, 체크섬 검증, SYN 재동기화/중복 시퀀스 제거)에서 `0x5204`(`LaneGuidanceInformation`)만 추출해 `CoreService` 소켓(`CPL1`)으로 전달하고 `0xF1` 차선 프레임으로 변환합니다(호스트 테스트 통과, 실차 미검증).
+- **Android Auto INFO 디스플레이 컨트롤러·관측기(`GpmDisplayCoordinator`/`GpmDisplayProbe`)**: V039 `libautoreceiver_infobank.so`(GAL `1.4.1`)에 연결 중 해상도 재협상 메시지(`UpdateUiConfig`)가 없음을 전제로, `HKMC_GPM`에 대해 분할(`1240×720`+여백 `680`)·전체(`1920×720`)·저해상도(`800`) 터치 스케일 및 `sameSessionResize=false` 정적 한계를 명시·관측합니다(화면 확대 stretch 위장 및 몰래 재연결 금지).
+- **3km 밖 원거리 회전 숨기기 UI 토글(`HudSwitch`·`MainActivity`·`TurnFrame`)**: 차 화면 HUD 설정에 `"3km 밖 원거리 회전 숨기기"` 스위치를 추가했습니다. 기본(꺼짐)은 먼 IC·분기 아이콘을 미리 표시하며, 켜면 순정 내비처럼 3km 초과 구간을 직진(`0x41`)·2차 아이콘 숨김으로 즉시 재출력합니다.
+- **폰네비 선행 길안내 후 CarPlay 연결 시 초기 TBT 보완(`GuidanceParser.isActiveData`·`CoreService`)**: `type=5`(`cp5`) 연결 시 불필요한 `1초` 초기 대기를 없애고, 비안내/대기 `state=0` 상태 패킷으로는 `GuidanceRequest`의 `Stop+Start` 복구 타이머를 조기 종료하지 않도록 `isActiveData` 필터를 적용했습니다(실차 재확인 필요).
+- **Android Auto 신형 HUD 보강 및 5GHz USB 동글 검증**: `AaNavigationParser`에서 `TYPE_DEPART(1)`을 직진(`0x41`)으로 매핑해 출발 직후 공백을 없애고, `AaNavigationState`에 `0x8007 currentRoad` 도로명 폴백과 3km 임계값 기반 차선 아이콘 정합을 추가했습니다(호스트·동글 프로파일/타깃·백엔드 검증 통과, 실차·실물 미검증).
+
+## 범용판 v0.3.103 (2026-12-01, 후보·실차 미검증)
+
+- **CarPlay 길안내 시작 시 연결 끊김 수정(0.3.102 `lane` 패치 비활성화)**: 실차 주행 로그(`F:\GEN5W-DRIVELOG\wire-05/06/13.log`)와 V039 순정 `/system/lib/libiap2session.so` 디스어셈블리 결과, 순정 `iAP2ControlLaneInformationGroup`(`0x22cd0`)이 미구현 4바이트 스텁(`movs r0, #0; bx lr`)이어서 `0.3.102`의 `0x5204`(`lane`) 패치를 켜면 첫 `LaneGuidanceInformation` 패킷 수신 즉시 `Iap2Service`가 죽고(`DeadObjectException`) CarPlay가 끊김을 확인했습니다. 이에 기본 설치 목록(`package-post.sh`, `prepare.sh`)에서 `lane`을 제외해 `/system/lib/libiap2session.so`를 순정 상태로 유지하며, `0.3.102` 롤백·복구 allowlist 및 기존 유닛 테스트 지원은 그대로 보존합니다.
+- **폰네비 선행 길안내 후 CarPlay 연결 시 iAP2 RouteGuidance 요청 지연 단축**: iAP2 인증/식별 완료(`what 0/5`) 즉시 `0ms`로 `StartRouteGuidanceUpdate`를 보내고 컴포넌트 탐색(`2000ms→500ms`) 및 무응답 `Stop+Start` 복구 첫 대기(`6s→2s`, `2s/6s/15s`)를 앞당겨 연결 직후 차량 측 구독 지연(`1s+` 제거)을 줄였습니다(단, 연결 전부터 켜져 있던 iOS 서드파티 앱의 초기 TBT 송출은 앱/iOS 동작 경계상 차에서 강제할 수 없어 추가 실차 확인 필요).
+- **V039 `libExSLNavi.so` 대조 기반 근접(`<=400m`) HUD 매칭 3건 교정**: 고가·지하차도 옆길(`0x51/0x52`, `0x54/0x55`) 근접 `displayType`(`0x2b/0x2c`, `0x2d/0x2e`) 좌우 반전을 순정 `SetCaseOverPass`/`SetCaseUnderPass`와 일치시키고, 터널(`0x5b`) 근접 판정이 `SetCaseUnderPass`에 가려 `0x2e`로 바뀌던 순서를 교정해 `0x5b`를 유지하도록 했으며, 같은 회전의 근접 거리가 커질 때 막대 기준 거리(`cpNearGuideDist`/`aaNearGuideDist`)를 확장해 막대가 `100%`에 고정되지 않게 고쳤습니다.
+
+- **CarPlay INFO 동적 화면 경로**: 검토한 V039 네이티브 ABI에 한해 같은 연결에서 full/split 영역을 광고·요청하고, 해당 세대의 영상·crop 출력·실측 레이아웃이 모두 일치한 뒤 터치를 허용합니다. Surface 부모 클리핑과 전환 중 제스처 재시작을 방지합니다. 최초 동적 협상이 성립하지 않을 때만 순정 종료 완료 후 기본 모드로 한 번 복귀하며, 정상 전환을 재연결로 대체하지 않습니다. 호스트/원본 ARM/Android VM 검증과 실제 iPhone·차량 검증은 별개입니다.
+- **CarPlay 자동 진입**: 실제 세션 시작 후 차량 동의·카메라·화면 off·프로필 잠금 상태를 확인해 순정 ModeManager로 한 번 진입합니다. 수동 진입/연결 종료 시 취소하며 반복 포커스 탈취를 하지 않습니다.
+- **차량 측 CarPlay 최초 사용 동의**: 정확한 PhoneProjection APK/ODEX 쌍에서만 초기 팝업 타입1의 순정 ‘사용’ 버튼을 자동 실행합니다. AA/충돌/연결 해제 팝업 및 iPhone 측 승인에는 적용하지 않습니다. 비활성·숨김·사용자 선택·자동 동의 OFF는 보존합니다. 대상 앱 파일은 패치하지 않으며 build.prop wrapper는 기존 원본 복구 경로로 관리합니다.
+- **시작 동의 polling**: 부팅 완료 확인 간격을5초에서1초로 줄였습니다. 부팅 자체가4초 단축되거나 모든 동의가 즉시 종료된다는 뜻은 아닙니다. 오디오 패치/포맷은 변경하지 않았고, AA 동적 화면은 별도 설계 단계입니다.
+
+## 범용판 v0.3.102 (2026-11-29, 실차 미검증)
+
+- **CarPlay 차선 프레임 수신 패치(0.3.102)**: V039 순정 `libiap2session.so`의 `LaneGuidanceInformation` 핸들러 표가 `0x5202`로 잘못 기록된 경우를 정확한 순정 SHA-256와 주변 구조로 확인한 뒤 `0x5204`로 교정합니다. `RouteGuidance`의 `0x5202` maneuver 경로는 변경하지 않으며, 원본은 immutable recovery manifest에 보존합니다.
+- **INFO 화면 크기 관측(0.3.102)**: 패널 열기·닫기와 CarPlay 화면 진입 시 SurfaceView·창·영상 설정 폭을 함께 기록합니다. 자동 확대·축소는 미해결이며 이 항목은 진단용입니다.
+
 ## 범용판 v0.3.101 (2026-11-28, 실차 미검증)
 
 - **CarPlay 분할 화면 터치·해상도 불일치 수정(0.3.101)**: `DipoAdapters`가 `com.daudio.app.dipo.e.a.i.mU()`를 1920으로 강제하던 훅(`screenWidth`)을 제거해 순정 분할 SurfaceView(`1280x720`)와 CarPlay 영상 스트림·터치 좌표(`0..1280`)가 일치하도록 바로잡았습니다. 전체 화면(`1920x720`)은 순정 설정("Apple CarPlay 분할 화면 사용" 끄기)에서 동작합니다.

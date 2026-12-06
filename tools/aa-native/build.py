@@ -13,6 +13,7 @@ def branch(source,target,link=False):
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--ndk',type=Path,required=True);ap.add_argument('--stock',type=Path,required=True);a=ap.parse_args()
  b=a.stock.read_bytes();assert hashlib.md5(b).hexdigest()=='48ee793af8b86052503b8c952b034731','unsupported native ABI'
+ assert b[0xb532c:0xb5330]==b'\x30\x4a\x31\x4b','unexpected MediaSinkBase unknown edge'
  out=R/'.build/aa-native';out.mkdir(exist_ok=True)
  host='windows-x86_64' if (a.ndk/'toolchains/llvm/prebuilt/windows-x86_64').exists() else 'linux-x86_64';suffix='.exe' if host.startswith('windows') else ''
  tool=a.ndk/'toolchains/llvm/prebuilt'/host/'bin'; clang=tool/('clang'+suffix)
@@ -30,7 +31,7 @@ def main():
  for p in phdrs:
   if p[0]==6:p[1]=p[2]=p[3]=seg;p[4]=p[5]=tablelen
  phdrs.append([1,seg,seg,seg,size-seg,size-seg,5,4096])
- patches=[(0xb1a2e,b'\x06'),(0xb6818,branch(0xb6818,symbols['route_entry']&~1)),(0x1699d8,branch(0x1699d8,symbols['status_entry']&~1,True)),(28,struct.pack('<I',seg)),(44,struct.pack('<H',newphnum)),(code,payload)]
+ patches=[(0xb1a2e,b'\x06'),(0xb6818,branch(0xb6818,symbols['route_entry']&~1)),(0xb532c,branch(0xb532c,symbols['media_route_entry']&~1)),(0x1699d8,branch(0x1699d8,symbols['status_entry']&~1,True)),(28,struct.pack('<I',seg)),(44,struct.pack('<H',newphnum)),(code,payload)]
  changed=bytearray(b)+bytearray(size-len(b));changed[seg:seg+tablelen]=b''.join(struct.pack('<8I',*p) for p in phdrs)
  for off,data in patches:changed[off:off+len(data)]=data
  # Private image is retained outside versioned source for ARM/loader checks only.

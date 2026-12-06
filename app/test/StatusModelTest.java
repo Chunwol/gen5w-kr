@@ -97,6 +97,14 @@ public final class StatusModelTest {
         check("pp result ok parsed", StatusModel.parse(java.util.Arrays.asList("ts=10", "pp_result=42:ok"), null, 12).projectionResult().equals("42:ok"));
         check("pp result failed parsed", StatusModel.parse(java.util.Arrays.asList("ts=10", "pp_result=42:failed"), null, 12).projectionResult().equals("42:failed"));
         check("pp result working parsed", StatusModel.parse(java.util.Arrays.asList("ts=10", "pp_result=42:working"), null, 12).projectionResult().equals("42:working"));
+        StatusModel ext = StatusModel.parse(java.util.Arrays.asList(
+                "ts=10", "sw_cp_consent=off", "sw_cp_autolaunch=on", "sw_cp_display=off", "sw_drivelog=on"), null, 12);
+        check("extended portable flags parsed", ext.switchCpConsent().equals("off")
+                && ext.switchCpAutolaunch().equals("on")
+                && ext.switchCpDisplay().equals("off")
+                && ext.switchDrivelog().equals("on"));
+        check("missing extended flags default unknown", StatusModel.parse(java.util.Arrays.asList("ts=10"), null, 12)
+                .switchCpConsent().equals("unknown"));
         if (failures != 0) { System.out.println("== StatusModel: " + failures + " failed"); System.exit(1); }
         System.out.println("== StatusModel: all passed");
     }

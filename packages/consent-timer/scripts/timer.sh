@@ -32,7 +32,9 @@ GEN=$RUN/generation
 # later reader still replays the whole buffer, so no consent line is missed.
 # Tests drive boot state themselves.
 if [ -z "${TIMER_TEST_GETPROP:-}" ]; then
-    until [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 5; done
+    # Keep hashing/logcat behind boot completion, but do not add up to five
+    # seconds after boot. One lightweight property read per second at nice 10.
+    until [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 1; done
 fi
 stock_systemui || { log 'timer: SystemUI.odex is not a recognised stock file; stock 10 second timer kept'; exit 0; }
 [ ! -L "$RUN" ] || exit 1

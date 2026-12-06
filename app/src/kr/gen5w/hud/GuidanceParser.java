@@ -151,6 +151,21 @@ public final class GuidanceParser {
         } catch (IllegalArgumentException e) { return null; }
     }
 
+    /** True only when a notification carries live guidance rather than an idle state=0 ping. */
+    public static boolean isActiveData(int what, List<Item> fields) {
+        if (fields == null) return false;
+        if (what == MANEUVER) return maneuver(fields) != null;
+        if (what == LANES) {
+            Lanes parsed = lanes(fields);
+            return parsed != null && !parsed.lanes.isEmpty();
+        }
+        if (what != STATUS) return false;
+        Status s = status(fields);
+        return s != null && (s.canDisplay() || s.state == 4 || s.state == 5
+                || s.current.length > 0
+                || (s.hasSource && s.source != null && !s.source.isEmpty() && s.state != 0));
+    }
+
     public static Lanes lanes(List<Item> fields) { return lanes(fields, null); }
     public static Lanes lanes(List<Item> fields, Lanes previous) {
         try {

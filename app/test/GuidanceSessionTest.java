@@ -435,7 +435,7 @@ public final class GuidanceSessionTest {
             StopRequestBackend sb = new StopRequestBackend();
             GuidanceRequest.Step st0 = rec.step(10L, sb);
             check("initial step sends start and arms 2s confirm check", !st0.done && st0.nextDelayMs == 2000L && sb.starts == 1 && sb.stops == 0);
-            long[] expectedBackoff = { 5000L, 10000L, 30000L, 30000L, 30000L, -1L };
+            long[] expectedBackoff = { 6000L, 15000L, -1L };
             for (int i = 0; i < expectedBackoff.length; i++) {
                 GuidanceRequest.Step sStop = rec.step(10L, sb);
                 check("unconfirmed retry " + (i + 1) + " calls stop then 200ms start", !sStop.done && sStop.nextDelayMs == 200L && sb.stops == i + 1);
@@ -443,13 +443,24 @@ public final class GuidanceSessionTest {
                 check("retry " + (i + 1) + " start schedules backoff", sStart.nextDelayMs == expectedBackoff[i] && sb.starts == i + 2 && sStart.done == (expectedBackoff[i] < 0));
             }
             GuidanceRequest.Step capped = rec.step(10L, sb);
-            check("retry stops after max 6 attempts", capped.done && sb.stops == 6 && sb.starts == 7);
+            check("retry stops after max 3 attempts", capped.done && sb.stops == 3 && sb.starts == 4);
             rec.reset();
             GuidanceRequest.Step fresh = rec.step(10L, sb);
-            check("reset allows fresh start on same/next epoch", !fresh.done && fresh.nextDelayMs == 2000L && sb.starts == 8);
+            check("reset allows fresh start on same/next epoch", !fresh.done && fresh.nextDelayMs == 2000L && sb.starts == 5);
             rec.confirmData(10L);
             GuidanceRequest.Step confirmed = rec.step(10L, sb);
-            check("confirmation immediately stops retries without Stop+Start", confirmed.done && sb.stops == 6 && sb.starts == 8);
+            check("confirmation immediately stops retries without Stop+Start", confirmed.done && sb.stops == 3 && sb.starts == 5);
+        }
+        {
+            Sink staleOut = new Sink();
+            GuidanceSession stale = new GuidanceSession(staleOut);
+            stale.maneuver(m(1, 1));
+            stale.status(s(1, "지도 A", 1));
+            stale.recordActivity(1000L);
+            check("active route does not expire immediately", !stale.expireStale(1000L + GuidanceSession.STALE_ROUTE_EXPIRE_MS - 1L) && stale.hasPhoneRoute());
+            stale.recordActivity(50000L);
+            check("recent activity refreshes staleness deadline", !stale.expireStale(50000L + GuidanceSession.STALE_ROUTE_EXPIRE_MS - 1L) && stale.hasPhoneRoute());
+            check("stale CarPlay route expires without disconnect", stale.expireStale(50000L + GuidanceSession.STALE_ROUTE_EXPIRE_MS) && !stale.hasPhoneRoute() && blank(staleOut));
         }
         check("canonical fallback permits all V039 models and build dates",
                 GuidanceRequest.reviewedCanonicalProfile("OSHEV.KOR.0000.V039.001.260902")
@@ -511,6 +522,33 @@ public final class GuidanceSessionTest {
             Item ang2 = new Item(); ang2.id = 10; ang2.ints = new int[]{0, 270};
             cp.message(GuidanceParser.MANEUVER, Arrays.asList(n(0, 1), n(1, 5), ang2));
             check("delta ID 10 re-emits updated StockTurn mask", frames.size() == 3 && frames.get(2).sideStreet == 0x0801);
+        }
+        {
+            Sink farSink = new Sink();
+            GuidanceSession farSession = new GuidanceSession(farSink);
+            try {
+                farSession.maneuver(m(7, 1)); // left turn -> 0x46
+                farSession.maneuver(m(8, 2)); // right turn -> 0x43
+                GuidanceParser.Status st = s(1, "지도 A", 7, 8);
+                st.hasDistance = true;
+                st.distanceToNext = 3500;
+                farSession.status(st);
+                check("beyond 3km shows real turn by default",
+                        farSink.tbtIcon == 0x46 && farSink.turns != null && (farSink.turns[3] & 0xff) == 0x43);
+                TurnFrame.setFarStraightThresholdMeters(TurnFrame.STOCK_FAR_STRAIGHT_THRESHOLD_M);
+                farSession.rerender();
+                check("3km toggle collapses 3500m turn to straight and hides 2nd icon",
+                        farSink.tbtIcon == TurnFrame.ICON_STRAIGHT && farSink.turns != null
+                        && (farSink.turns[2] & 0xff) == TurnFrame.ICON_STRAIGHT && (farSink.turns[3] & 0xff) == 0);
+                GuidanceParser.Status nearSt = s(1, "지도 A", 7, 8);
+                nearSt.hasDistance = true;
+                nearSt.distanceToNext = 2900;
+                farSession.status(nearSt);
+                check("within 3km keeps real turn and 2nd icon when 3km toggle on",
+                        farSink.tbtIcon == 0x46 && farSink.turns != null && (farSink.turns[3] & 0xff) == 0x43);
+            } finally {
+                TurnFrame.setFarStraightThresholdMeters(TurnFrame.FAR_STRAIGHT_THRESHOLD_M);
+            }
         }
         System.out.println("guidance session: " + passed + " passed");
     }

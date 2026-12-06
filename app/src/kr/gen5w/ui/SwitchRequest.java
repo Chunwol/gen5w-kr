@@ -22,6 +22,13 @@ public final class SwitchRequest {
                 || ProjectionSettings.KEY_CP_RHD.equals(key);
     }
 
+    public static boolean validFlagKey(String key) {
+        return "cp_consent".equals(key)
+                || "cp_autolaunch".equals(key)
+                || "cp_display".equals(key)
+                || "drivelog".equals(key);
+    }
+
     /** A value other than "on" or "off" (for example "unknown") is left out of the file. */
     static String content(String wireless, String timer, String bluelink, String adb, String save, String remove) {
         StringBuilder b = new StringBuilder();
@@ -55,6 +62,24 @@ public final class SwitchRequest {
             synchronized (LOCK) {
                 return writeLocked(dir,null,null,null,null,null,null,
                         "boot="+boot+"\nexpires="+expires+"\ndebug="+(on ? "on" : "off")+"\n");
+            }
+        }
+        public synchronized boolean writeAaDynamic(long sequence, File dir, long now, long expires, String boot, boolean on) {
+            if (closed || sequence <= 0 || sequence != latest || now < 0 || expires < now
+                    || expires - now > 30 || expires > 999999999L || !validBoot(boot)
+                    || dir == null || !dir.isDirectory()) return false;
+            synchronized (LOCK) {
+                return writeLocked(dir, null, null, null, null, null, null,
+                        "boot=" + boot + "\nexpires=" + expires + "\naa_dynamic=" + (on ? "on" : "off") + "\n");
+            }
+        }
+        public synchronized boolean writeFlag(long sequence, File dir, long now, long expires, String boot, String key, boolean on) {
+            if (closed || sequence <= 0 || sequence != latest || now < 0 || expires < now
+                    || expires - now > 30 || expires > 999999999L || !validBoot(boot)
+                    || !validFlagKey(key) || dir == null || !dir.isDirectory()) return false;
+            synchronized (LOCK) {
+                return writeLocked(dir, null, null, null, null, null, null,
+                        "boot=" + boot + "\nexpires=" + expires + "\n" + key + "=" + (on ? "on" : "off") + "\n");
             }
         }
         public synchronized boolean writeProjection(long sequence, File dir, long now, long expires, String boot,
