@@ -1,5 +1,12 @@
 # 변경 내역
 
+## 0.3.118 (2026-12-07, 후보·실차 미검증)
+
+- V039 무선 Android Auto 후보가 관측되면 Match-Mode AP를 `ConnectivitySSID/ConnectivityPSK`, mode 2로 fail-closed 기동하고 후보 수명 동안 유지·해제하도록 분리했습니다. 기존 CarPlay broker 경로와 유선 AA(AOAP VID `18d1`) 판정은 보존합니다. `AAProjection`, `GalReceiver`, `GPM`, `Gen5wPortable` 로그와 bounded `iptables -S`/`ip addr`/`dumpsys wifi` snapshot을 추가했습니다.
+- GPM USB storage guard seam을 `ContextImpl.startService`로 맞추고, AA navigation fixture의 `VehiclePose` source 누락을 수정했습니다. AA ready 재전송, TCP 40515 허용, ETA/목적지 API와 3rd-turn 확장은 V039 호출 ABI·실차 INPUT 정책 증거가 더 필요해 보류했습니다.
+- V039 순정 `updateTBTTrapInfo`의 12번째 인자(`barGraphLevel`)만 현재 CarPlay/Android Auto 전화 길안내 bar로 대체하도록 navi wrapper seam을 추가했습니다. 순정 trap frame의 속도 제한·단위·경고 필드는 보존하며, 마지막 순정 frame이 없거나 phone bar가 5초 이상 오래되면 전송을 발명하지 않고 순정 값을 통과시킵니다.
+- CoreService는 기존 `PHONE_GUIDING` lease broadcast에 TBT bar를 함께 전달하고, 안내 종료에는 bar 0을 전달합니다. 실차에서 Naver/Kakao/Tmap 및 CarPlay/AA 결과는 아직 검증하지 않았습니다.
+
 ## 0.3.117 (2026-12-06, 후보·실차 미검증)
 
 - DiPO `create/delete`에서 OEM 호출을 lifecycle lock 밖으로 이동하고 세대 ticket으로 예약·완료 상태를 보호해 장시간 OEM 호출이 다른 화면 lifecycle을 막지 않도록 수정했습니다. 기존 stock enum/FPS·delete 순서와 예외 전달은 유지합니다.

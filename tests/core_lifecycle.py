@@ -153,7 +153,9 @@ public class CoreLifecycleTest {
     String lastCrossroadSent;
     int guidingCalls;
     boolean lastGuiding;
-    void notifyNaviPhoneGuiding(boolean a) { guidingCalls++; lastGuiding = a; }
+    int lastPhoneBarLevel;
+    void notifyNaviPhoneGuiding(boolean a) { notifyNaviPhoneGuiding(a, a ? lastPhoneBarLevel : 0); }
+    void notifyNaviPhoneGuiding(boolean a, int bar) { guidingCalls++; lastGuiding = a; lastPhoneBarLevel = a ? bar : 0; }
     boolean failDist2c; int dist2cCalls; long lastDist2c = Long.MIN_VALUE;
     boolean sendHudDistance2C(long m) {
         if (failDist2c) { failDist2c = false; outputError(new IllegalStateException("subInfo2C binder died")); return false; }

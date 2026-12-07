@@ -11,6 +11,9 @@ public final class ApBrokerClient {
     public static void ensure(ApProfiles.Guard guard) throws Exception {
         request('E', guard);
     }
+    public static void ensureAa(ApProfiles.Guard guard) throws Exception {
+        request('A', guard);
+    }
     public static void stop(ApProfiles.Guard guard) throws Exception {
         request('D', guard);
     }

@@ -204,6 +204,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                 appleCarPlay.clear();
                 session.lost(null, now());
                 relay.candidateLost();
+                relay.stopAa("bluetooth-off");
                 log("path=stock event=cancel reason=bluetooth-off");
             } else if ("com.hkmc.intent.action.SYSTEM_POWERON".equals(action)) {
                 linked.clear();
@@ -213,6 +214,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                 appleCarPlay.clear();
                 session.lost(null, now());
                 relay.candidateLost();
+                relay.stopAa("system-power-on");
                 log("path=stock event=reset reason=system-power-on");
             } else if ("kr.gen5w.wireless.RELAY_HANDOVER_REQUESTED".equals(action)) {
                 log("path=relay event=dipo-handover result=requested");
@@ -273,6 +275,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             sdpDeferredMusic.clear();
             falseConnectionSince.clear();
             if (session.candidate() != null) session.lost(null, now());
+            relay.stopAa("adapter-offline");
             return;
         }
         String hfp = null;
@@ -334,6 +337,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         sdpDeferredMusic.remove(address);
         appleCarPlay.remove(address);
         if (relayCandidate) relay.bluetoothLost();
+        if (relayCandidate) relay.stopAa("bluetooth-disconnected");
     }
 
     /** Stock WPP wireless/service/d.java:30-46 handles BOND_NONE=10 as deletion.
@@ -357,6 +361,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         if (current) {
             session.lost(null, now());
             relay.candidateLost(); // deletion must bypass bluetoothLost's Wi-Fi preservation exception.
+            relay.stopAa("bond-removed");
             relayCandidateGeneration = session.generation();
         }
         log("path=relay event=bond-none generation=" + relay.generation() + " time=" + now() + " result=deleted");
@@ -485,10 +490,15 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         boolean eligible = relayEligible(address);
         String why = eligible ? "eligible" : relayBlockReason(address);
         if (!why.equals(lastRelayGate)) { lastRelayGate = why; log("path=relay event=gate result=" + why); }
-        if (eligible || relay.active()) inspectRelayProjection(address);
+        if (eligible || relay.active() || androidAutoCandidate(address)) inspectRelayProjection(address);
         if (!relay.active()) return;
         // Credentials are read with the projection state, off this thread (see inspectRelayProjection).
         if (apProgress == ProjectionWifiAccess.ApProgress.READY) relay.apObservedReady();
+    }
+
+    private boolean androidAutoCandidate(String address) {
+        return !cable && !shuttingDown && address != null && address.equals(session.candidate())
+                && session.observedProfileType() == PhoneProjectionAccess.TYPE_ANDROID_AUTO;
     }
 
     private String lastRelayGate = "";
@@ -551,7 +561,15 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                     // (or not automatically): never start, and stop a running attempt.
                     if (StockProjectionSession.userDisabled(state)) {
                         if (relay.active()) relay.cancel(BtRelaySession.CancelReason.REQUESTED);
+                        if (state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO)
+                            relay.stopAa("stock-setting-disabled");
                         return;
+                    }
+                    if (state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO
+                            && !state.otherActive && (state.connecting || state.active || state.result == StockProjectionSession.Result.INVOKED)) {
+                        relay.ensureAa(address, candidateGeneration);
+                    } else if (state != null && state.profileType == PhoneProjectionAccess.TYPE_CARPLAY) {
+                        relay.stopAa("carplay-owns-projection");
                     }
                     if (state != null && state.active && state.profileType == PhoneProjectionAccess.TYPE_CARPLAY)
                         relay.projectionActive();

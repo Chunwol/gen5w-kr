@@ -32,6 +32,7 @@ stubs['kr/gen5w/hotspot/ApProfiles.java'] = 'package kr.gen5w.hotspot; public cl
 stubs['kr/gen5w/hotspot/ApBrokerClient.java'] = '''package kr.gen5w.hotspot; public class ApBrokerClient {
  public static volatile java.util.concurrent.CountDownLatch stopping,release; public static volatile int stopped;
  public static void ensure(ApProfiles.Guard g)throws Exception{g.check();}
+ public static void ensureAa(ApProfiles.Guard g)throws Exception{g.check();}
  public static void stop(ApProfiles.Guard g)throws Exception{if(stopping!=null){stopping.countDown();release.await();}g.check();stopped++;}
 }'''
 harness = '''package kr.gen5w.wireless;

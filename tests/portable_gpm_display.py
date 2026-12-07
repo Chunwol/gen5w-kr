@@ -50,6 +50,11 @@ public class Context {
 public class ContextWrapper extends Context {
     public ComponentName startService(Intent i) { return null; }
 }''',
+    'android/app/ContextImpl.java': '''package android.app;
+public class ContextImpl extends android.content.ContextWrapper {
+    public android.content.ComponentName startService(android.content.Intent i) { return super.startService(i); }
+}
+''',
     'android/hardware/usb/UsbDevice.java': '''package android.hardware.usb;
 public class UsbDevice {
     public int getInterfaceCount() { return 0; }

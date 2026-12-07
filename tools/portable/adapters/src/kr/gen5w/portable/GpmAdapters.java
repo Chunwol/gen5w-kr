@@ -1,7 +1,6 @@
 package kr.gen5w.portable;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
 import java.util.WeakHashMap;
 import java.lang.reflect.Method;
@@ -25,7 +24,8 @@ public final class GpmAdapters {
           new IllegalStateException("previous adapter transaction is unresolved"));
     }
     Method target =
-        ContextWrapper.class.getDeclaredMethod("startService", Intent.class);
+        Class.forName("android.app.ContextImpl", false, Context.class.getClassLoader())
+            .getDeclaredMethod("startService", Intent.class);
     Method replacement = GpmAdapters.class.getDeclaredMethod(
         "startService", Object.class, Object.class, Integer.TYPE);
     transaction = new ProjectionAdapters.Transaction();

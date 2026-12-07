@@ -28,6 +28,8 @@ final class V039RelayCoordinator implements V039BtRelayAdapter.Listener, BtRelay
     private volatile boolean closed;
     private volatile long shutdownDeadline;
     private int cleanupOutstanding;
+    private boolean aaApActive;
+    private boolean aaApPending;
 
     V039RelayCoordinator(Context context, Handler main, Events events) {
         this.main = main;
@@ -67,6 +69,45 @@ final class V039RelayCoordinator implements V039BtRelayAdapter.Listener, BtRelay
     void credentialsReady() { apply(session.credentialsReady(session.generation(), now())); }
     void apObservedReady() { apply(session.apReady(session.generation(), now())); }
     void projectionActive() { apply(session.projectionActivated(session.generation(), now())); }
+
+    /** AA uses the stock GPM observation as the admission signal; the broker
+     * then selects ConnectivitySSID/ConnectivityPSK and mode 2. */
+    void ensureAa(final String address, final long generation) {
+        if (closed || aaApActive || aaApPending || address == null) return;
+        aaApPending = true;
+        events.relayEvent("aa-ap", "decision=ensure reason=android-candidate");
+        try { apCalls.execute(new Runnable() { public void run() {
+            try {
+                ApBrokerClient.ensureAa(new ApProfiles.Guard() { public void check() throws Exception {
+                    if (closed || session.generation() != generation || !address.equals(candidate))
+                        throw new Exception("stale-aa-candidate");
+                }});
+                post(new Runnable() { public void run() {
+                    aaApPending = false; aaApActive = true;
+                    events.relayEvent("aa-ap", "result=ready mode=2 credentials=connectivity");
+                }});
+            } catch (Exception e) {
+                post(new Runnable() { public void run() {
+                    aaApPending = false;
+                    events.relayEvent("aa-ap", "result=blocked reason=broker-or-guard");
+                }});
+            }
+        }}); } catch (RuntimeException e) {
+            aaApPending = false;
+            events.relayEvent("aa-ap", "result=blocked reason=executor");
+        }
+    }
+
+    void stopAa(final String reason) {
+        if (!aaApActive && !aaApPending) return;
+        aaApPending = false;
+        events.relayEvent("aa-ap", "decision=stop reason=" + reason);
+        try { apCalls.execute(new Runnable() { public void run() {
+            try { ApBrokerClient.stop(new ApProfiles.Guard() { public void check() throws Exception {} }); }
+            catch (Exception ignored) { }
+            aaApActive = false;
+        }}); } catch (RuntimeException ignored) { aaApActive = false; }
+    }
     void tick() { if (active()) apply(session.tick(session.generation(), now())); }
 
     void cancel(BtRelaySession.CancelReason reason) {
@@ -95,6 +136,7 @@ final class V039RelayCoordinator implements V039BtRelayAdapter.Listener, BtRelay
     }
 
     void candidateLost() {
+        stopAa("candidate-lost");
         cancel(BtRelaySession.CancelReason.PHONE_LOST);
         attempts = 0;
         retryAfter = 0;

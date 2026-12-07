@@ -38,6 +38,7 @@ public final class AndroidWifiAp implements ApProfiles.Port {
     }
     private static ApProfiles.Profile profile(WifiConfiguration config) {
         return config == null ? null : new ApProfiles.Profile(config.SSID, config.preSharedKey,
+                config.ConnectivitySSID, config.ConnectivityPSK,
                 config.ConnectivitySSID, config.ConnectivityPSK, config.apMode);
     }
     public ApProfiles.Profile configuration() throws Exception { return profile(wifi.getWifiApConfiguration()); }

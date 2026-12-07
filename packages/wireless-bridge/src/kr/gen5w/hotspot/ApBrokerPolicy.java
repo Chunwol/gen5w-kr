@@ -4,7 +4,8 @@ package kr.gen5w.hotspot;
 public final class ApBrokerPolicy {
     private ApBrokerPolicy() { }
     public static boolean allowed(int expectedUid, int peerUid, int operation) {
-        return expectedUid >= 10000 && peerUid == expectedUid && (operation == 'E' || operation == 'D');
+        return expectedUid >= 10000 && peerUid == expectedUid &&
+                (operation == 'E' || operation == 'A' || operation == 'D');
     }
     /** A LocalSocket read that hit its SO_RCVTIMEO. Android 4.x (V039) does not
      * throw SocketTimeoutException there: it throws IOException("Try again")

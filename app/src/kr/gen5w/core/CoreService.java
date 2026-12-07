@@ -79,6 +79,7 @@ public final class CoreService extends Service {
     private String lastCrossroadSent; // io thread only
     private boolean lastPhoneGuidingSent; // io thread only
     private long lastPhoneGuidingSentMs = -PHONE_GUIDING_RENEW_MS; // io thread only
+    private int lastPhoneBarLevel; // io thread only; 0 when phone guidance is inactive
     private final NotificationEpoch epoch = new NotificationEpoch();
     private long outputEpoch = -1; // accessed only on io
     private int routeSourceCode; // worker thread; numeric diagnostics only
@@ -172,13 +173,13 @@ public final class CoreService extends Service {
                         }
                         cpStockNear = frame.near;
                         frame = applyMapMatch(frame, maneuver, icon, meters, "CP");
-                        notifyNaviPhoneGuiding(true);
                     }
                     float distVal = clearing ? 0f : TurnFrame.tbtDistanceValue(meters);
                     int distErr = clearing ? TurnFrame.DIST_ERR_UNKNOWN : TurnFrame.tbtDistanceError(meters);
                     int distScale = clearing ? TurnFrame.SCALE_METER : TurnFrame.tbtDistanceScale(meters);
                     int barLevel = TurnFrame.tbtBarGraphLevel(clearing ? 0 : icon, clearing ? -1L : meters, frame.near, cpNearGuideDist);
                     int barErr = TurnFrame.tbtBarGraphError(clearing ? 0 : icon, clearing ? -1L : meters, frame.near);
+                    if (!clearing) notifyNaviPhoneGuiding(true, barLevel);
                     cluster.updateTBTInfo(
                             frame.displayType,
                             frame.sideStreet,
@@ -249,7 +250,6 @@ public final class CoreService extends Service {
                 if (!refreshOwnership()) return false;
                 try {
                     if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
-                    if (session != null && session.hasPhoneRoute()) notifyNaviPhoneGuiding(true);
                     cluster.updateTPTurnListNew(frame);
                     writeDebugLog("OURS updateTPTurnListNew " + hex(frame));
                     if (session != null) {
@@ -396,7 +396,7 @@ public final class CoreService extends Service {
         if (!stopping) {
             boolean guiding = ("CARPLAY".equals(owner) && session != null && session.hasPhoneRoute())
                     || ("AA".equals(owner) && isAaGuidanceActive());
-            notifyNaviPhoneGuiding(guiding);
+            notifyNaviPhoneGuiding(guiding, guiding ? lastPhoneBarLevel : 0);
         }
         if (!owner.equals(ownerState)) {
             ownerState = owner;
@@ -1240,12 +1240,12 @@ public final class CoreService extends Service {
         frame = applyMapMatch(frame, maneuver, displayIcon, dist, "AA");
         try {
             if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
-            notifyNaviPhoneGuiding(true);
             float distVal = TurnFrame.tbtDistanceValue(dist);
             int distErr = TurnFrame.tbtDistanceError(dist);
             int distScale = TurnFrame.tbtDistanceScale(dist);
             int barLevel = TurnFrame.tbtBarGraphLevel(displayIcon, dist, frame.near, aaNearGuideDist);
             int barErr = TurnFrame.tbtBarGraphError(displayIcon, dist, frame.near);
+            notifyNaviPhoneGuiding(true, barLevel);
             cluster.updateTBTInfo(
                     frame.displayType,
                     frame.sideStreet,
@@ -1304,9 +1304,14 @@ public final class CoreService extends Service {
 
     /** Broadcast active phone guidance lease to wrapped com.mnsoft.navi on io thread. */
     private void notifyNaviPhoneGuiding(boolean active) {
+        notifyNaviPhoneGuiding(active, active ? lastPhoneBarLevel : 0);
+    }
+    private void notifyNaviPhoneGuiding(boolean active, int barGraphLevel) {
         if (active && stopping) return;
         long t = now();
-        if (active == lastPhoneGuidingSent && (!active || t - lastPhoneGuidingSentMs < PHONE_GUIDING_RENEW_MS)) {
+        int boundedBar = Math.max(0, Math.min(100, barGraphLevel));
+        boolean barChanged = active && boundedBar != lastPhoneBarLevel;
+        if (active == lastPhoneGuidingSent && (!active || (!barChanged && t - lastPhoneGuidingSentMs < PHONE_GUIDING_RENEW_MS))) {
             return;
         }
         // An unleased interval allows stock to replace every packet. Restore all
@@ -1318,11 +1323,13 @@ public final class CoreService extends Service {
         // 37: stock-navigation suppression lease changed (renewals are not logged).
         if (active != lastPhoneGuidingSent) DriveLog.core(37, active ? 1 : 0, 0, 0, 0, 0, 0);
         lastPhoneGuidingSent = active;
+        lastPhoneBarLevel = active ? boundedBar : 0;
         lastPhoneGuidingSentMs = t;
         try {
             Intent intent = new Intent(ACTION_PHONE_GUIDING);
             intent.setPackage("com.mnsoft.navi");
             intent.putExtra("active", active);
+            intent.putExtra("bar", active ? boundedBar : 0);
             intent.putExtra("ts", t);
             sendBroadcast(intent);
         } catch (RuntimeException ignored) { }

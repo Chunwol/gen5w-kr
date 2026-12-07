@@ -27,6 +27,7 @@ javac -encoding UTF-8 -nowarn --release 8 -d "$work" \
     packages/wireless-bridge/src/kr/gen5w/wireless/SdpRefresh.java packages/wireless-bridge/test/SdpRefreshTest.java \
     packages/wireless-bridge/src/kr/gen5w/wireless/StockApGuard.java packages/wireless-bridge/test/StockApGuardTest.java \
     packages/wireless-bridge/src/kr/gen5w/hotspot/ApBrokerPolicy.java packages/wireless-bridge/test/ApBrokerPolicyTest.java \
+    packages/wireless-bridge/src/kr/gen5w/hotspot/AaFirewall.java packages/wireless-bridge/test/AaFirewallTest.java \
     packages/wireless-bridge/src/kr/gen5w/hotspot/ApBrokerCancellation.java packages/wireless-bridge/test/ApBrokerCancellationTest.java \
     packages/wireless-bridge/src/kr/gen5w/hotspot/ApBrokerParent.java packages/wireless-bridge/test/ApBrokerParentTest.java \
     packages/wireless-bridge/src/kr/gen5w/hotspot/ApProfiles.java packages/wireless-bridge/test/ApProfilesTest.java \
@@ -66,6 +67,7 @@ java -cp "$work" LogTranslatorTest
 java -cp "$work" StatusModelTest
 java -cp "$work" BoundedLinesTest
 java -cp "$work" ApProfilesTest
+java -cp "$work" AaFirewallTest
 java -cp "$work" ApBrokerPolicyTest
 java -cp "$work" ApBrokerCancellationTest
 java -cp "$work" ApBrokerParentTest

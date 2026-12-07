@@ -28,7 +28,9 @@ public final class ApProfilesTest {
             ApProfilesTest.check(locked, "enable under shared lock");
             ApProfilesTest.check(config.ssid.equals(expected.ssid) && config.key.equals(expected.key),
                     "never replace ordinary credentials when submitting OEM AP config");
-            if (!config.carplaySsid.equals(expected.carplaySsid) || !config.carplayKey.equals(expected.carplayKey))
+            if ((!config.carplaySsid.equals(expected.carplaySsid) || !config.carplayKey.equals(expected.carplayKey))
+                    && (!config.connectivitySsid.equals(expected.carplaySsid)
+                    || !config.connectivityKey.equals(expected.carplayKey)))
                 throw new Exception("CP settings changed");
             submitted = expected; enables++;
             // Contract of the hash-gated native implementation: save unchanged
@@ -119,6 +121,13 @@ public final class ApProfilesTest {
         }
         f = new Fake(); f.config = new ApProfiles.Profile("ordinary", "ordinary-key", "카플레이 1234567890123456789", "carplay-key", 1);
         check(new ApProfiles().ensure(f, f), "32-byte UTF-8 SSID accepted");
+        f = new Fake();
+        f.config = new ApProfiles.Profile("ordinary", "ordinary-key", "cp", "carplay-key",
+                "aa-connectivity", "aa-connectivity-key", 1);
+        check(new ApProfiles().ensureAa(f, f), "AA activation uses Connectivity credentials");
+        check("aa-connectivity".equals(f.submitted.carplaySsid)
+                && "aa-connectivity-key".equals(f.submitted.carplayKey),
+                "AA activation never submits ordinary or CarPlay credentials");
         System.out.println("AP native selection/preservation/failure/cancel/edit/reuse passed");
     }
 }

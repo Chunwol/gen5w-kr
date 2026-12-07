@@ -43,7 +43,7 @@ fi
 # Camera / BT delete / BT music (Codex-8 audit): RearCamera CameraPreviewReceiver/Launcher
 # (RearCamera-Receiver, RearCamera-App), HKMC_BtSettings BluetoothDeleteDevicesActivity,
 # PhoneProjection WirelessPhoneProjectionService (getSimpleName tag).
-DL_FILTER='Gen5wDrive:I Gen5wDisplay:I Gen5wCore:V Gen5wNavi:V Gen5wWireless:V gen5w-wireless:V PhoneProjection:V Iap2Service:V CarPlay_:V CarPlayService:V DipoService:D SplitScreenManager:D SplitScreen:D SplitScreenBase:D ModeManagerService:V MicomAudioService:I PgsService:I CameraEventLogger:I Iap2SendNotiThread:D MobisExternalCommunicator:D DiPOManager:V BTCMService:V BTCMStateMachine:V HfDeviceService:V BluetoothHfDevice:V A2dpStateMachine:V BluetoothA2dp:D BluetoothManagerService:I BluetoothDeleteDevicesActivity:I WirelessPhoneProjectionService:V RearCamera-App:I RearCamera-Receiver:I WifiService:I WifiStateMachine:I SoftapController:V NetworkManagementService:I Tethering:I iAP2:V IAP2:V AndroidRuntime:E libc:F DEBUG:I ActivityManager:I lowmemorykiller:I dalvikvm:W TccCarPlay:I TccCarPlay_iAP:I System.err:W *:S'
+DL_FILTER='Gen5wDrive:I Gen5wDisplay:I Gen5wCore:V Gen5wNavi:V Gen5wWireless:V gen5w-wireless:V PhoneProjection:V AAProjection:V GalReceiver:V GPM:V Gen5wPortable:I Iap2Service:V CarPlay_:V CarPlayService:V DipoService:D SplitScreenManager:D SplitScreen:D SplitScreenBase:D ModeManagerService:V MicomAudioService:I PgsService:I CameraEventLogger:I Iap2SendNotiThread:D MobisExternalCommunicator:D DiPOManager:V BTCMService:V BTCMStateMachine:V HfDeviceService:V BluetoothHfDevice:V A2dpStateMachine:V BluetoothA2dp:D BluetoothManagerService:I BluetoothDeleteDevicesActivity:I WirelessPhoneProjectionService:V RearCamera-App:I RearCamera-Receiver:I WifiService:I WifiStateMachine:I SoftapController:V NetworkManagementService:I Tethering:I iAP2:V IAP2:V AndroidRuntime:E libc:F DEBUG:I ActivityManager:I lowmemorykiller:I dalvikvm:W TccCarPlay:I TccCarPlay_iAP:I System.err:W *:S'
 
 until [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 5; done
 
@@ -120,6 +120,19 @@ dl_prepare_dir() {
     [ -d "$DL_DIR" ] && [ -f "$DL_DIR/.owner" ] && [ ! -L "$DL_DIR/.owner" ] || return 1
     case "$(cat "$DL_DIR/.owner" 2>/dev/null)" in gen5w-drive-log-v1|gen5w-drive-log-v2) ;; *) return 1;; esac
 }
+dl_snapshot() {
+    typeset file=$1
+    [ ! -e "$file" ] && [ ! -L "$file" ] || return 1
+    {
+        print -r -- 'gen5w-aa-diag-v1'
+        print -r -- '--- iptables -S (bounded) ---'
+        iptables -S 2>/dev/null | sed -n '1,200p'
+        print -r -- '--- ip addr (bounded) ---'
+        ip addr 2>/dev/null | sed -n '1,120p'
+        print -r -- '--- dumpsys wifi (bounded) ---'
+        dumpsys wifi 2>/dev/null | sed -n '1,240p'
+    } > "$file" 2>/dev/null || return 1
+}
 
 _dl_toasted=
 dl_note started
@@ -146,6 +159,7 @@ while :; do
         [ "$_dl_after_cd" = "$_dl_identity" ] && dl_enabled "$USB" || exit 5
         _dl_start_uptime=$(dl_uptime_ms) || exit 2
         dl_prepare_dir || exit 2
+        dl_snapshot "$DL_DIR/aa-diag-$(dl_uptime_ms).txt" || exit 2
         dl_ring_open drive "$DL_SEGMENTS" || exit 2
         dl_ring_open wire "$DL_WIRE_SEGMENTS" || exit 2
         _dl_free=$(DL_DF="$DF" dl_free_kb "$_dl_path" "$_dl_source") || exit 3

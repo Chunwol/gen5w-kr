@@ -31,6 +31,7 @@ final class V039RelayCoordinator {
  void start(String a){starts++;owner++;} long generation(){return owner;} void candidateLost(){owner++;losses++;running=false;} void handoverRequested(){}
  boolean owned; int kept,retries; boolean hasCandidate(String a){return owned;} boolean carPlayOwned(){return owned;} void bluetoothLost(){if(owned){kept++;return;}candidateLost();} void retryNow(){retries++;}
  void handoverConnected(){} void handoverDisconnected(){} void handoverDisconnected(long t){} void apObservedReady(){}
+ void ensureAa(String a,long g){} void stopAa(String r){}
  void credentialsReady(){} void projectionActive(){} void close(){}
  void cancel(BtRelaySession.CancelReason r){cancels++;} boolean active(){return running;} static boolean adapterOk=true; boolean adapterReady(){return adapterOk;}
 }''',
