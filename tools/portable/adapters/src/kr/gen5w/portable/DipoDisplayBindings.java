@@ -21,6 +21,8 @@ public final class DipoDisplayBindings {
   private static final ThreadLocal<CreateScope> createScope = new ThreadLocal<CreateScope>();
   private static boolean installed, active, unsafe;
   private static long activityGeneration;
+  private static long lifecycleGeneration;
+  private static long createInFlightTicket = -1L, deleteInFlightTicket = -1L;
   private static WeakReference<Object> visibleScreen = new WeakReference<Object>(null);
   private static Object nativeService;
   private static Handler worker;
@@ -74,6 +76,21 @@ public final class DipoDisplayBindings {
         !new File(directory, "gen5w-hooks-off").exists();
   }
   public static boolean create(Object owner,int handle) throws Throwable {
+    long ticket;
+    int width = 0,height = 0;
+    CreateScope scope;
+    // Split is stock 1280x720 and must not enter the native negotiation path.
+    // Do this observation before taking LOCK so OEM create can re-enter lifecycle code.
+    boolean splitPassthrough = false;
+    try {
+      Object config = field(owner,"aj").get(owner);
+      if (config != null && ((Number)call(config,"mU")).intValue() == 1280
+          && supported(call(config,"mW"))) splitPassthrough = true;
+    } catch (Exception ignored) { }
+    if (splitPassthrough) {
+      logInfo("create split passthrough w=1280");
+      return (Boolean)Hook.original(handle, owner, NONE);
+    }
     synchronized (LOCK) {
       if (unsafe || createScope.get() != null) return false;
       if (!installed && !enabled(new File("/data/nemesis"))) {
@@ -82,7 +99,7 @@ public final class DipoDisplayBindings {
         return (Boolean)Hook.original(handle, owner, NONE);
       }
       Object service,config;
-      int width = 0,height = 0,decision = 0;
+      int decision = 0;
       try {
         service = field(owner,"al").get(owner); config = field(owner,"aj").get(owner);
         if (service == null || config == null) decision = 1;
@@ -131,15 +148,19 @@ public final class DipoDisplayBindings {
       }
       installed = active = true;
       nativeService = service;
-      CreateScope scope = new CreateScope(config); createScope.set(scope);
-      boolean result = false;
-      try {
-        result = (Boolean)Hook.original(handle,owner,NONE);
-        if (result) scheduleScene();
-        return result;
-      }
-      finally {
-        createScope.remove();
+      scope = new CreateScope(config); createScope.set(scope);
+      ticket = ++lifecycleGeneration; createInFlightTicket = ticket;
+    }
+    boolean result = false;
+    try {
+      result = (Boolean)Hook.original(handle,owner,NONE);
+      if (result) scheduleScene();
+      return result;
+    }
+    finally {
+      createScope.remove();
+      synchronized (LOCK) {
+        if (createInFlightTicket == ticket) createInFlightTicket = -1L;
         logInfo("create ok=" + (result ? 1 : 0) + " w=" + width + " h=" + height + " reads=" + scope.reads);
         if (scope.reads != 2) { unsafe = true; DebugTrace.event("cp.display.enum",scope.reads); }
       }
@@ -160,23 +181,35 @@ public final class DipoDisplayBindings {
         "VideoStream_1920x720_30fps" : "VideoStream_1920x720_60fps");
   }
   public static Object delete(Object service,int handle) throws Throwable {
+    long ticket;
+    UiSession ui;
     synchronized (LOCK) {
       if (!installed || nativeService != service) return Hook.original(handle,service,NONE);
-      UiSession ui = current.get();
+      ui = current.get();
       if (ui != null) ui.coordinator.pause();
-      boolean canDelete = Boolean.TRUE.equals(nativeCall("beforeDelete"));
-      if (!canDelete) {
-        logInfo("delete before=0 res=NOT_READY");
-        return errorReturn(service);
-      }
-      Object result = Hook.original(handle,service,NONE);
-      String resName = enumName(result);
-      logInfo("delete before=1 res=" + resName);
-      if (resName.equals("OK")) {
-        nativeCall("afterDelete"); active = false;
-      }
-      return result;
+      ticket = ++lifecycleGeneration; deleteInFlightTicket = ticket;
     }
+    boolean canDelete;
+    try { canDelete = Boolean.TRUE.equals(nativeCall("beforeDelete")); }
+    catch (Throwable failure) {
+      synchronized (LOCK) { if (deleteInFlightTicket == ticket) deleteInFlightTicket = -1L; }
+      throw failure;
+    }
+    if (!canDelete) {
+      synchronized (LOCK) { if (deleteInFlightTicket == ticket) deleteInFlightTicket = -1L; }
+      logInfo("delete before=0 res=NOT_READY");
+      return errorReturn(service);
+    }
+    Object result = Hook.original(handle,service,NONE);
+    String resName = enumName(result);
+    synchronized (LOCK) {
+      if (lifecycleGeneration == ticket) {
+        if (resName.equals("OK")) { nativeCall("afterDelete"); active = false; }
+        deleteInFlightTicket = -1L;
+      }
+    }
+    logInfo("delete before=1 res=" + resName);
+    return result;
   }
   private static Object errorReturn(Object service) throws Exception {
     Class<?> type = service.getClass().getMethod("deleteCarPlay").getReturnType();

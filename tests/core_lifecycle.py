@@ -164,8 +164,11 @@ public class CoreLifecycleTest {
     boolean cpStockNear, aaStockNear; String cpNearManeuverKey, aaNearManeuverKey;
     long cpNearGuideDist, aaNearGuideDist;
     long aaPhoneLaneAtMs = -1L, lastStockIdleLaneMs = -1L;
+    // Lifecycle harness keeps the injectable TBT binder path enabled; C5's
+    // stock-GPM single-writer gate is asserted separately in portable_gpm_display.py.
+    static final boolean STOCK_GPM_OWNS_AA_TBT = false;
     boolean mapMatchEnabled = true, stockIdleLaneEnabled = true, hafLaneEnabled = true;
-    byte[] lastMapMatchedLanes;
+    byte[] lastMapMatchedLanes, lastStockIdleLane;
     String lastMapMatchedRoadName = "";
     String resolveMapMatchedRoadFallback() { return lastMapMatchedRoadName == null ? "" : lastMapMatchedRoadName; }
     StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) { return base; }
@@ -314,11 +317,11 @@ public class CoreLifecycleTest {
         CoreLifecycleTest sd=new CoreLifecycleTest(); sd.clock=1000; sd.renderAaTbt(66,0,900,"road"); int sdc=NavigationCluster.clears;
         sd.shutdownOutputs();
         check(NavigationCluster.clears==sdc+1 && !sd.aaRoute.isActive(), "shutdown clears active AA guidance");
-        // Stock GPM sends the trap reset with AA turn updates: once per guidance, and again after a clear.
+        // AA must preserve stock trap/speed-limit data; CoreService never writes trap reset frames.
         CoreLifecycleTest t=new CoreLifecycleTest(); t.clock=1000; int tw=NavigationCluster.trapWrites;
-        t.renderAaTbt(66,0,900,"road"); check(NavigationCluster.trapWrites==tw+1, "AA guidance sends the stock trap reset");
-        t.renderAaTbt(66,0,800,"road"); check(NavigationCluster.trapWrites==tw+2, "trap reset follows each turn update as in GPM");
-        t.renderAaTbt(0,0,-1,null); t.renderAaTbt(66,0,700,"road"); check(NavigationCluster.trapWrites==tw+3, "trap reset sent again for a new guidance");
+        t.renderAaTbt(66,0,900,"road"); check(NavigationCluster.trapWrites==tw, "AA guidance preserves stock trap/speed-limit data");
+        t.renderAaTbt(66,0,800,"road"); check(NavigationCluster.trapWrites==tw, "trap remains stock-owned across turn updates");
+        t.renderAaTbt(0,0,-1,null); t.renderAaTbt(66,0,700,"road"); check(NavigationCluster.trapWrites==tw, "trap remains stock-owned after release and reacquire");
         check(NavigationCluster.pe00Background==0, "phone PE_00 never fabricates parking/air-condition/road-class fields");
         // Transient UNKNOWN HUD owner flickers must preserve near-view gauge baselines; confirmed STOCK ownership resets them.
         CoreLifecycleTest unk=new CoreLifecycleTest();

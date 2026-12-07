@@ -139,7 +139,7 @@ public final class StockIdleLaneMerger {
      * Ordered preference list of V039 lane direction codes (1=straight, 2=NE, 3=E, 4=SE,
      * 5=U-turn, 6=SW, 7=W, 8=NW) from structured maneuver exitAngle + ClusterIcon.
      */
-    static int[] preferredDirections(int effectiveIcon, Maneuver maneuver) {
+    public static int[] preferredDirections(int effectiveIcon, Maneuver maneuver) {
         if (maneuver != null && maneuver.exitAngle != Maneuver.UNKNOWN_ANGLE) {
             int exact = LaneFrame.direction(maneuver.exitAngle);
             if (exact >= 1 && exact <= 8) {
@@ -158,9 +158,12 @@ public final class StockIdleLaneMerger {
         if (effectiveIcon <= 0) return new int[0];
         switch (effectiveIcon) {
             case 0x42: case 0x90: case ClusterIcon.IC_ENTER_R: case ClusterIcon.IC_EXIT_R:
-            case 0x71: case 0x62: case 0x61: case 0x65: case 0x67: case 0x6a: case 0x6b:
-            case 0xc2: case 0xc5: case 0xc7: case 0xc8: case 0xca:
+            case 0x71: case 0x62: case 0xc2: case 0xad:
                 return new int[]{2, 3, 1};
+            case 0x61: return new int[]{1};
+            case 0x65: case 0xc5: return new int[]{4, 3};
+            case 0x67: case 0xc7: case 0xc8: return new int[]{6, 7};
+            case 0x6a: case 0x6b: case 0xca: return new int[]{8, 7, 1};
             case 0x43: case 0x63: case 0xc3:
                 return new int[]{3, 2, 4};
             case 0x44: case 0x64: case 0xc4:
@@ -170,10 +173,10 @@ public final class StockIdleLaneMerger {
             case 0x46: case ClusterIcon.UNPROTECTED_LEFT: case 0x69: case 0xc9:
                 return new int[]{7, 8, 6};
             case 0x47: case 0x91: case ClusterIcon.IC_ENTER_L: case ClusterIcon.IC_EXIT_L:
-            case 0x72: case 0xcb: case 0xad:
+            case 0x72: case 0xcb:
                 return new int[]{8, 7, 1};
             case 0xae:
-                return new int[]{7, 8, 6};
+                return new int[]{8, 7, 1};
             case 0x48: case 0x49: case 0x66: case 0xc6:
                 return new int[]{5, 7, 3};
             default:

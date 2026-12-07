@@ -321,8 +321,12 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             }
 
             int numSplits = u16le(hdr, 0xa2) + 1;
-            int trafficCpCount = hdr[0x98] & 0xff;
-            if (trafficCpCount < 1 || trafficCpCount > 10) trafficCpCount = 2;
+            // V039 CMainMapDalMgr::Init copies the ten-byte traffic CP id array
+            // at hdr+0x98 and counts the contiguous non-zero entries; hdr[0x98]
+            // is an id, not a count (libExSLNavi.so 0x03264ab2..0x03264ac4).
+            int trafficCpCount = 0;
+            while (trafficCpCount < 10 && hdr[0x98 + trafficCpCount] != 0) trafficCpCount++;
+            if (trafficCpCount == 0) trafficCpCount = 2;
             if (numSplits < 1 || numSplits > MAX_SPLITS) numSplits = 1;
             vols = new RandomAccessFile[numSplits];
             long[] volLens = new long[numSplits];
@@ -467,8 +471,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         if (center != null) candidates.add(center);
 
         // Also include neighboring parcel if pose is close to a parcel edge.
-        int pMinLon = minLonU + gx * cx2;
-        int pMinLat = minLatU + gy * cy2;
+        int pMinLon = parcelOrigin(gx, cx0, nx1, nx2, cx1, cx2, minLonU);
+        int pMinLat = parcelOrigin(gy, cy0, ny0, ny2, cy1, cy2, minLatU);
         double dxLeftM = (qLon - pMinLon) * 0.245;
         double dxRightM = ((pMinLon + cx2) - qLon) * 0.245;
         double dyBotM = (qLat - pMinLat) * 0.309;
@@ -481,6 +485,10 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         }
         if (nGy != gy) {
             DecodedParcel p = loadParcelByGlobalCell(gx, nGy);
+            if (p != null) candidates.add(p);
+        }
+        if (nGx != gx && nGy != gy) {
+            DecodedParcel p = loadParcelByGlobalCell(nGx, nGy);
             if (p != null) candidates.add(p);
         }
 
@@ -666,10 +674,12 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             int ignoreSubIdx) {
         List<SpokeCand> outgoing = collectOutgoing(dp, nodeId, lonU, latU, ignoreParcelKey, ignoreSubIdx);
         if (nearParcelEdge(dp, lonU, latU)) {
-            DecodedParcel neighbor = findNeighborParcel(dp, lonU, latU);
-            if (neighbor != null && neighbor.key != dp.key) {
-                List<SpokeCand> seamOut = collectOutgoing(neighbor, -1, lonU, latU, ignoreParcelKey, ignoreSubIdx);
-                outgoing.addAll(seamOut);
+            List<DecodedParcel> neighbors = findNeighborParcels(dp, lonU, latU);
+            for (int i = 0; i < neighbors.size(); i++) {
+                DecodedParcel neighbor = neighbors.get(i);
+                if (neighbor.key != dp.key) {
+                    outgoing.addAll(collectOutgoing(neighbor, -1, lonU, latU, ignoreParcelKey, ignoreSubIdx));
+                }
             }
         }
         return new ParcelOutgoing(dp, outgoing);
@@ -749,7 +759,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                     exitLatList.add(nLatU);
                 }
             }
-            if (entryNodeId > 0 && nextNode == entryNodeId && hop > 0) {
+            if (entryNodeId >= 0 && nextNode == entryNodeId && hop > 0) {
                 break;
             }
             if (hafCloseMeters(nLonU, nLatU, entryLonU, entryLatU) <= SEAM_MATCH_RADIUS_M && hop > 1) {
@@ -779,7 +789,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             attrs[i] = c.linkAttrs;
         }
         return new NodeSpokes(
-                entryNodeId > 0 ? entryNodeId : firstRotary.subIdx,
+                entryNodeId >= 0 ? entryNodeId : firstRotary.subIdx,
                 inHeading, bearings, names, eids, true, walkedM, approach, attrs);
     }
 
@@ -809,12 +819,15 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             long ignoreParcelKey,
             int ignoreSubIdx) {
         List<SpokeCand> out = new ArrayList<SpokeCand>(6);
+        int approachAttrs = (ignoreParcelKey == dp.key && ignoreSubIdx >= 0 && ignoreSubIdx < dp.subCount)
+                ? (dp.linkAttrs[ignoreSubIdx] & 0xff) : 0;
         int[] list = nodeId >= 0 ? dp.nodeAdj.get(nodeId) : null;
         if (list != null) {
             for (int k = 0; k < list.length; k++) {
                 int si = list[k];
                 if (dp.key == ignoreParcelKey && si == ignoreSubIdx) continue;
                 int ow = dp.oneWay[si] & 0xff;
+                if (!gradeCompatible(approachAttrs, dp.linkAttrs[si] & 0xff)) continue;
                 boolean allowFwd = ow == 0 || ow == 1;
                 boolean allowBwd = ow == 0 || ow == 2;
                 if (dp.sNode[si] == nodeId && allowFwd) {
@@ -830,6 +843,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         for (int si = 0; si < dp.subCount; si++) {
             if (dp.key == ignoreParcelKey && si == ignoreSubIdx) continue;
             int ow = dp.oneWay[si] & 0xff;
+            if (!gradeCompatible(approachAttrs, dp.linkAttrs[si] & 0xff)) continue;
             boolean allowFwd = ow == 0 || ow == 1;
             boolean allowBwd = ow == 0 || ow == 2;
             int base = dp.polyOff[si];
@@ -844,6 +858,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             }
         }
         return out;
+    }
+
+    /** Stock MakeNormalSideStreet does not branch from an overpass to an
+     * underpass (or vice versa) at the same geometric node. */
+    private static boolean gradeCompatible(int approachAttrs, int candidateAttrs) {
+        boolean over = (approachAttrs & ATTR_OVERPASS) != 0;
+        boolean under = (approachAttrs & ATTR_UNDERPASS) != 0;
+        if (over && (candidateAttrs & ATTR_UNDERPASS) != 0) return false;
+        if (under && (candidateAttrs & ATTR_OVERPASS) != 0) return false;
+        return true;
     }
 
     private SpokeCand pickContinuation(List<SpokeCand> outgoing, String curRoadName, float inHeading) {
@@ -935,21 +959,25 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 || (dp.maxLatU - latU) * 0.309 < 25.0;
     }
 
-    private DecodedParcel findNeighborParcel(DecodedParcel dp, int lonU, int latU) {
+    private List<DecodedParcel> findNeighborParcels(DecodedParcel dp, int lonU, int latU) {
+        List<DecodedParcel> result = new ArrayList<DecodedParcel>(3);
         int gx = (int) ((dp.key >>> 32) & 0xffffffffL);
         int gy = (int) (dp.key & 0xffffffffL);
         int dGx = (lonU - dp.minLonU) * 0.245 < 25.0 ? -1 : ((dp.maxLonU - lonU) * 0.245 < 25.0 ? 1 : 0);
         int dGy = (latU - dp.minLatU) * 0.309 < 25.0 ? -1 : ((dp.maxLatU - latU) * 0.309 < 25.0 ? 1 : 0);
         if (dGx != 0 && dGy != 0) {
             DecodedParcel n = loadParcelByGlobalCell(gx + dGx, gy + dGy);
-            if (n != null) return n;
+            if (n != null) result.add(n);
         }
         if (dGx != 0) {
             DecodedParcel n = loadParcelByGlobalCell(gx + dGx, gy);
-            if (n != null) return n;
+            if (n != null) result.add(n);
         }
-        if (dGy != 0) return loadParcelByGlobalCell(gx, gy + dGy);
-        return null;
+        if (dGy != 0) {
+            DecodedParcel n = loadParcelByGlobalCell(gx, gy + dGy);
+            if (n != null) result.add(n);
+        }
+        return result;
     }
 
     private DecodedParcel loadParcelByGlobalCell(int gx, int gy) {
@@ -1220,7 +1248,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                             int pptr = sp + sW2;
                             if (pptr + npts * 6 > cur + step) continue;
 
-                            int sn = 0, en = 0;
+                            int sn = -1, en = -1;
                             if ((dispHdr & 4) == 0 && sp + nodeOff + 4 <= sp + stride) {
                                 sn = u16le(sec, sp + nodeOff);
                                 en = u16le(sec, sp + nodeOff + 2);
@@ -1416,7 +1444,6 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             // metadata for the selected record, not padding to skip before
             // the next record (V039 0x03265ed4..0x03265f24).
 
-            if (rgCode == 0x1011) continue;
             if ((w0 & 0x02000000) == 0) continue; // lane info flag bit
             int laneMask11 = w0 & 0x7ff;
             // GetLaneInfo combines the extended mask with the base mask;
@@ -1429,9 +1456,19 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             int signedDeg = (angleDeg360 > 180) ? (angleDeg360 - 360) : angleDeg360;
             if (rgCode != 0 && rgCode >= 2 && rgCode <= 13) {
                 signedDeg = rgCodeToSignedDeg(rgCode);
+            } else if (rgCode >= 0x1200 && rgCode <= 0x1205) {
+                signedDeg = -45;
+            } else if (rgCode >= 0x1206 && rgCode <= 0x120f) {
+                signedDeg = 0;
+            } else if ((rgCode & 0xff00) == 0x1300 || rgCode == 0x1010 || rgCode == 0x1011) {
+                signedDeg = 45;
             }
 
             for (int laneIdx = 0; laneIdx < totalLanes; laneIdx++) {
+                // Base lane slots are the physical 11-bit positions; the
+                // extended mask occupies the following bits in the stock
+                // combined word and is retained above without shifting the
+                // passenger lane indices.
                 int bit = 10 - laneIdx;
                 if (bit < 0) break;
                 if ((laneMask11 & (1 << bit)) != 0) {
@@ -1451,16 +1488,13 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         }
 
         int firstPop = 0;
-        while (firstPop < totalLanes && perLane[firstPop].isEmpty()) firstPop++;
         int lastPop = totalLanes - 1;
-        while (lastPop >= firstPop && perLane[lastPop].isEmpty()) lastPop--;
-        int outCount = lastPop - firstPop + 1;
+        int outCount = totalLanes;
         if (outCount < 1 || outCount > 8) return null;
 
         int[][] result = new int[outCount][];
         for (int i = 0; i < outCount; i++) {
             List<Integer> list = perLane[firstPop + i];
-            if (list.isEmpty()) return null;
             int[] arr = new int[list.size()];
             for (int k = 0; k < list.size(); k++) arr[k] = list.get(k);
             result[i] = arr;

@@ -50,9 +50,8 @@ __attribute__((visibility("hidden"))) int aa_route(u32 type,const unsigned char 
     return 0;
 }
 __attribute__((visibility("hidden"))) int aa_media_route(u32 type,const unsigned char *data,int length) {
-    (void)type; (void)data; (void)length;
-    /* 0x800A/0x8012 are consumed in-process by aa_display_native.c; the
-     * stock GAN1 TBT parser rejects them, so do not forward them. */
+    (void)data; (void)length;
+    if(type!=0x800a && type!=0x8012) return -253;
     return 0;
 }
 __attribute__((visibility("hidden"))) int aa_status(u32 value) {

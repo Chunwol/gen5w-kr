@@ -313,7 +313,7 @@ public final class CompactMapPackReader implements RoadGraphSource {
         for (int hop = 0; hop < 24; hop++) {
             int junctionNode = edgeTo[curEdge];
             float inHeading = edgeHeadingDeg(curEdge);
-            List<Integer> outgoing = outgoingEdges(junctionNode, -1);
+            List<Integer> outgoing = outgoingEdges(junctionNode, edgeFrom[curEdge]);
 
             boolean hasDistanceMatch = Math.abs(walked - targetDistanceM) <= toleranceM;
             boolean hasBranch = outgoing.size() >= 2;

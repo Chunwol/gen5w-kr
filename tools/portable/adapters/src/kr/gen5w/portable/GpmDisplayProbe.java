@@ -167,7 +167,8 @@ public final class GpmDisplayProbe {
     }
 
     private static void syncCapability() {
-        COORDINATOR.configureDynamic(dynamicOptInEnabled(), aaNativeReadySafe());
+        boolean enabled = dynamicOptInEnabled();
+        COORDINATOR.configureDynamic(enabled, enabled && aaNativeReadySafe());
     }
 
     public static void sourceVideoConfigCallback(Object receiver, int index, int handle) throws Throwable {

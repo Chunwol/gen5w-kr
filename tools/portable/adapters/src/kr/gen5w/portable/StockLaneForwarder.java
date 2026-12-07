@@ -7,7 +7,7 @@ import java.util.Arrays;
 
 /**
  * Asynchronous bounded-rate forwarder for idle stock 0xF1 lane frames from com.mnsoft.navi
- * to CoreService over the local abstract socket ("SLN1" + be32(81) + bytes81).
+ * to CoreService over the local abstract socket ("SLN1" + be32(89) + captureMs + bytes81).
  */
 final class StockLaneForwarder {
   private static final String SOCKET = "gen5wkr.aa.tbt";
@@ -17,6 +17,7 @@ final class StockLaneForwarder {
 
   private static final Object LOCK = new Object();
   private static byte[] pending;
+  private static long pendingCaptureMs;
   private static boolean threadStarted;
   private static byte[] lastSent;
   private static long lastSentMs;
@@ -28,6 +29,7 @@ final class StockLaneForwarder {
     byte[] copy = frame.clone();
     synchronized (LOCK) {
       pending = copy;
+      pendingCaptureMs = android.os.SystemClock.elapsedRealtime();
       if (!threadStarted) {
         threadStarted = true;
         Thread t = new Thread(new Runnable() {
@@ -52,6 +54,7 @@ final class StockLaneForwarder {
   private static void drainLoop() {
     while (true) {
       byte[] next;
+      long captureMs;
       synchronized (LOCK) {
         while (pending == null) {
           try {
@@ -59,6 +62,7 @@ final class StockLaneForwarder {
           } catch (InterruptedException ignored) {}
         }
         next = pending;
+        captureMs = pendingCaptureMs;
         pending = null;
       }
       long now = android.os.SystemClock.elapsedRealtime();
@@ -74,26 +78,28 @@ final class StockLaneForwarder {
           if (pending != null) {
             next = pending;
             pending = null;
+            captureMs = pendingCaptureMs;
           }
         }
       }
-      if (sendFrame(next)) {
+      if (sendFrame(next, captureMs)) {
         lastSent = next;
         lastSentMs = android.os.SystemClock.elapsedRealtime();
       }
     }
   }
 
-  private static boolean sendFrame(byte[] frame) {
+  private static boolean sendFrame(byte[] frame, long captureMs) {
     LocalSocket socket = new LocalSocket();
     try {
       socket.setSoTimeout(300);
       socket.connect(new LocalSocketAddress(SOCKET));
       OutputStream out = socket.getOutputStream();
-      byte[] pkt = new byte[8 + FRAME_LEN];
+      byte[] pkt = new byte[16 + FRAME_LEN];
       pkt[0] = 'S'; pkt[1] = 'L'; pkt[2] = 'N'; pkt[3] = '1';
-      pkt[4] = 0; pkt[5] = 0; pkt[6] = 0; pkt[7] = FRAME_LEN;
-      System.arraycopy(frame, 0, pkt, 8, FRAME_LEN);
+      pkt[4] = 0; pkt[5] = 0; pkt[6] = 0; pkt[7] = 89;
+      for (int i = 0; i < 8; i++) pkt[8 + i] = (byte)(captureMs >>> (56 - 8 * i));
+      System.arraycopy(frame, 0, pkt, 16, FRAME_LEN);
       out.write(pkt);
       out.flush();
       return true;

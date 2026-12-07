@@ -147,6 +147,11 @@ public final class GuidanceSession {
                     stockIdleLanes = null;
                     stockIdleLaneAtMs = -1L;
                 }
+                else if (state == 5) {
+                    phoneRouteStartedAtMs = clock.nowMs();
+                    stockIdleLanes = null;
+                    stockIdleLaneAtMs = -1L;
+                }
                 phoneRoute = true;
             }
             else if (state != STATE_LOCATING && state != 5) phoneRoute = false;

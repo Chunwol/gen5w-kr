@@ -422,9 +422,10 @@ public class HafMapReaderTest {
             RoadGraphSource.EdgeMatch rgSnap = rgHaf.snap(rgPose, 25.0, 40.0);
             check(rgSnap != null && rgSnap.laneCount == 4 && rgSnap.laneAngles != null
                     && rgSnap.laneAngles.length == 4
-                    && rgSnap.laneAngles[0].length == 1 && rgSnap.laneAngles[0][0] == -90
+                    && rgSnap.laneAngles[0].length == 2 && rgSnap.laneAngles[0][0] == -90 && rgSnap.laneAngles[0][1] == 45
                     && rgSnap.laneAngles[3].length == 2 && rgSnap.laneAngles[3][1] == 90,
-                    "HAF RGFrame GetLaneInfo decoded 4 arterial lanes & filtered bus-only 0x1011");
+                    "HAF RGFrame stock lanes count=" + (rgSnap == null ? -1 : rgSnap.laneCount)
+                            + " values=" + (rgSnap == null || rgSnap.laneAngles == null ? "null" : java.util.Arrays.deepToString(rgSnap.laneAngles)));
             HudMapMatcher rgMatcher = new HudMapMatcher(rgHaf);
             HudMapMatcher.MatchResult rgRes = rgMatcher.match(rgPose, rightTurn, 0x43, 222L, 1200L);
             check(rgRes.confident && rgRes.synthesizedLanes != null
@@ -475,11 +476,12 @@ public class HafMapReaderTest {
             bbTrim.putInt(bp, 0x02000000 | 0x0e0); // lanes3..5 0 (bits 7,6,5)
             bbTrim.putInt(bp + 4, 0); bbTrim.putShort(bp + 8, (short) 1);
             int[][] trimmedLanes = HafMapReader.decodeRgLanes(busTrimSec, 4, 0, 41100);
-            check(trimmedLanes != null && trimmedLanes.length == 5
-                    && trimmedLanes[0][0] == -90 && trimmedLanes[1][0] == -90
-                    && trimmedLanes[2][0] == 0 && trimmedLanes[3][0] == 0
-                    && trimmedLanes[4].length == 2 && trimmedLanes[4][0] == 90 && trimmedLanes[4][1] == 0,
-                    "leading empty bus-only lane trimmed to 5 passenger lanes");
+            check(trimmedLanes != null && trimmedLanes.length == 6
+                    && trimmedLanes[0].length == 0
+                    && trimmedLanes[1].length == 1 && trimmedLanes[1][0] == -90
+                    && trimmedLanes[2].length == 1 && trimmedLanes[2][0] == -90
+                    && trimmedLanes[5].length == 2 && trimmedLanes[5][0] == 90 && trimmedLanes[5][1] == 0,
+                    "stock GetLaneInfo preserves bus-only lane position");
 
             // (c) Interior empty-lane gap fails closed cleanly
             byte[] holeSec = new byte[4 + 6 + 4 + 10 + 10];
@@ -489,8 +491,9 @@ public class HafMapReaderTest {
             hb.putInt(4 + 6, 0x2192); // baseLanes=3, left=2, right=2, recCnt=2
             hb.putInt(14, 0x02000000 | 0x400); hb.putInt(18, 0); hb.putShort(22, (short) 1); // lane0
             hb.putInt(24, 0x02000000 | (45 << 12) | 0x100); hb.putInt(28, 0); hb.putShort(32, (short) 3); // lane2 (gap at lane1)
-            check(HafMapReader.decodeRgLanes(holeSec, 4, 0, 41100) == null,
-                    "interior empty-lane gap fails closed");
+            int[][] holeLanes = HafMapReader.decodeRgLanes(holeSec, 4, 0, 41100);
+            check(holeLanes != null && holeLanes.length == 3 && holeLanes[1].length == 0,
+                    "stock GetLaneInfo preserves interior empty-lane position");
 
             haf.close();
             System.out.println("PASS HafMapReaderTest");

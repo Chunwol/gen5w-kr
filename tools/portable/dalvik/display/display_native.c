@@ -220,7 +220,7 @@ static THUMB int setup(void *session,DPRef request,DPRef *response) {
     gen=owner.generation;
     pthread_mutex_unlock(&owner.mutex);
     int changed_ok=0,beg_ok=0;
-    if (dyn && !rc && resp_ok && views==1) {
+    if (dyn && !rc && resp_ok && views==1 && has_uuid) {
         DPRef changed=dp_cf_setup(c,request,*response);
         if (changed) {
             changed_ok=1;

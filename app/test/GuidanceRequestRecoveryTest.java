@@ -38,6 +38,14 @@ public final class GuidanceRequestRecoveryTest {
   ck(q.isRestartPending(5),"fixture final recovery Stop");
   again.invoke(q,5L);GuidanceRequest.Step resumed=q.step(5,b);
   ck(!resumed.done&&resumed.nextDelayMs==GuidanceRequest.RETRY_BACKOFF_MS[0],"fresh auth preserves Start obligation and renews bounded discovery budget");
+  q=new GuidanceRequest();
+  GuidanceRequest.Backend plain=new GuidanceRequest.Backend() {
+   public int count(){return 1;} public int components(int[] i,String[] n){i[0]=1;n[0]="RouteGuidanceComponent0";return 1;}
+   public int componentId(String n){return 1;} public boolean canonicalFallbackAllowed(){return true;}
+   public boolean start(String[] n){return true;}
+  };
+  q.step(6,plain); q.step(6,plain); q.confirmData(6); GuidanceRequest.Step plainRetry=q.step(6,plain);
+  ck(plainRetry.nextDelayMs==GuidanceRequest.STOP_TO_START_DELAY_MS,"non-StopBackend must not loop forever before Start");
   System.out.println("PASS route recovery: confirmation during Stop/Start, rejected restart, no extra Stop");
  }
 }

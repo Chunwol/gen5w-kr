@@ -144,8 +144,11 @@ public final class GuidanceRequest {
             // notification, rejected Start or exception must not abandon it.
             if (lastNames == null) return new Step(false, DISCOVERY_RETRY_MS, retryCount);
             if (!stopAccepted) {
-                if (!(backend instanceof StopBackend) || !((StopBackend) backend).stop(lastNames))
+                if (!(backend instanceof StopBackend)) {
+                    stopAccepted = true;
+                } else if (!((StopBackend) backend).stop(lastNames)) {
                     return new Step(false, DISCOVERY_RETRY_MS, retryCount);
+                }
                 stopAccepted = true;
                 return new Step(false, STOP_TO_START_DELAY_MS, retryCount);
             }

@@ -20,12 +20,13 @@ FILES={
  public static boolean bindSurface(Object s,long e){return true;}public static int poll(){return 0;}}
 ''',
 'kr/gen5w/portable/Hook.java':'''package kr.gen5w.portable;public class Hook {
- public static int creates,deletes;public static boolean explode;public static Object main,legacy;
+ public static int creates,deletes;public static boolean explode,probe,probeDelete;public static boolean lifecycleRan;public static Object main,legacy;
  public static Object original(int h,Object receiver,Object[] args)throws Throwable {
  if(h==1){creates++;Config cfg=((Owner)receiver).aj;
  main=DipoDisplayBindings.screen(cfg,cfg.mW());legacy=DipoDisplayBindings.screen(cfg,cfg.mW());
+ if(probe){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}
  if(explode)throw new Exception("original create failure");return true;}
- if(h==2){deletes++;return "OK";}throw new AssertionError();}}
+ if(h==2){deletes++;if(probeDelete){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}return "OK";}throw new AssertionError();}}
 ''',
 'kr/gen5w/portable/BindingTest.java':'''package kr.gen5w.portable;
  enum Screen {VideoStream_1280x720_30fps,VideoStream_1280x720_60fps,VideoStream_1920x720_30fps,VideoStream_1920x720_60fps,VideoStream_CustomResolution;}
@@ -49,21 +50,29 @@ FILES={
  Owner o=new Owner();DisplayNative.status=0;
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_60fps,"declined install preserves stock Create");
  DisplayNative.status=1;
+ Hook.probe=true; Hook.lifecycleRan=false; Owner probed=new Owner();
+ ck(DipoDisplayBindings.create(probed,1)&&Hook.lifecycleRan,"OEM Create must not hold lifecycle lock");
+ Hook.probe=false;
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps,
  "split create preserves stock enum for touch compatibility");
  ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"no global config or enum override outside Create scope");
- java.lang.reflect.Field f=Owner.class.getDeclaredField("al");f.setAccessible(true);Object svc=f.get(o);
+ Owner nativeOwner=new Owner();nativeOwner.aj.w=1920;nativeOwner.aj.value=Screen.VideoStream_1920x720_60fps;
+ ck(DipoDisplayBindings.create(nativeOwner,1),"full-width create installs native lease");
+ java.lang.reflect.Field f=Owner.class.getDeclaredField("al");f.setAccessible(true);Object svc=f.get(nativeOwner);
  DisplayNative.canDelete=false;
  ck(DipoDisplayBindings.delete(svc,2)==Return.NOT_READY&&Hook.deletes==0&&DisplayNative.after==0,"live native lease refuses Delete without calling OEM or clearing records");
  DisplayNative.canDelete=true;DisplayNative.before=0;
- ck("OK".equals(DipoDisplayBindings.delete(svc,2))&&DisplayNative.before==1&&DisplayNative.after==1,"verified delete clears native callback records AFTER original");
+ Hook.probeDelete=true; Hook.lifecycleRan=false;
+ ck("OK".equals(DipoDisplayBindings.delete(svc,2))&&Hook.lifecycleRan&&DisplayNative.before==1&&DisplayNative.after==1,"OEM Delete must not hold lifecycle lock");
+ Hook.probeDelete=false; DisplayNative.before=0;
+ ck("OK".equals(DipoDisplayBindings.delete(svc,2))&&Hook.deletes==2,"second Delete keeps stock call ordering");
  o.aj.value=Screen.VideoStream_1280x720_30fps;
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_30fps,"split 30fps stock enum is preserved");
  Hook.explode=true;try{DipoDisplayBindings.create(o,1);throw new AssertionError();}catch(Exception expected){}
  ck(DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"throwing original cannot leak create scope");Hook.explode=false;
  int count=Hook.creates;o.aj.value=Screen.VideoStream_CustomResolution;
  ck(!DipoDisplayBindings.create(o,1)&&Hook.creates==count,"installed native cannot fall through to incompatible stock canvas");
- o.aj.value=Screen.VideoStream_1280x720_60fps;DisplayNative.status=-1;
+ o.aj.w=1920;o.aj.value=Screen.VideoStream_1920x720_60fps;DisplayNative.status=-1;
  ck(!DipoDisplayBindings.create(o,1)&&Hook.creates==count,"unsafe partial installation aborts Create");
  System.out.println("PASS create boundaries: main-only enum/FPS, stock decline, unsafe abort, scoped cleanup, delete order");}}
 '''}

@@ -67,7 +67,7 @@ def main():
   sent,calls=execute(image,base,0x8008);assert not sent and not calls
   for mtyp in (0x800a,0x8012):
    mpayload=b'\x08\x00'
-   sent,calls=execute(image,base,mtyp,mpayload,media=True);assert b''.join(sent)==b'GAN1'+struct.pack('>II',mtyp,len(mpayload))+mpayload
+   sent,calls=execute(image,base,mtyp,mpayload,media=True);assert not sent and not calls
   sent,calls=execute(image,base,0x80ff,media=True);assert not sent and not calls
   for status in range(5):
    sent,calls=execute(image,base,status,status=True)

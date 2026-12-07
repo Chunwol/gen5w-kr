@@ -55,7 +55,7 @@ final class VehiclePoseTracker {
                         last.hasAccuracy() ? last.getAccuracy() : Float.NaN,
                         last.getElapsedRealtimeNanos() > 0L
                                 ? last.getElapsedRealtimeNanos() / 1000000L
-                                : SystemClock.elapsedRealtime());
+                                : -1L);
             }
             locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER, GPS_MIN_TIME_MS, 0f, listener, looper);

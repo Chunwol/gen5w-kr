@@ -82,6 +82,11 @@ FILES.update({
  System.out.println("PASS UI bindings: partial rollback, Surface/layout callbacks, cancel wrapper, no timer multiplication, pause cleanup");}}
 ''',
 })
+# Managed UI probes need a supported 1920x720 create; 1280 remains covered by
+# portable_display_bindings.py as the stock passthrough contract.
+FILES['kr/gen5w/portable/BindingTest.java'] = FILES['kr/gen5w/portable/BindingTest.java'].replace(
+    'public int w=1280;public Screen value=Screen.VideoStream_1280x720_60fps;',
+    'public int w=1920;public Screen value=Screen.VideoStream_1920x720_60fps;')
 FILES['kr/gen5w/portable/DisplayNative.java']=FILES['kr/gen5w/portable/DisplayNative.java'].replace(
  'public static int status=1',
  'public static int legacy;public static long[] state;public static int prepareLegacy(){legacy++;return 1;}public static int status=1').replace(
@@ -174,6 +179,14 @@ FILES['kr/gen5w/portable/PanelRoundTripTest.java']='''package kr.gen5w.portable;
  System.out.println("PASS INFO split/full/split/full with fixed decor and no native rebind loop");
  }}
 '''
+
+# 1280x720 is an explicit stock passthrough at create(); managed lifecycle
+# probes use the proven 1920x720 path before exercising split transitions.
+for _name in ('kr/gen5w/portable/UiTest.java', 'kr/gen5w/portable/GestureTest.java',
+              'kr/gen5w/portable/NonDestructiveTest.java', 'kr/gen5w/portable/PanelRoundTripTest.java'):
+    FILES[_name] = FILES[_name].replace(
+        'Owner owner=new Owner();DipoDisplayBindings.create(owner,1);',
+        'Owner owner=new Owner();owner.aj.w=1920;DipoDisplayBindings.create(owner,1);')
 
 with tempfile.TemporaryDirectory(prefix='gen5w-ui-bindings-') as temp:
  directory=Path(temp);sources=[]

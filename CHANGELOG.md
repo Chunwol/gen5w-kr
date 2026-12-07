@@ -1,12 +1,20 @@
 # 변경 내역
 
+## 0.3.117 (2026-12-06, 후보·실차 미검증)
+
+- DiPO `create/delete`에서 OEM 호출을 lifecycle lock 밖으로 이동하고 세대 ticket으로 예약·완료 상태를 보호해 장시간 OEM 호출이 다른 화면 lifecycle을 막지 않도록 수정했습니다. 기존 stock enum/FPS·delete 순서와 예외 전달은 유지합니다.
+- V039 Android Auto `NavigationStatus.init`에서 stock `IMAGE` 광고를 `ENUM`으로 바꾸는 seam을 유지했습니다. 광고를 여는 GPM ODEX patch는 유지하되, `GpmNaviTBTManager`의 TBT/sub/trap/alive/operation cluster writes는 exact-method hook으로 억제하고 `NavigationStatus` legacy callbacks를 CoreService로 전달해 CoreService를 AA cluster single writer로 만들었습니다.
+- HMG-API `AaTurns`와 stock/HUD evidence에 맞춰 AA가 자체 `updateTBTTrapInfo` reset을 보내지 않도록 했습니다. trap은 stock navigation의 speed-limit/sign/bar 데이터 영역으로 남기며, AA 종료·native focus 복귀·disconnect는 CoreService가 표시를 비우고 stock navigation에 ownership을 돌려줍니다.
+- HAF/AA 아이콘·차선·stale SLN1·reroute/reset 경계를 순정 근거에 맞춰 보정하고, 1280 split은 순정 경로로 통과시켰습니다. 비순정 Stop backend 무한 재시도와 default-off display hook 설치를 제거했습니다.
+- AA 동적 INFO resize, M9 focus clear, 0x8009 capability advertisement, guide-distance 공식, Kakao 원인은 실차/프로토콜 근거 부족으로 안전 동작을 유지합니다. 차량 검증은 아직 대기 중입니다.
+- V039 VM(1 vCPU): 설치 성공(패치 99개 검증). 설치 후 재부팅에서 system_server 지연 → OEM `android_reset`이 관찰됐으나, 실차에서 정상인 0.3.115도 같은 VM에서 동일하게 재현되어 VM 속도 한계로 분류했습니다. 실차 부팅은 별도 확인이 필요합니다.
+
 ## 0.3.116 (2026-12-06, 후보·실차 미검증)
 
 - V039 stock HAF one-way 방향, parcel 계층/seam·RG 차선 경계와 map-match 예외/정확도 검사를 보강하고, map-derived HUD sideStreet/direction/lanes는 일치·신선한 pose일 때만 전송하도록 fail-closed 처리했습니다.
 - CarPlay/AA 차선 렌더 순서와 SLN1 stock idle lane UID·epoch·clear 처리를 수정하고, AA 빈 lane 덮어쓰기·합성 exitAngle을 제거했습니다. AA roundabout/ferry 및 큰 lane/step 입력은 stock 근거 범위 안에서 보존·절단합니다.
 - CarPlay consent는 검토된 무선 팝업만 자동 처리하고, touch reflection 실패는 순정 경로로 폴백하며, split video는 순정 enum을 유지합니다. 0x800A/0x8012는 GAN1 TBT 소켓으로 전달하지 않습니다.
 - 실차에서 Naver Map·Kakao Navi·Tmap의 CarPlay(iAP2)/Android Auto HUD·lane·touch 결과는 아직 검증하지 않았습니다.
-- 리뷰 수정 중 순정 근거와 어긋난 두 변경은 되돌림: AA 길안내 수신을 켜는 GPM ODEX 패치는 유지하고, AA 회전 갱신마다 순정 GPM과 같은 `updateTBTTrapInfo` 초기화를 보냄(`GpmNaviTBTManager.java:529-532`).
 
 ## 0.3.115
 

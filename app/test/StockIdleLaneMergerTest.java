@@ -56,6 +56,9 @@ public class StockIdleLaneMergerTest {
     public static void main(String[] args) {
         check(!StockIdleLaneMerger.isValidStockIdleFrame(null), "null invalid");
         check(StockIdleLaneMerger.isValidStockIdleFrame(LaneFrame.clear()), "empty 0xF1 clear valid");
+        check(java.util.Arrays.equals(StockIdleLaneMerger.preferredDirections(0x61, null), new int[]{1}), "stock straight icon uses straight lane");
+        check(java.util.Arrays.equals(StockIdleLaneMerger.preferredDirections(0xad, null), new int[]{2, 3, 1}), "stock fork-right lane order");
+        check(java.util.Arrays.equals(StockIdleLaneMerger.preferredDirections(0xae, null), new int[]{8, 7, 1}), "stock fork-left lane order");
 
         // Construct a 3-lane passive stock 0xF1 frame: [straight, straight|right, right]
         byte[] stock = StockIdleLaneMerger.encodeMulti(

@@ -160,6 +160,7 @@ public final class CoreService extends Service {
                             cpStockNear = false;
                             cpNearManeuverKey = key;
                             cpNearGuideDist = 0L;
+                            lastMapMatchedLanes = null;
                         }
                         boolean wasNear = cpStockNear;
                         frame = StockTurn.build(maneuver, icon, meters, cpStockNear);
@@ -980,6 +981,8 @@ public final class CoreService extends Service {
         aaTunnelWant = false;
         aaTunnelDist = -1L;
         aaPhoneLaneAtMs = -1L;
+        lastStockIdleLane = null;
+        lastStockIdleLaneMs = -1L;
         lastMapMatchedLanes = null;
     }
 
@@ -1153,13 +1156,7 @@ public final class CoreService extends Service {
                 || base.displayType == StockTurn.DISPLAY_ROTARY_CW;
         boolean underpassType = base.displayType == StockTurn.DISPLAY_UNDERPASS_LEFT
                 || base.displayType == StockTurn.DISPLAY_UNDERPASS_RIGHT;
-        boolean mapEligible = junctionType || underpassType
-                || base.displayType == StockTurn.DISPLAY_EXP_EXIT_LEFT
-                || base.displayType == StockTurn.DISPLAY_EXP_EXIT_RIGHT
-                || base.displayType == StockTurn.DISPLAY_UTURN
-                || (base.displayType >= 0xa0 && base.displayType <= 0xa3)
-                || base.displayType == StockTurn.DISPLAY_OVERPASS_LEFT
-                || base.displayType == StockTurn.DISPLAY_OVERPASS_RIGHT;
+        boolean mapEligible = junctionType || underpassType;
         if (!mapEligible) { lastMapMatchedLanes = null; return base; }
         long t = now();
         String poseLine = poseTracker.pollPoseLogLine(t);
@@ -1178,6 +1175,7 @@ public final class CoreService extends Service {
         if (underpassType) {
             if (mapMatchEnabled && res.confident && res.exitTunnel) {
                 writeDebugLog("MAPMATCH[" + tag + "]: tunnel_upgrade " + res.diagnostic);
+                lastMapMatchedLanes = null;
                 return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.UNDERPASS_ENTRY_LC), 0, 0, StockTurn.COMBI_NONE, true);
             }
             lastMapMatchedLanes = null;
@@ -1266,8 +1264,6 @@ public final class CoreService extends Service {
                 cluster.updateTPCrossroadName(crossroadName(cross));
                 lastCrossroadSent = cross;
             }
-            // Stock GPM GpmNaviTBTManager.java:529-532, navigation/a.java:51,63,71,82,94: reset after each AA turn update.
-            cluster.updateTBTTrapInfo(-1, -1, 3, -1, 0, 0, 0, 0, 15, 65535, 3, 100, 255, 15, 3, 3, 15);
             if (!syncAaTunnel(tunnel, dist)) return;
             boolean stockIdleFresh = stockIdleLaneEnabled && lastStockIdleLaneMs >= 0L
                     && (now() - lastStockIdleLaneMs) < 5000L;
@@ -1549,6 +1545,10 @@ public final class CoreService extends Service {
             aaPhoneLaneAtMs = now();
             aaRoute.updateLanes(aaLanes, aaPhoneLaneAtMs);
             writeAaLanes(aaLanes);
+        } else if (aaRoute.lanes() != null && !java.util.Arrays.equals(aaRoute.lanes(), LaneFrame.clear())) {
+            aaPhoneLaneAtMs = -1L;
+            aaRoute.updateLanes(LaneFrame.clear(), now());
+            writeAaLanes(LaneFrame.clear());
         }
     }
 
@@ -1600,16 +1600,28 @@ public final class CoreService extends Service {
                 java.io.DataInputStream din = new java.io.DataInputStream(input);
                 din.readInt(); // consume "SLN1"
                 int msgLen = din.readInt();
-                if (msgLen != StockIdleLaneMerger.FRAME_LEN) return;
+                if (msgLen != StockIdleLaneMerger.FRAME_LEN && msgLen != 89) return;
+                final long captureMs;
+                if (msgLen == 89) {
+                    captureMs = din.readLong();
+                    if (captureMs < 0L) return;
+                } else {
+                    captureMs = -1L;
+                }
                 final byte[] frame = new byte[StockIdleLaneMerger.FRAME_LEN];
                 din.readFully(frame);
                 if (!StockIdleLaneMerger.isValidStockIdleFrame(frame)) return;
                 io.post(new Runnable() {
                     public void run() {
                         if (!stockIdleLaneEnabled) return;
-                        long t = now();
-                        lastStockIdleLane = frame;
-                        lastStockIdleLaneMs = t;
+                        long t = captureMs >= 0L ? captureMs : now();
+                        if ((frame[1] & 0xff) == 0) {
+                            lastStockIdleLane = null;
+                            lastStockIdleLaneMs = -1L;
+                        } else {
+                            lastStockIdleLane = frame;
+                            lastStockIdleLaneMs = t;
+                        }
                         if (session != null && session.hasPhoneRoute()) {
                             session.onStockIdleLane(frame, t);
                         } else if (isAaGuidanceActive() && refreshOwnership()

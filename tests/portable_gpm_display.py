@@ -4,6 +4,20 @@ import subprocess
 import repo_tmp as tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+GPM_ADAPTERS = (ROOT / 'tools/portable/adapters/src/kr/gen5w/portable/GpmAdapters.java').read_text(encoding='utf-8')
+assert 'NavigationStatus' in GPM_ADAPTERS and '"IMAGE"' in GPM_ADAPTERS and '"ENUM"' in GPM_ADAPTERS, 'GPM IMAGE to ENUM seam missing'
+CORE_SERVICE = (ROOT / 'app/src/kr/gen5w/core/CoreService.java').read_text(encoding='utf-8')
+# Stock evidence: HKMC_GPM/GpmNaviTBTManager.java:329, 502-526 and :529
+# write TBT/trap/alive/operation fields.  The patched GPM is retained only to
+# construct NavigationStatus; its overlapping writer is suppressed in the
+# process-local adapter, leaving CoreService as the single writer.
+assert 'STOCK_GPM_OWNS_AA_TBT' not in CORE_SERVICE, 'C5 must not model stock GPM as the owner'
+assert 'updateTBTTrapInfo' not in CORE_SERVICE, 'AA must not reset stock trap data'
+assert 'attachGpmNavigationWriterGuard' in GPM_ADAPTERS
+assert 'suppressGpmClusterWriter' in GPM_ADAPTERS
+assert 'navigationNextTurnCallback' in GPM_ADAPTERS
+assert 'navigationNextTurnDistanceCallback' in GPM_ADAPTERS
+assert 'navigationStatusCallback' in GPM_ADAPTERS
 
 STUBS = {
     'android/content/ComponentName.java': '''package android.content;
@@ -17,6 +31,10 @@ public class ComponentName {
 public class Intent {
     public ComponentName component;
     public Intent(String a) {}
+    public Intent setPackage(String p) { return this; }
+    public Intent putExtra(String k, boolean v) { return this; }
+    public Intent putExtra(String k, int v) { return this; }
+    public Intent putExtra(String k, String v) { return this; }
     public ComponentName getComponent() { return component; }
     public int getIntExtra(String k, int d) { return d; }
     public Object getParcelableExtra(String k) { return null; }
@@ -26,6 +44,7 @@ public class Context {
     public String getPackageName() { return "com.google.android.projection.sink"; }
     public ClassLoader getClassLoader() { return getClass().getClassLoader(); }
     public ComponentName startService(Intent i) { return null; }
+    public void sendBroadcast(Intent i) {}
 }''',
     'android/content/ContextWrapper.java': '''package android.content;
 public class ContextWrapper extends Context {

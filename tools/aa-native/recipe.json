@@ -1,16 +1,16 @@
 {
   "id": "aa-modern-v039-1",
   "original_sha256": "eff8c509b0534950b5e7eeac9e4505e3ab92eb5e4cace27371c254281baa2840",
-  "patched_sha256": "bc79bbc848a537ffa4aaa0cf403e0066d83db1ce52524b2613dce50a104c99a5",
+  "patched_sha256": "3091fff5beef727e9f868d37a554aeeb9430a67d937389fdce9f70533bdfe612",
   "original_size": 1837108,
-  "output_size": 1852928,
+  "output_size": 1852908,
   "segment": 1851392,
   "payload_address": 1852416,
   "symbols": {
-    "_DYNAMIC": 1852928,
+    "_DYNAMIC": 1852908,
     "aa_media_route": 1852808,
     "aa_route": 1852500,
-    "aa_status": 1852846,
+    "aa_status": 1852826,
     "continuation": 1852452,
     "emit": 1852536,
     "media_continuation": 1852492,
@@ -51,8 +51,8 @@
     },
     {
       "offset": 1852416,
-      "length": 512,
-      "sha256": "1e6f4eeaab5668c5b654705958b51e9ea10246ead5d241a8a1c614f5375dd290"
+      "length": 492,
+      "sha256": "f6a18125cd3fd0841344b20990c802aafadaefa923e66b213d2290c7fb2e359d"
     }
   ]
 }

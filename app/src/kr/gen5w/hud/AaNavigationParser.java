@@ -56,11 +56,11 @@ public final class AaNavigationParser {
     int refined=ClusterIcon.refineManeuver(base,maneuver.afterRoad,maneuver.desc);
     return refined!=base?refined:(aaType==25?FORK_LEFT:FORK_RIGHT);
    }
-   if(aaType>=32 && aaType<=35)return roundaboutIcon(aaType,roundaboutAngle);
+   if((aaType>=32 && aaType<=35) || (aaType>=43 && aaType<=46))return roundaboutIcon(aaType,roundaboutAngle);
    return ClusterIcon.of(maneuver);
   }
   /** Roundabout entry/exit steps that carry no exit of their own. */
-  public boolean roundaboutContinuation(){return aaType==30 || aaType==31;}
+  public boolean roundaboutContinuation(){return (aaType>=30 && aaType<=31) || (aaType>=43 && aaType<=46);}
   public boolean roundaboutWithExit(){return aaType>=32 && aaType<=35;}
   public byte[] laneFrame(){return LaneFrame.encode(lanes,icon());}
  }
@@ -74,7 +74,7 @@ public final class AaNavigationParser {
     else if(id==0x8006 && t==10){if(out.steps.size()<16)out.steps.add(step(r.child()));else r.skip(t);}
     else if(id==0x8006 && t==18)out.destination=text(r.child());
     else if(id==0x8007 && t==10){Reader s=r.child();while(s.more()){int st=s.tag();if(st==10)out.distanceMeters=distance(s.child());else s.skip(st);}}
-    else if(id==0x8007 && t==18){out.destinationDistanceMeters=distance(r.child());}
+    else if(id==0x8007 && t==18){Reader d=r.child();while(d.more()){int dt=d.tag();if(dt==10)out.destinationDistanceMeters=distance(d.child());else d.skip(dt);}}
     else if(id==0x8007 && t==26)out.currentRoad=text(r.child());
    else r.skip(t);
   }
@@ -126,7 +126,7 @@ public final class AaNavigationParser {
    case 27:case 28:case 29:m.type=3;break;
    // ROUNDABOUT_ENTER/EXIT without an exit: straight ahead unless a previous exit is kept.
     case 30:case 31:m.type=3;break;
-    case 38:case 47:case 48:case 49:case 50:m.type=37;break;
+    case 38:case 47:case 48:case 49:case 50:m.type=15;break;
     case 43:case 44:case 45:case 46:
      m.type=3;m.junctionType=1;m.drivingSide=(s.aaType==43||s.aaType==44)?1:0;
      m.roundaboutExit=s.roundaboutExit;
