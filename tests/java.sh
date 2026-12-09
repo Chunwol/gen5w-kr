@@ -87,5 +87,6 @@ java -cp "$work" CompactMapPackReaderTest
 java -cp "$work" HafMapReaderTest
 java -cp "$work" HafAipCameraReaderTest
 java -cp "$work" HudMapMatcherTest
+java -cp "$work" CameraFrameTest
 
 java -cp "$work" GuidanceRequestRecoveryTest

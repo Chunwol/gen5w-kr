@@ -1,4 +1,4 @@
-Gen5W KR 차량 시험판 0.3.123 (versionCode 58)
+Gen5W KR 차량 시험판 0.3.124 (versionCode 59)
 실차 및 실제 iPhone 검증 전입니다. 호스트 시험 통과와 실차 성공은 별도입니다.
 
 이번 수정

@@ -13,10 +13,12 @@ import java.lang.reflect.Modifier;
 /** App-local adapter for com.mnsoft.navi: suppresses idle stock TBT overwrites while phone guidance is active. */
 public final class NaviAdapters {
   static final String ACTION_PHONE_GUIDING = "kr.gen5w.action.PHONE_GUIDING";
+  static final String ACTION_CAMERA = "kr.gen5w.action.CAMERA";
   static final String PERM_HUD_INPUT = "kr.gen5w.permission.HUD_INPUT";
   static final long LEASE_MS = 15000L;
   private static final long TRAP_BAR_MAX_AGE_MS = 5000L;
   private static final long MAX_CLOCK_SKEW_MS = 1000L;
+  private static final long CAMERA_MAX_AGE_MS = 3000L;
 
   // Strict lock ordering: always acquire OUTPUT_LOCK before STATE_LOCK; never hold STATE_LOCK across Hook.original().
   private static final Object OUTPUT_LOCK = new Object();
@@ -40,6 +42,10 @@ public final class NaviAdapters {
   private static long guidingUntilMs;
   private static int phoneBarGraphLevel;
   private static long phoneBarAtMs;
+  // Safety-camera lease from the core (see CameraFrame): speedInfoType, cameraSafetyAlert, speedLimit, overSpeed.
+  private static long cameraAtMs;
+  private static int[] cameraValues;
+  private static int lastTrapEmittedCamSig;
   private static Object lastTrapStockCopy;
   private static int lastTrapStockBar = Integer.MIN_VALUE;
   private static Object lastTrapReceiver;
@@ -187,6 +193,59 @@ public final class NaviAdapters {
       }
     }
     if (resendNeeded) scheduleTrapResend();
+  }
+
+  static void setCamera(boolean active, long sentAtMs, int spd, int alert, int limit, int over) {
+    long now = SystemClock.elapsedRealtime();
+    boolean changed;
+    synchronized (STATE_LOCK) {
+      if (sentAtMs < 0L || sentAtMs > now + MAX_CLOCK_SKEW_MS) return;
+      if (cameraAtMs > 0L && sentAtMs < cameraAtMs) return;
+      int[] next = !active || spd < 1 || spd > 8 || alert < 0 || limit < 0 || limit > 255 || over < 0 || over > 1
+          ? null : new int[] {spd, alert, limit, over};
+      changed = !java.util.Arrays.equals(next, cameraValues);
+      cameraValues = next;
+      cameraAtMs = sentAtMs;
+    }
+    if (changed) scheduleTrapResend();
+  }
+
+  /** Fresh camera values, or null (stock navigation active, no lease, or lease older than CAMERA_MAX_AGE_MS). */
+  private static int[] freshCameraLocked() {
+    if (stockActive || cameraValues == null) return null;
+    return SystemClock.elapsedRealtime() - cameraAtMs < CAMERA_MAX_AGE_MS ? cameraValues : null;
+  }
+
+  private static int trapInt(Object o, String name) throws Exception {
+    java.lang.reflect.Field f = o.getClass().getDeclaredField(name);
+    f.setAccessible(true);
+    return f.getInt(o);
+  }
+
+  private static void setTrapInt(Object o, String name, int v) throws Exception {
+    java.lang.reflect.Field f = o.getClass().getDeclaredField(name);
+    f.setAccessible(true);
+    f.setInt(o, v);
+  }
+
+  /** Writes the camera into the outgoing copy only over a stock IDLE frame (no camera, road limit or warning in it).
+   * Returns a non-zero signature when applied, 0 otherwise. */
+  private static int applyCamera(Object out, Object stock, int[] cam) {
+    if (cam == null) return 0;
+    try {
+      if (trapInt(stock, "cameraSafetyAlert") != 0 || trapInt(stock, "speedInfoType") != 0
+          || trapInt(stock, "nonSpeed") != 0 || trapInt(stock, "warningZone") != 0
+          || trapInt(stock, "warningZone2") != 0 || trapInt(stock, "warningZone3") != 0
+          || trapInt(stock, "warningZone4") != 0 || trapInt(stock, "curveWarning") != 0) return 0;
+      setTrapInt(out, "speedInfoType", cam[0]);
+      setTrapInt(out, "cameraSafetyAlert", cam[1]);
+      setTrapInt(out, "speedLimit", cam[2]);
+      setTrapInt(out, "speedLimitUnit", 1);
+      setTrapInt(out, "overSpeedAlarm", cam[3]);
+      return (((cam[0] * 31 + cam[1]) * 31 + cam[2]) * 31 + cam[3]) * 2 + 1;
+    } catch (Throwable ignored) {
+      return 0;
+    }
   }
 
   public static synchronized boolean install(Context context) throws Throwable {
@@ -354,8 +413,17 @@ public final class NaviAdapters {
                       intent.getLongExtra("ts", -1L),
                       intent.getIntExtra("bar", 0));
                 }
+                if (intent != null && ACTION_CAMERA.equals(intent.getAction())) {
+                  setCamera(
+                      intent.getBooleanExtra("active", false),
+                      intent.getLongExtra("ts", -1L),
+                      intent.getIntExtra("spd", 0),
+                      intent.getIntExtra("alert", 0),
+                      intent.getIntExtra("limit", 0),
+                      intent.getIntExtra("over", 0));
+                }
               }
-            }, new IntentFilter(ACTION_PHONE_GUIDING), PERM_HUD_INPUT, null);
+            }, cameraAndPhoneFilter(), PERM_HUD_INPUT, null);
             registered = true;
           } catch (Throwable ignored) {
           } finally {
@@ -419,7 +487,7 @@ public final class NaviAdapters {
         if (displayType != 8 && displayType != 0) {
           // Stock navigation began an active route turn; immediately yield cluster control.
           stockActive = true;
-          restoreTrap = phoneBarAtMs > 0L || guidingUntilMs > 0L;
+          restoreTrap = phoneBarAtMs > 0L || guidingUntilMs > 0L || cameraValues != null;
           guidingUntilMs = 0L;
           phoneBarGraphLevel = 0;
           phoneBarAtMs = 0L;
@@ -442,6 +510,12 @@ public final class NaviAdapters {
       }
     }
     if (restoreTrap) scheduleTrapResend();
+  }
+
+  private static IntentFilter cameraAndPhoneFilter() {
+    IntentFilter filter = new IntentFilter(ACTION_PHONE_GUIDING);
+    filter.addAction(ACTION_CAMERA);
+    return filter;
   }
 
   private static Object cloneTrapInfo(Object src) throws Exception {
@@ -478,8 +552,12 @@ public final class NaviAdapters {
         }
         bar.setInt(outCopy, outBar);
         lastTrapEmittedBar = outBar;
+        int[] cam;
+        synchronized (STATE_LOCK) { cam = freshCameraLocked(); }
+        lastTrapEmittedCamSig = applyCamera(outCopy, stockCopy, cam);
         rawLog("updateTBTTrapInfoNew", info);
         if (outBar != stockBar) trapLog("OURS trapBar", outBar, stockBar);
+        if (lastTrapEmittedCamSig != 0) trapLog("OURS trapCamera", cam[2], cam[0]);
         originalStarted = true;
         Hook.original(handle, receiver, new Object[] {outCopy});
       }
@@ -514,16 +592,20 @@ public final class NaviAdapters {
     synchronized (OUTPUT_LOCK) {
       if (lastTrapReceiver == null || lastTrapHandle < 0 || lastTrapStockCopy == null) return;
       int targetBar;
+      int[] cam;
       synchronized (STATE_LOCK) {
         targetBar = isFreshPhoneBarLocked() ? phoneBarGraphLevel : lastTrapStockBar;
+        cam = freshCameraLocked();
       }
-      if (lastTrapEmittedBar == targetBar) return;
       try {
         Object outCopy = cloneTrapInfo(lastTrapStockCopy);
+        int camSig = applyCamera(outCopy, lastTrapStockCopy, cam);
+        if (lastTrapEmittedBar == targetBar && lastTrapEmittedCamSig == camSig) return;
         java.lang.reflect.Field bar = outCopy.getClass().getDeclaredField("barGraphLevel");
         bar.setAccessible(true);
         bar.setInt(outCopy, targetBar);
         lastTrapEmittedBar = targetBar;
+        lastTrapEmittedCamSig = camSig;
         trapLog("OURS trapBar", targetBar, lastTrapStockBar);
         Hook.original(lastTrapHandle, lastTrapReceiver, new Object[] {outCopy});
       } catch (Throwable ignored) { }

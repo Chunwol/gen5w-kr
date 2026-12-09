@@ -113,6 +113,41 @@ public class NaviTrapBarTest {
         check(propagated, "stock trap exception propagates unchanged");
         check(nc.trapThrows == 1, "failing stock trap call is not retried (calls=" + nc.trapThrows + ")");
 
+        // Safety camera lease: applied only over a stock IDLE frame, never over a stock camera/road limit.
+        android.os.SystemClock.nowMs = 20000L;
+        Intent cam = new Intent("kr.gen5w.action.CAMERA");
+        cam.activeExtra = true; cam.tsExtra = 20000L; cam.camSpd = 5; cam.camAlert = 3; cam.camLimit = 80; cam.camOver = 1;
+        NavigationCluster.NaviTbtTrapInfo idle = new NavigationCluster.NaviTbtTrapInfo();
+        idle.overSpeedAlarm = 3; idle.speedLimitUnit = 1; idle.displayCountry = 1;
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        int callsBefore = nc.trapCalls;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        check(nc.trapCalls == callsBefore + 1 && nc.lastTrapSpdInfo == 5 && nc.lastTrapCameraAlert == 3
+                && nc.lastTrapSpeedLimit == 80 && nc.lastTrapOver == 1 && nc.lastTrapUnit == 1,
+                "camera lease resends the idle frame with stock camera values");
+        check(idle.speedInfoType == 0 && idle.overSpeedAlarm == 3, "caller frame not mutated by camera");
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 5 && nc.lastTrapOver == 1, "next idle stock frame also carries the camera");
+        NavigationCluster.NaviTbtTrapInfo stockCam = new NavigationCluster.NaviTbtTrapInfo();
+        stockCam.speedInfoType = 1; stockCam.cameraSafetyAlert = 1; stockCam.speedLimit = 60; stockCam.overSpeedAlarm = 0;
+        Hook.call("updateTBTTrapInfoNew", nc, stockCam);
+        check(nc.lastTrapSpdInfo == 1 && nc.lastTrapSpeedLimit == 60, "stock camera frame is never overwritten");
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        // Clear restores the idle frame; a stale lease (>3 s) is ignored.
+        Intent camOff = new Intent("kr.gen5w.action.CAMERA");
+        camOff.activeExtra = false; camOff.tsExtra = 20100L;
+        c.registeredReceiver.onReceive(c, camOff);
+        awaitResend();
+        check(nc.lastTrapSpdInfo == 0 && nc.lastTrapOver == 3, "camera clear restores the stock idle frame");
+        cam.tsExtra = 20200L; android.os.SystemClock.nowMs = 20200L;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        check(nc.lastTrapSpdInfo == 5, "camera applied again");
+        android.os.SystemClock.nowMs = 23500L;
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 0, "camera lease older than 3 s expires");
+
         System.out.println("PASS navi trap bar runtime tests");
     }
 }

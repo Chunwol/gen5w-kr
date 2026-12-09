@@ -22,6 +22,7 @@ import com.tcc.iap2.IIap2Service;
 import com.tcc.iap2.Iap2ListenerInfo;
 import com.tcc.iap2.Iap2NotiMsg;
 import java.util.List;
+import kr.gen5w.hud.CameraFrame;
 import kr.gen5w.hud.ClusterIcon;
 import kr.gen5w.hud.AaRouteCache;
 import kr.gen5w.hud.GuidanceParser;
@@ -55,6 +56,7 @@ public final class CoreService extends Service {
     private static final String TAG = "Gen5wCore";
     private static final String PERM_HUD_INPUT = "kr.gen5w.permission.HUD_INPUT";
     private static final String ACTION_PHONE_GUIDING = "kr.gen5w.action.PHONE_GUIDING";
+    private static final String ACTION_CAMERA = "kr.gen5w.action.CAMERA";
     public static final String ACTION_HUD_PREFS_CHANGED = "kr.gen5w.action.HUD_PREFS_CHANGED";
     private static final long PHONE_GUIDING_RENEW_MS = 2000L;
     private static final long RETRY_MS = 5000;
@@ -1339,10 +1341,12 @@ public final class CoreService extends Service {
     private long now() { return android.os.SystemClock.elapsedRealtime(); }
 
     /**
-     * Shadow mode for the OEM camera layer: logs the nearest camera ahead (kind, id, limit, distance,
-     * bearing offset) about once a second while one is within 400 m. It writes nothing to the cluster
-     * and stores no coordinates; the stock warning channel stays untouched. The purpose is to compare
-     * these lines with the stock navi's warnings on the car before any output is built on them.
+     * Safety-camera output. The nearest camera ahead (stock TP layer) is turned into the stock trap-frame
+     * values by {@link CameraFrame} and sent to the wrapped com.mnsoft.navi, whose trap-frame hook writes
+     * them into the stock idle frame (speed limit, camera type, overspeed). It also logs the nearest camera
+     * (CAMERA_SHADOW) about once a second so the output can be compared with the stock warning on the car.
+     * A clear is sent once when no camera is in range; stock frames that already carry a camera are never
+     * overwritten (the hook checks that). No coordinates are stored or sent.
      */
     private void cameraShadow() {
         HafAipCameraReader cam = cameraReader;
@@ -1351,9 +1355,13 @@ public final class CoreService extends Service {
         long t = now();
         if (pose == null || t - pose.elapsedMs > 3000L || !pose.hasSpeed() || pose.speedMps < 2f) {
             cameraShadowId = Integer.MIN_VALUE;
+            sendCameraFrame(null);
             return;
         }
-        HafAipCameraReader.Ahead a = cam.nearestAhead(pose, 400.0, 30.0, 45.0);
+        HafAipCameraReader.Ahead a = cam.nearestAhead(pose, CameraFrame.MAX_START_DISTANCE_M, 30.0, 45.0);
+        CameraFrame.Out out = a == null ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
+                a.camera.speedKmh, a.distM, Math.round(pose.speedMps * 3.6f));
+        sendCameraFrame(out);
         if (a == null) {
             if (cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
             cameraShadowId = Integer.MIN_VALUE;
@@ -1365,7 +1373,39 @@ public final class CoreService extends Service {
         cameraShadowLogMs = t;
         writeDebugLog("CAMERA_SHADOW: grp=" + c.grp + " type=" + c.type + " sub=" + c.sub + " id=" + c.id
                 + " limit=" + c.speedKmh + " dist=" + (int) a.distM + " off=" + (int) a.bearingOffsetDeg
-                + " speed=" + (int) (pose.speedMps * 3.6f));
+                + " speed=" + (int) (pose.speedMps * 3.6f)
+                + (out == null ? " out=none" : " out=spd" + out.speedInfoType + "/alert" + out.cameraSafetyAlert
+                + "/over" + out.overSpeedAlarm));
+    }
+
+    private CameraFrame.Out lastCameraSent;
+    private long lastCameraSentMs = -1L;
+    private boolean cameraEverSent;
+
+    /** Lease for the navi-process hook: refreshed every tick while a camera is active, one clear afterwards. */
+    private void sendCameraFrame(CameraFrame.Out out) {
+        long t = now();
+        if (out == null && !cameraEverSent) return;
+        boolean same = out == null ? lastCameraSent == null : out.equals(lastCameraSent);
+        if (same && lastCameraSentMs >= 0 && t - lastCameraSentMs < 1000L) return;
+        if (same && out == null) return;
+        lastCameraSent = out;
+        lastCameraSentMs = t;
+        cameraEverSent = out != null || cameraEverSent;
+        if (out == null) cameraEverSent = false;
+        try {
+            Intent intent = new Intent(ACTION_CAMERA);
+            intent.setPackage("com.mnsoft.navi");
+            intent.putExtra("active", out != null);
+            if (out != null) {
+                intent.putExtra("spd", out.speedInfoType);
+                intent.putExtra("alert", out.cameraSafetyAlert);
+                intent.putExtra("limit", out.speedLimit);
+                intent.putExtra("over", out.overSpeedAlarm);
+            }
+            intent.putExtra("ts", t);
+            sendBroadcast(intent);
+        } catch (RuntimeException ignored) { }
     }
 
     /** Broadcast active phone guidance lease to wrapped com.mnsoft.navi on io thread. */
