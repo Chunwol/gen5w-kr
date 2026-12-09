@@ -60,6 +60,9 @@ public final class HudMapMatcher {
         }
     }
 
+    /** Looser angle error accepted when the phone angle has a single branch on its side. */
+    private static final double WIDE_UNIQUE_ERR_DEG = 60.0;
+
     private final RoadGraphSource[] sources;
 
     public HudMapMatcher(RoadGraphSource... sources) {
@@ -138,12 +141,36 @@ public final class HudMapMatcher {
             return MatchResult.fail("stale_no_branch:n=" + n);
         }
 
-        int[] relAngles = new int[n];
-        for (int i = 0; i < n; i++) {
-            relAngles[i] = VehiclePose.signedRelativeDeg(spokes.outgoingBearingsDeg[i], spokes.incomingHeadingDeg);
-        }
-
+        int[] relAngles = relativeAngles(spokes);
         int chosenIdx = pickExitSpoke(spokes, relAngles, maneuver, effectiveIcon);
+
+        // The first junction on the path can be a small connector or a one-way
+        // inbound link that has no spoke in the phone's turn direction.  The
+        // phone distance still covers the next junction, so look at up to two
+        // more branching nodes before giving up.  The same exit test applies
+        // there, and the distance error limit above bounds how far we look.
+        for (int hop = 0; chosenIdx < 0 && !spokes.roundabout && hop < 2; hop++) {
+            RoadGraphSource.NodeSpokes next = active.walkToJunction(
+                    snapped, spokes.walkedDistanceM + 20.0, 10.0, afterRoad);
+            if (next == null || next.nodeId == spokes.nodeId || next.roundabout
+                    || next.outgoingBearingsDeg == null || next.outgoingBearingsDeg.length < 2
+                    || next.walkedDistanceM <= spokes.walkedDistanceM + 1.0
+                    || Math.abs(next.walkedDistanceM - targetDist) > maxDistErr) {
+                break;
+            }
+            int[] nextRel = relativeAngles(next);
+            int nextIdx = pickExitSpoke(next, nextRel, maneuver, effectiveIcon);
+            if (nextIdx < 0) {
+                spokes = next;
+                relAngles = nextRel;
+                n = next.outgoingBearingsDeg.length;
+                continue;
+            }
+            spokes = next;
+            relAngles = nextRel;
+            n = next.outgoingBearingsDeg.length;
+            chosenIdx = nextIdx;
+        }
         if (chosenIdx < 0) {
             return MatchResult.fail("exit_contradiction:n=" + spokes.nodeId);
         }
@@ -214,6 +241,14 @@ public final class HudMapMatcher {
         if (expectedAngle >= 25 && expectedAngle <= 155) return candidateRel > -10;
         if (expectedAngle <= -25 && expectedAngle >= -155) return candidateRel < 10;
         return true;
+    }
+
+    private static int[] relativeAngles(RoadGraphSource.NodeSpokes spokes) {
+        int[] rel = new int[spokes.outgoingBearingsDeg.length];
+        for (int i = 0; i < rel.length; i++) {
+            rel[i] = VehiclePose.signedRelativeDeg(spokes.outgoingBearingsDeg[i], spokes.incomingHeadingDeg);
+        }
+        return rel;
     }
 
     private int pickExitSpoke(
@@ -289,7 +324,20 @@ public final class HudMapMatcher {
                 bestIdx = i;
             }
         }
-        return bestIdx;
+        if (bestIdx >= 0 || spokes.roundabout) return bestIdx;
+
+        // Phone turn angles are coarse (a ramp often reports 90 degrees while the
+        // map geometry is 35).  When exactly one branch leaves on the turn side
+        // and it is within WIDE_UNIQUE_ERR_DEG of the phone angle, take it; two
+        // or more candidates stay unresolved.
+        int onlyIdx = -1;
+        int sideCount = 0;
+        for (int i = 0; i < n; i++) {
+            if (Math.abs(relAngles[i]) < 15 || !directionSignCompatible(expectedAngle, relAngles[i])) continue;
+            sideCount++;
+            if (VehiclePose.angularDiffDeg(relAngles[i], expectedAngle) <= WIDE_UNIQUE_ERR_DEG) onlyIdx = i;
+        }
+        return sideCount == 1 ? onlyIdx : -1;
     }
 
     private static int expectedTurnAngle(Maneuver m, int icon) {

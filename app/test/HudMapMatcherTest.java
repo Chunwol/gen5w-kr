@@ -206,6 +206,59 @@ public class HudMapMatcherTest {
         check(staleLaneRes.confident && staleLaneRes.synthesizedLanes == null,
                 "stale straight-only lane map refuses to synthesize wrong lane frame");
 
+        // 5. Real-map regressions (car log 2026-12-08, node 563 / node 1440).
+        //    5a. The first junction has no spoke on the phone's turn side (its only
+        //        left link is an inbound one-way connector); the next junction does.
+        final int[] walkCalls = {0};
+        RoadGraphSource twoJunctions = new RoadGraphSource() {
+            public boolean isAvailable() { return true; }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
+                return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double tDist, double tol, String prefAfter) {
+                if (walkCalls[0]++ == 0) {
+                    return new NodeSpokes(563, 0f, new float[]{99f, 350f}, new String[]{"A", "Main"},
+                            new int[]{10, 11}, false, 75.0, start, new int[]{0, 0});
+                }
+                return new NodeSpokes(562, 0f, new float[]{292f, 358f}, new String[]{"LeftSt", "Main"},
+                        new int[]{12, 13}, false, 107.0, start, new int[]{0, 0});
+            }
+        };
+        Maneuver leftTurn = new Maneuver(); leftTurn.type = 2; leftTurn.exitAngle = -90;
+        HudMapMatcher.MatchResult nextRes = new HudMapMatcher(twoJunctions).match(rotPose, leftTurn, 0x46, 88L, 1100L);
+        check(nextRes.confident && nextRes.mainExitAngleDeg == -68 && "LeftSt".equals(nextRes.exitRoadName)
+                && nextRes.diagnostic.startsWith("node=562"),
+                "next junction is used when the first has no spoke on the turn side: " + nextRes.diagnostic);
+        //    5b. A phone 90 degree turn with one ramp branch on that side at 35 degrees.
+        RoadGraphSource singleRamp = new RoadGraphSource() {
+            public boolean isAvailable() { return true; }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
+                return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double tDist, double tol, String prefAfter) {
+                return new NodeSpokes(1440, 0f, new float[]{35f, 0f}, new String[]{"Ramp", "Main"},
+                        new int[]{10, 11}, false, 100.0, start, new int[]{0, 0});
+            }
+        };
+        Maneuver right90 = new Maneuver(); right90.type = 2; right90.exitAngle = 90;
+        HudMapMatcher.MatchResult rampRes = new HudMapMatcher(singleRamp).match(rotPose, right90, 0x43, 100L, 1100L);
+        check(rampRes.confident && rampRes.mainExitAngleDeg == 35 && "Ramp".equals(rampRes.exitRoadName),
+                "single branch on the turn side is accepted within 60 degrees: " + rampRes.diagnostic);
+        //    5c. Two branches on that side that are both too far from the phone angle stay unresolved.
+        RoadGraphSource twoRamps = new RoadGraphSource() {
+            public boolean isAvailable() { return true; }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
+                return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double tDist, double tol, String prefAfter) {
+                return new NodeSpokes(1440, 0f, new float[]{35f, 20f, 0f}, new String[]{"R1", "R2", "Main"},
+                        new int[]{10, 11, 12}, false, 100.0, start, new int[]{0, 0, 0});
+            }
+        };
+        HudMapMatcher.MatchResult twoRes = new HudMapMatcher(twoRamps).match(rotPose, right90, 0x43, 100L, 1100L);
+        check(!twoRes.confident && twoRes.diagnostic.startsWith("exit_contradiction"),
+                "ambiguous branches on the turn side fail closed: " + twoRes.diagnostic);
+
         System.out.println("PASS HudMapMatcherTest");
     }
 }

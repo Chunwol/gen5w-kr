@@ -1199,6 +1199,16 @@ public final class CoreService extends Service {
             if (!res.confident) writeDebugLog("MAPMATCH[" + tag + "]: reject=" + res.diagnostic);
             return base;
         }
+        // A straight instruction whose point is the mouth of a tunnel on the map: draw the stock
+        // tunnel icon (0x5b, SetCaseTunnelToll keeps the far icon) just as the underpass branch
+        // above does. The phone apps often announce a tunnel entrance as a plain "straight".
+        if (mapMatchEnabled && res.confident && res.exitTunnel && junctionType
+                && (displayIcon == 0x41 || displayIcon == 0xac)
+                && Math.abs(res.mainExitAngleDeg) <= 25) {
+            writeDebugLog("MAPMATCH[" + tag + "]: tunnel_entrance " + res.diagnostic);
+            lastMapMatchedLanes = null;
+            return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.UNDERPASS_ENTRY_LC), 0, 0, StockTurn.COMBI_NONE, true);
+        }
         boolean phoneHasAngles = maneuver != null && maneuver.hasJunctionElementAngles
                 && maneuver.junctionElementAngles != null && maneuver.junctionElementAngles.length > 0;
         boolean phoneHasExitAngle = maneuver != null && maneuver.exitAngle != Maneuver.UNKNOWN_ANGLE;

@@ -137,6 +137,18 @@ public final class StockTurnTest {
         check("toll keeps 0xb2", ClusterIcon.TOLL, StockTurn.build(null, ClusterIcon.TOLL, 150, false).displayType);
         check("dest keeps 0x70", 0x70, StockTurn.build(null, 0x70, 50, false).displayType);
 
+        // A highway exit whose road text names a tunnel ("남산터널·서울 IC 방면") keeps the exit shape,
+        // not the far-icon tunnel frame with no direction.
+        Maneuver icTunnel = new Maneuver(); icTunnel.type = 23; icTunnel.drivingSide = 0; icTunnel.junctionType = 0;
+        icTunnel.afterRoad = "남산터널 서울IC 방면";
+        StockTurn.Frame icFrame = StockTurn.build(icTunnel, ClusterIcon.IC_EXIT_R, 300, false);
+        check("IC exit with tunnel text keeps the exit-right shape", StockTurn.DISPLAY_EXP_EXIT_RIGHT, icFrame.displayType);
+        check("IC exit with tunnel text keeps its direction", 12, icFrame.directionType);
+        Maneuver rightTunnelText = new Maneuver(); rightTunnelText.type = 2; rightTunnelText.exitAngle = 90;
+        rightTunnelText.afterRoad = "터널사거리 방면";
+        check("right turn with tunnel-like text stays a turn", StockTurn.DISPLAY_TURN,
+                StockTurn.build(rightTunnelText, 0x43, 300, false).displayType);
+
         System.out.println("== StockTurn: all passed");
     }
 }
