@@ -222,18 +222,13 @@ grep -q 'conflicting installation' "$t/usb/GEN5W-PORTABLE-REPORT/nemesis-install
 if grep -q snapshot "$ACTIONS/log"; then echo 'FAIL continued after refusal'; exit 1; fi
 echo 'PASS NEMESIS refusal is reported and leaves no staged copy'
 
-for value in 1 null ''; do
+# wifi_ap_on is recorded in the report; no value (or a failed read) refuses the install.
+for value in 1 null '' 0; do
     new_case; printf '%s
-' "$value" > "$ACTIONS/ap"
-    if run; then echo "FAIL installed with wifi_ap_on=$value"; exit 1; fi
-    [ "$(result)" = '결과: refused' ] && [ ! -f "$ACTIONS/log" ]
+' "$value" > "$ACTIONS/ap"; run
+    [ "$(result)" = '결과: ok' ] && grep -q 'wifi_ap_on=' "$t/usb/GEN5W-PORTABLE-REPORT/"*.txt
 done
-new_case; printf '0
-' > "$ACTIONS/ap"; run; [ "$(result)" = '결과: ok' ]
-echo 'PASS wifi_ap_on other than 0 refuses before any change; CRLF 0 accepted'
-
-# Update during wireless CarPlay: the stock hotspot flag is 1. An installed package
-# clears it (and nothing else) and goes on; if it will not clear, nothing changes.
+new_case; touch "$ACTIONS/ap-fail"; run; [ "$(result)" = '결과: ok' ]
 update_setup() {
     new_case; app=$t/root/data/nemesis/apps/gen5w.kr.portable; mkdir -p "$app"; : > "$app/NEMESIS.data"
     printf '#!/bin/sh
@@ -244,22 +239,8 @@ echo attempt\|
 }
 update_setup; printf '1
 ' > "$ACTIONS/ap"; run
-[ "$(result)" = '결과: ok' ] && grep -qx update "$ACTIONS/log" && [ "$(cat "$ACTIONS/ap")" = 0 ] && [ "$(cat "$ACTIONS/ap-puts")" = 'put 0' ]
-update_setup; printf '1
-' > "$ACTIONS/ap"; : > "$ACTIONS/ap-sticky"
-if run; then echo 'FAIL updated although wifi_ap_on would not clear'; exit 1; fi
-[ "$(result)" = '결과: refused' ] && [ ! -f "$ACTIONS/log" ]
-for value in null ''; do
-    update_setup; printf '%s
-' "$value" > "$ACTIONS/ap"
-    if run; then echo "FAIL updated with wifi_ap_on=$value"; exit 1; fi
-    [ "$(result)" = '결과: refused' ] && [ ! -f "$ACTIONS/ap-puts" ]
-done
-new_case; printf '1
-' > "$ACTIONS/ap"
-if run; then echo 'FAIL new install cleared wifi_ap_on=1'; exit 1; fi
-[ ! -f "$ACTIONS/ap-puts" ]
-echo 'PASS update during CarPlay clears wifi_ap_on=1 only for an installed package; null/unreadable/new install still refuse'
+[ "$(result)" = '결과: ok' ] && grep -qx update "$ACTIONS/log" && [ ! -f "$ACTIONS/ap-puts" ]
+echo 'PASS wifi_ap_on 1/null/empty/unreadable is recorded, never refuses; update during CarPlay (flag 1) installs without touching the setting'
 
 # Car state 2026-11-13: package registered, postinstall failed, never armed.
 new_case; app=$t/root/data/nemesis/apps/gen5w.kr.portable; mkdir -p "$app"; : > "$app/NEMESIS.data"
@@ -295,16 +276,6 @@ old_package() {
     ln "$app/package-preun.sh" "$t/root/old-hook"
     echo 'gen5w.kr.portable|old|installed' > "$ACTIONS/pkg-list"
 }
-for failure in ap-on ap-read; do
-    new_case; old_package
-    # ap-on: a flag that will not clear (a clearable 1 is the CarPlay update case above).
-    if [ "$failure" = ap-on ]; then echo 1 > "$ACTIONS/ap"; : > "$ACTIONS/ap-sticky"; else touch "$ACTIONS/ap-fail"; fi
-    if run; then echo "FAIL accepted $failure"; exit 1; fi
-    [ "$(result)" = '결과: refused' ]
-    [ "$app/package-preun.sh" -ef "$t/root/old-hook" ] || { echo "FAIL $failure changed old hook"; exit 1; }
-    ! grep -q force-stop "$ACTIONS/toast"
-done
-echo 'PASS update with an AP flag that will not clear, and an AP read failure, preserve old hook identity before app stop'
 new_case; old_package; touch "$ACTIONS/refuse"
 if run; then echo 'FAIL hid update refusal'; exit 1; fi
 [ "$app/package-preun.sh" -ef "$t/root/old-hook" ] || { echo 'FAIL refused update lost old hook'; exit 1; }

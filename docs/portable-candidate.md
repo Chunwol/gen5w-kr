@@ -150,9 +150,10 @@ The root UI retains restore/remove completion across Activity loss. Wireless off
 stops the authored host while retaining HUD services. Both authored radio request
 paths must durably record attempts before requests; a failed sync or 8-second
 flush deadline prevents the request. An unfinished attempt blocks subsequent
-wireless activation. AP prepare requires `wifi_ap_on` to read exactly 0; an on,
-unknown, null or failed value is a STOP, not permission to guess. OEM boot-time
-AP restoration and local hotspot UI are outside those authored request guards.
+wireless activation. AP prepare and the USB installer record `wifi_ap_on` but no longer refuse on it
+(0.3.123): the earlier "must read exactly 0" rule rested on an unverified boot-restore
+theory. OEM boot-time AP restoration and local hotspot UI are outside those authored
+request guards.
 The bundled hotspot patch lets the stock hotspot switch skip its CCS (Bluelink)
 check; exercise that switch only after CarPlay validation, never during it.
 

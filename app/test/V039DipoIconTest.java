@@ -62,15 +62,20 @@ public final class V039DipoIconTest {
         Maneuver naverUnderR = m(0, 0, 0, 45); naverUnderR.afterRoad = "강변북로 지하차도 진입";
         icon("naver clock-face +45 underpass entry", ClusterIcon.UNDERPASS_ENTRY_R, naverUnderR);
         Maneuver tunnelEntry = m(3, 0, 0, 0); tunnelEntry.afterRoad = "남산1호터널 진입";
-        icon("tunnel entry uses stock underpass entry lc", ClusterIcon.UNDERPASS_ENTRY_LC, tunnelEntry);
+        icon("tunnel text keeps the straight icon (0x5b is an underpass glyph)", 0x41, tunnelEntry);
         if (!ClusterIcon.isTunnelText(tunnelEntry.afterRoad, tunnelEntry.desc)) {
             throw new AssertionError("tunnelEntry should trigger isTunnelText");
         }
         passed++;
         Maneuver tunnelEntryR = m(50, 0, 0, 45); tunnelEntryR.afterRoad = "남산1호터널 방면";
-        icon("tunnel slight right uses stock underpass entry r", ClusterIcon.UNDERPASS_ENTRY_R, tunnelEntryR);
+        icon("tunnel text keeps the slight right icon", 0x42, tunnelEntryR);
         Maneuver tunnelSideR = m(14, 0, 0, U); tunnelSideR.afterRoad = "남산1호터널 오른쪽 옆길";
-        icon("tunnel side right uses stock underpass side r", ClusterIcon.UNDERPASS_SIDE_R, tunnelSideR);
+        icon("tunnel side road keeps the keep-right icon", 0x42, tunnelSideR);
+        if (ClusterIcon.tunnelAhead(0x41, "서울IC 방면 남산1호터널", null) == false || ClusterIcon.tunnelAhead(0xa4, "남산터널·서울 IC 방면", null)
+                || ClusterIcon.tunnelAhead(0x43, "남산1호터널", null)) {
+            throw new AssertionError("tunnelAhead must follow the icon: straight yes, IC exit/turn no");
+        }
+        passed++;
         if (ClusterIcon.isTunnelText(tunnelSideR.afterRoad, tunnelSideR.desc)) {
             throw new AssertionError("tunnel side road must not trigger isTunnelText");
         }

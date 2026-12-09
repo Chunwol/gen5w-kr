@@ -31,15 +31,18 @@ refused() { # what expected-message command...: must fail, and for the expected 
     grep -qF -- "$why" "$A/out" || { cat "$A/out" >&2; fail "$what: refused for another reason (want: $why)"; }
 }
 
-# ---- prepare: initial staged admission requires wifi_ap_on exactly 0 ----
+# ---- prepare: the stock hotspot flag is recorded, never a reason to refuse ----
 for value in 1 null '' unsupported; do
-    printf '%s\n' "$value" > "$A/wifi_ap_on"
-    refused "prepare admitted wifi_ap_on='$value'" 'wifi_ap_on' prepare
-    [ ! -e "$N/gen5wkr.ap-match" ] && [ ! -e "$G" ] || fail "rejected prepare changed state ($value)"
+    printf '%s
+' "$value" > "$A/wifi_ap_on"
+    run prepare > "$A/out" 2>&1 || { cat "$A/out" >&2; fail "prepare refused wifi_ap_on='$value'"; }
+    grep -q 'wifi_ap_on=' "$A/out" || fail "prepare did not record wifi_ap_on='$value'"
+    rm -rf "$N/gen5wkr.ap-match" "$G" "$S"
 done
 rm -f "$A/wifi_ap_on"
-refused 'prepare admitted unreadable wifi_ap_on' 'wifi_ap_on unreadable' prepare
-[ ! -e "$N/gen5wkr.ap-match" ] || fail 'unreadable setting changed state'
+run prepare > "$A/out" 2>&1 || { cat "$A/out" >&2; fail 'prepare refused an unreadable wifi_ap_on'; }
+grep -q 'wifi_ap_on=unreadable' "$A/out" || fail 'unreadable wifi_ap_on not recorded'
+rm -rf "$N/gen5wkr.ap-match" "$G" "$S"
 (unset PORTABLE_TEST_AP_ADAPTER; if mksh "$R/data/bundle/ap.sh" prepare 2>/dev/null; then exit 1; fi) || fail 'fixture prepare without adapter'
 echo 0 > "$A/wifi_ap_on"
 
@@ -221,4 +224,4 @@ run rearm "$tok" reviewed-no-reset > "$A/out"
 [ "$(ls "$S/archive" | wc -l)" = 1 ] || fail 'second archive'
 run check
 [ ! -s "$A/errors" ] || { cat "$A/errors" >&2; fail 'unexpected adapter ops'; }
-echo 'PASS AP mode ownership, wifi_ap_on staged admission, retained restart evidence, explicit evidence-preserving rearm and its fail-closed refusals'
+echo 'PASS AP mode ownership, wifi_ap_on recorded without refusing, retained restart evidence, explicit evidence-preserving rearm and its fail-closed refusals'

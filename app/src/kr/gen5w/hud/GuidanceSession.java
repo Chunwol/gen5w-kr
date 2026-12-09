@@ -279,7 +279,7 @@ public final class GuidanceSession {
         emitRemaining(phoneRoute ? remaining : -1);
         emitDestination(phoneRoute ? destination : "");
         emitTime(phoneRoute ? timeLeft : -1);
-        boolean tunnelAhead = active && selected != null && ClusterIcon.isTunnelText(selected.afterRoad, selected.desc);
+        boolean tunnelAhead = active && selected != null && ClusterIcon.tunnelAhead(rawIcon, selected.afterRoad, selected.desc);
         boolean inTunnelRange = distance >= 0 && distance <= TUNNEL_MAX_DISTANCE_M;
         // GPS loss only keeps a tunnel that was already near (active before the loss); an unknown
         // distance never promotes a distant tunnel to an active 0m tunnel.

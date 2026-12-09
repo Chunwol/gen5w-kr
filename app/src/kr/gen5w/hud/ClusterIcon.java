@@ -12,7 +12,7 @@ public final class ClusterIcon {
     public static final int UNDERPASS_SIDE_L = 0x55, UNDERPASS_SIDE_R = 0x54;
     public static final int IC_ENTER_C = 0xa0, IC_ENTER_R = 0xa1, IC_ENTER_L = 0xa2;
     public static final int IC_EXIT_C = 0xa3, IC_EXIT_R = 0xa4, IC_EXIT_L = 0xa5;
-    public static final int TOLL = 0xb2, REST_AREA = 0xb7;
+    public static final int TOLL = 0xb2, REST_AREA = 0xb7, TUNNEL = 0xb0;
 
     private ClusterIcon() {}
 
@@ -192,6 +192,19 @@ public final class ClusterIcon {
         return hasAny(text, "터널", "tunnel");
     }
 
+    /** Icons that may announce a tunnel mouth: straight, slight, keep and the phone's own tunnel icon (0xb0).
+     * A highway exit/entry, turn, fork, rotary or U-turn whose sign text names a tunnel ("OO터널·OO IC 방면")
+     * is a direction sign, not a tunnel entrance; stock never reads text (SetCaseTunnelToll keys on the
+     * route engine's tunnel guidance id only). */
+    public static boolean tunnelEntranceIcon(int icon) {
+        return icon == 0x41 || icon == 0xac || icon == 0x42 || icon == 0x47 || icon == 0x90 || icon == 0x91 || icon == TUNNEL;
+    }
+
+    /** Tunnel-ahead request (separate tunnel indicator and tunnel frame): text names a tunnel AND the maneuver can be one. */
+    public static boolean tunnelAhead(int icon, String road, String desc) {
+        return tunnelEntranceIcon(icon) && isTunnelText(road, desc);
+    }
+
     private static boolean isUnprotectedLeftText(String road, String desc) {
         String text = ((road == null ? "" : road) + " " + (desc == null ? "" : desc)).trim();
         return !text.isEmpty() && hasAny(text, "비보호 좌회전", "비보호좌회전", "unprotected left");
@@ -225,8 +238,7 @@ public final class ClusterIcon {
     private static boolean isUnderpassText(String text) {
         return hasAny(text, "지하차도", "지하 차도", "지하도로", "지하 도로", "지하차로", "지하 차로",
                 "지하차선", "지하 차선", "지하길", "지하통로", "지하 통로", "지하보차도",
-                "언더패스", "underpass", "지하 옆길", "지하옆길", "지하 옆", "지하옆",
-                "터널", "tunnel");
+                "언더패스", "underpass", "지하 옆길", "지하옆길", "지하 옆", "지하옆");
     }
 
     private static boolean isOverpassText(String text) {

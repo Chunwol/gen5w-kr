@@ -148,15 +148,13 @@ inventory() {
 case "$1" in
 prepare)
     [ "$#" = 1 ] || fail arguments
-    # Initial staged admission: stock WifiService restores the AP at boot when
-    # wifi_ap_on is set, bypassing every authored guard. Unknown is not "off".
-    value=$(op wifi-ap-on) || fail 'wifi_ap_on unreadable (settings unavailable or timed out); confirm the AP is off, run: settings put global wifi_ap_on 0'
-    case "$value" in
-    0) :;;
-    ''|null) fail "wifi_ap_on is unset/unknown ('$value'); confirm the AP is off, run: settings put global wifi_ap_on 0";;
-    *[!a-z0-9]*) fail 'wifi_ap_on has an unsupported value; boot-time AP restore possible; withheld';;
-    *) fail "wifi_ap_on=$value; stock boot would restore the AP outside the guard; withheld";;
-    esac
+    # The stock hotspot flag is recorded, not enforced. An earlier version
+    # refused unless it read exactly 0 (stock WifiService restores the AP at boot
+    # when it is set); no log or test showed that harming boot, and stock does it
+    # on every unmodified car. A failed read is noted and does not stop the start.
+    [ -z "$ROOT" ] || { [ -n "$ADAPTER" ] && [ -x "$ADAPTER" ]; } || fail fixture
+    value=$(op wifi-ap-on 2>/dev/null) || value=unreadable
+    echo "ap: wifi_ap_on=${value:-empty} (recorded only)"
     mkdir -p "$NEM" || fail parent
     if [ ! -e "$GUARD" ]; then
         mkdir "$GUARD" && chown 1000:1000 "$GUARD" && chmod 700 "$GUARD" || fail 'guard creation failed'

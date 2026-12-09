@@ -217,32 +217,19 @@ elif [ "$update" = 1 ]; then
         finish refused '이번 부팅에서 범용판 적용이 아직 끝나지 않았습니다. 시동을 완전히 껐다 켠 뒤 다시 하세요.'
 fi
 say 'zip verified; no conflicting package'
-# Stock boot restores the hotspot when wifi_ap_on is set, outside every guard;
-# the package refuses anything but 0. Check before any change. V039 settings has
-# no #! line, so it is run through sh, bounded like check.sh.
-settings_bounded() { # settings arguments; stdout is the command's, 30 s limit like check.sh
-    ( "$SH" "$SETTINGS" "$@" 2>/dev/null & reader=$!
+# The stock hotspot flag (wifi_ap_on) is recorded in the report only. An earlier
+# version refused to install unless it read exactly 0 on the theory that stock
+# boot restoring the hotspot could break boot; no log or test ever showed that,
+# stock restores it on every unmodified car, and an update during wireless
+# CarPlay (flag 1) was refused for no demonstrated reason. V039 settings has no
+# #! line, so it is run through sh, bounded like check.sh.
+ap=$( ( "$SH" "$SETTINGS" get global wifi_ap_on 2>/dev/null & reader=$!
         ( sleep 30; kill -TERM "$reader" ) >/dev/null 2>&1 & guard=$!
         wait "$reader"; status=$?
         kill "$guard" 2>/dev/null
-        exit "$status" )
-}
-read_ap() { ap=$(settings_bounded get global wifi_ap_on) || ap='(읽기 실패)'; ap=${ap%$'\r'}; }
-read_ap
-say "wifi_ap_on=$ap"
-# Wireless CarPlay keeps the stock hotspot flag at 1 while it runs, so an update
-# during CarPlay was refused here. The update reboots the unit, and stock boot
-# restores the hotspot when the flag is set, so clear it the way recovery does
-# (settings put global wifi_ap_on 0) and go on only when it reads exactly 0.
-# Only an already installed package and only the value 1 are handled; a new
-# install, null, unreadable or any other value still stops below.
-if [ "$update" = 1 ] && [ "$ap" = 1 ]; then
-    say 'wifi_ap_on=1 during an update: clearing the hotspot flag'
-    settings_bounded put global wifi_ap_on 0 >/dev/null || :
-    read_ap
-    say "wifi_ap_on after clearing=$ap"
-fi
-[ "$ap" = 0 ] || finish refused "순정 핫스팟 설정(wifi_ap_on)이 0이 아닙니다: $ap. 설치하지 않았고 바뀐 것은 없습니다. 보고서를 PC로 가져오세요."
+        exit "$status" ) ) || ap='(읽기 실패)'
+ap=${ap%$'\r'}
+say "wifi_ap_on=$ap (기록만 합니다. 설치를 막지 않습니다)"
 # The package unpacks to about 24 MB beside its 9 MB staged ZIP. Refuse before any
 # change when /data is short. Toolbox df prints human sizes ("/data 1.9G 46.5M 1.9G
 # 4096"); an unreadable value is logged and left to the copy and install checks.

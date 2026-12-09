@@ -1193,21 +1193,21 @@ public final class CoreService extends Service {
             if (mapMatchEnabled && res.confident && res.exitTunnel) {
                 writeDebugLog("MAPMATCH[" + tag + "]: tunnel_upgrade " + res.diagnostic);
                 lastMapMatchedLanes = null;
-                return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.UNDERPASS_ENTRY_LC), 0, 0, StockTurn.COMBI_NONE, true);
+                return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.TUNNEL), 0, 0, StockTurn.COMBI_NONE, true);
             }
             lastMapMatchedLanes = null;
             if (!res.confident) writeDebugLog("MAPMATCH[" + tag + "]: reject=" + res.diagnostic);
             return base;
         }
         // A straight instruction whose point is the mouth of a tunnel on the map: draw the stock
-        // tunnel icon (0x5b, SetCaseTunnelToll keeps the far icon) just as the underpass branch
+        // tunnel icon (0xb0, SetCaseTunnelToll keeps the far icon) just as the underpass branch
         // above does. The phone apps often announce a tunnel entrance as a plain "straight".
         if (mapMatchEnabled && res.confident && res.exitTunnel && junctionType
                 && (displayIcon == 0x41 || displayIcon == 0xac)
                 && Math.abs(res.mainExitAngleDeg) <= 25) {
             writeDebugLog("MAPMATCH[" + tag + "]: tunnel_entrance " + res.diagnostic);
             lastMapMatchedLanes = null;
-            return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.UNDERPASS_ENTRY_LC), 0, 0, StockTurn.COMBI_NONE, true);
+            return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.TUNNEL), 0, 0, StockTurn.COMBI_NONE, true);
         }
         boolean phoneHasAngles = maneuver != null && maneuver.hasJunctionElementAngles
                 && maneuver.junctionElementAngles != null && maneuver.junctionElementAngles.length > 0;
@@ -1503,7 +1503,7 @@ public final class CoreService extends Service {
                 }
                 // The next icon has no road metadata here; preserve it as received.
                 int laneCount = intent.getIntExtra("lane_count", 0);
-                renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.isTunnelText(road, desc), m);
+                renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.tunnelAhead(icon, road, desc), m);
 
                 if (laneCount > 0) {
                     int[] dirs = intent.getIntArrayExtra("lane_dirs");
@@ -1806,7 +1806,7 @@ public final class CoreService extends Service {
                 if (mediaTrack == null) renderAaTbt(0, 0, -1, null);
             } else {
                 // The next icon has no road metadata here; preserve it as received.
-                renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.isTunnelText(road, desc), parsed);
+                renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.tunnelAhead(icon, road, desc), parsed);
             }
         } catch (Throwable e) {
             kr.gen5w.diag.SafeDiagnostic.failure("core.aa.receive",e);

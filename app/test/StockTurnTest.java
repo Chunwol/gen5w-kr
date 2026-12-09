@@ -126,12 +126,12 @@ public final class StockTurnTest {
         StockTurn.Frame srFrame = StockTurn.build(slightR, 0x90, 250, false);
         check("type 50 is ordinary turn not rotary", StockTurn.DISPLAY_TURN, srFrame.displayType);
 
-        // Tunnel, toll, dest keep Korean far icon even when near (ClusterIcon maps tunnel text to 0x5b).
+        // Tunnel text never becomes the underpass glyph 0x5b (stock: 0x5b -> 0x2e underpass); the tunnel glyph is 0xb0.
         Maneuver tunnel = new Maneuver(); tunnel.type = 3; tunnel.drivingSide = 0; tunnel.junctionType = 0; tunnel.afterRoad = "남산1호터널";
         int tunnelIcon = ClusterIcon.of(tunnel);
-        check("tunnel text maps to 0x5b", ClusterIcon.UNDERPASS_ENTRY_LC, tunnelIcon);
+        check("tunnel text keeps the plain icon, not 0x5b", tunnelIcon != ClusterIcon.UNDERPASS_ENTRY_LC);
         StockTurn.Frame tunnelNear = StockTurn.build(tunnel, tunnelIcon, 150, false);
-        check("tunnel near keeps 0x5b not 0x2e", ClusterIcon.UNDERPASS_ENTRY_LC, tunnelNear.displayType);
+        check("tunnel near uses tunnel glyph 0xb0", ClusterIcon.TUNNEL, tunnelNear.displayType);
         check("tunnel near sideStreet 0", 0, tunnelNear.sideStreet);
         check("tunnel near dir 0", 0, tunnelNear.directionType);
         check("toll keeps 0xb2", ClusterIcon.TOLL, StockTurn.build(null, ClusterIcon.TOLL, 150, false).displayType);

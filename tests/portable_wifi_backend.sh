@@ -89,6 +89,10 @@ grep -q '^rtl8187|.*|no|ready$' "$B/dongle/modules/modules.profile" || fail 'fix
 expect 'ready dongle without AP mode' 'none|probe-none'
 echo 'PASS a dongle that cannot run an access point (wireless CarPlay needs one) is not chosen'
 
+reset; echo 0 > "$A/wifi_on"; mkdir -p "$R/data/local/gen5w-portable"; echo builtin > "$R/data/local/gen5w-portable/wifi-backend"
+expect 'recorded built-in (update during CarPlay)' 'builtin|recorded'; never_enabled 'recorded built-in'
+echo 'PASS an update keeps the recorded built-in Wi-Fi without turning Wi-Fi on'
+
 reset; echo 0 > "$A/wifi_on"; touch "$A/stuck"; dongle5g
 if out=$(detect); then fail "Wi-Fi stuck on was accepted ($out)"; fi
 [ "$out" = 'error|wifi-still-on' ] || fail "stuck Wi-Fi reported '$out'"

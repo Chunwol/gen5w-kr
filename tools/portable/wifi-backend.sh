@@ -152,7 +152,7 @@ probe() {
     return "$seen"
 }
 detect() {
-    local state rc
+    local state rc rec
     if [ -e "$FORCE" ] || [ -L "$FORCE" ]; then
         plain "$FORCE" && [ -f "$FORCE" ] || fail 'unsafe force marker'
         echo 'dongle|forced'; return 0
@@ -162,6 +162,11 @@ detect() {
         if grep -q "^$STAND_IN|" "$RECOVERY_MANIFEST"; then echo 'dongle|installed'; return 0; fi
     fi
     if builtin_observed; then echo 'builtin|observed'; return 0; fi
+    # An update keeps the built-in Wi-Fi an earlier install recorded. Turning
+    # Wi-Fi on and off again to look is only for a first install; during wireless
+    # CarPlay it would disturb the running session.
+    rec=; plain "$RECORD" && [ -f "$RECORD" ] && IFS= read -r rec < "$RECORD"
+    if [ "$rec" = builtin ]; then echo 'builtin|recorded'; return 0; fi
     state=$(wifi_on) || state=unreadable
     case "$state" in
     0)  probe; rc=$?

@@ -58,13 +58,6 @@ public final class StockTurn {
         return previousNear ? meters <= NEAR_EXIT_M : meters <= NEAR_ENTER_M;
     }
 
-    /** Icons ClusterIcon.refineManeuver may turn into a tunnel/underpass entrance: straight, slight and keep
-     * icons plus the stock overpass/underpass family (0x51..0x5b). */
-    private static boolean tunnelCapableIcon(int icon) {
-        return icon == 0x41 || icon == 0xac || icon == 0x42 || icon == 0x47 || icon == 0x90 || icon == 0x91
-                || (icon >= 0x51 && icon <= 0x5b);
-    }
-
     public static Frame build(Maneuver m, int icon, long meters, boolean previousNear) {
         if (icon <= 0) return new Frame(TurnFrame.TBT_DISPLAY_IDLE, 0, 0, COMBI_NONE, false);
         int farDisplayType = TurnFrame.tbtDisplayType(icon);
@@ -76,14 +69,18 @@ public final class StockTurn {
             return new Frame(farDisplayType, 0, 0, COMBI_NONE, false);
         }
         // Tunnel/Toll keep far icon with empty sideStreet/direction/combi (SetCaseTunnelToll).
-        // Check before underpass because ClusterIcon maps tunnel text to UNDERPASS_ENTRY_LC (0x5b).
         String after = m != null ? m.afterRoad : null;
         String desc = m != null ? m.desc : null;
         // Only the straight/slight and grade-separated icons can be a tunnel entrance. A
         // highway exit (0xa0..0xa5, 0xb0), turn, fork, rotary or U-turn whose text happens
         // to name a tunnel ("OO터널·OO IC 방면") keeps its own shape below.
-        if (icon == ClusterIcon.TOLL || (tunnelCapableIcon(icon) && ClusterIcon.isTunnelText(after, desc))) {
+        if (icon == ClusterIcon.TOLL) {
             return new Frame(farDisplayType, 0, 0, COMBI_NONE, true);
+        }
+        // Straight/slight/keep whose text names a tunnel: the tunnel glyph is 0xb0 (RG 0x56/0x57 far icon,
+        // kept by SetCaseTunnelToll). 0x5b is an underpass glyph (near -> 0x2e), never a tunnel.
+        if (icon != ClusterIcon.TUNNEL && ClusterIcon.tunnelAhead(icon, after, desc)) {
+            return new Frame(TurnFrame.tbtDisplayType(ClusterIcon.TUNNEL), 0, 0, COMBI_NONE, true);
         }
         // Grade-separated overpasses/underpasses (SetCaseOverPass 0x02d7c362 / SetCaseUnderPass 0x02d7c3ca):
         // 0x2b/0x2d = overpass/underpass on the right (entry R dir=12, side L dir=36);
