@@ -383,12 +383,21 @@ static THUMB int render_log(int priority,const char *tag,const char *format,...)
 }
 enum { DP_RENDER_BASELINE=0, DP_RENDER_DYNAMIC=1, DP_RENDER_SKIP=2 };
 static int classify_render(const Local *l,const void *renderer,uint64_t now,
-                           uint64_t *out_gen,uint64_t *out_ser,int *out_ph,int *out_neg,int *out_win) {
+                           uint64_t *out_gen,uint64_t *out_ser,int *out_ph,int *out_neg,int *out_win,int *out_same,uintptr_t *out_jw,uintptr_t *out_rw) {
     int mode=DP_RENDER_BASELINE;
     pthread_mutex_lock(&owner.mutex);
     *out_gen=owner.generation;*out_ser=owner.state.serial;
     *out_ph=owner.state.phase;*out_neg=owner.negotiated;
-    *out_win=(owner.window && renderer && *(const uintptr_t *)renderer==owner.window)?1:0;
+    /* The renderer's first word is the ANativeWindow it draws into. The vendor
+     * stack wraps the Java Surface itself, so that pointer is NOT the one
+     * ANativeWindow_fromSurface returned to the Java binding: requiring equality
+     * made win=0 on every car run (never one win=1 in 0.3.115 logs), skipped
+     * every frame during the 5 s wait (black) and then failed the negotiation.
+     * Crop is re-applied to the live renderer on every frame, so liveness is the
+     * condition: Java holds a visible Surface and the renderer has a window. */
+    *out_win=(owner.window && renderer && *(const uintptr_t *)renderer)?1:0;
+    *out_same=(*out_win && *(const uintptr_t *)renderer==owner.window)?1:0;
+    *out_jw=owner.window;*out_rw=renderer?*(const uintptr_t *)renderer:0;
     if (owner.root && owner.negotiated &&
         (owner.state.phase==DP_WAITING || owner.state.phase==DP_COMMITTED)) {
         if (owner.suspended) {
@@ -418,14 +427,15 @@ static THUMB int render(void *renderer,uint32_t y,uint32_t u,uint32_t v,int flag
     if (!dynamic_mode() || (caller&~1u)!=native->modules[3].base+0x8ba6)
         return fn(renderer,y,u,v,flag,timestamp,private_buffer);
     int dec=l?l->decoded_valid:0;
-    uint64_t rg=0,rser=0;int rph=0,rneg=0,rwin=0;
-    int mode=classify_render(l,renderer,now_ms(),&rg,&rser,&rph,&rneg,&rwin);
+    uint64_t rg=0,rser=0;int rph=0,rneg=0,rwin=0,rsame=0;uintptr_t rjw=0,rrw=0;
+    int mode=classify_render(l,renderer,now_ms(),&rg,&rser,&rph,&rneg,&rwin,&rsame,&rjw,&rrw);
     int do_log=0;
     pthread_mutex_lock(&log_mutex);
     if (mode!=last_render_mode && log_render_count<32) {last_render_mode=mode;log_render_count++;do_log=1;}
     pthread_mutex_unlock(&log_mutex);
-    if (do_log) dp_log_info("render mode=%d gen=%llu ser=%llu ph=%d neg=%d dec=%d win=%d",
-                            mode,(unsigned long long)rg,(unsigned long long)rser,rph,rneg,dec,rwin);
+    if (do_log) dp_log_info("render mode=%d gen=%llu ser=%llu ph=%d neg=%d dec=%d win=%d same=%d jw=%p rw=%p",
+                            mode,(unsigned long long)rg,(unsigned long long)rser,rph,rneg,dec,rwin,rsame,
+                            (void *)rjw,(void *)rrw);
     if (mode==DP_RENDER_BASELINE) {
         if (l) l->decoded_valid=0;
         return fn(renderer,y,u,v,flag,timestamp,private_buffer);

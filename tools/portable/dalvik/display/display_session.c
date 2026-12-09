@@ -15,7 +15,7 @@ static int live_locked(DPSession *s,uint64_t now) {
 }
 static void clear_locked(DPSession *s) {
     if (s->state.generation) dp_stop(&s->state,s->state.generation);
-    s->negotiated=0;s->feature_offered=0;s->offer_area=0;
+    s->negotiated=0;s->feature_offered=0;s->offer_area=0;s->header_armed=0;
     s->stream=0;memset(&s->header,0,sizeof(s->header));
     s->input_down=0;s->input_generation=s->input_serial=0;
     dp_provenance_reset(&s->provenance);
@@ -138,6 +138,14 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
             !g.x && !g.y && g.h==720 && g.w==(s->state.pending?1280u:1920u)) {
             s->stream=stream;s->header.generation=s->generation;s->header.serial=s->state.serial;
             s->header.geometry=g;ok=1;
+            /* The initial area is offered, not commanded: time spent waiting for
+             * the phone's first video config is not a failed transition. Give the
+             * first usable header one full window (never shorten a later one). */
+            if (!s->header_armed && !s->suspended && s->state.phase==DP_WAITING) {
+                s->header_armed=1;
+                if (now<=UINT64_MAX-DP_TIMEOUT_MS && now+DP_TIMEOUT_MS>s->state.deadline)
+                    s->state.deadline=now+DP_TIMEOUT_MS;
+            }
         }
     }
     pthread_mutex_unlock(&s->mutex);return ok;

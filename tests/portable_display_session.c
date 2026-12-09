@@ -160,6 +160,28 @@ int main(void) {
     assert(dp_session_command(&owner,&lease,180003) && lease.area==0);
     dp_session_command_done(&owner,&lease,0);
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* The initial area is offered, not commanded: the deadline restarts once at
+     * the phone's first usable config (SETUP and first frame can be seconds
+     * apart) and a repeated config never extends it again. */
+    assert(dp_session_created(&owner,&a)==6);
+    assert(dp_session_surface(&owner,0x9003,6,199000,&old_window) && old_window==0x9002);
+    assert(dp_session_uuid(&owner,&uuid,199500));
+    assert(dp_session_begin(&owner,&a,1,200000));
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x7777,raw,128,203000)); /* 3 s after SETUP */
+    assert(dp_session_header(&owner,0x7777,raw,128,207000)); /* must not re-arm */
+    assert(dp_session_label(&owner,0x7777,&first,207999));
+    assert(!dp_session_label(&owner,0x7777,&first,208000));  /* 203000 + 5000 */
+    assert(owner.state.phase==DP_FAILED);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* Without any config the original SETUP deadline still applies. */
+    assert(dp_session_created(&owner,&a)==7);
+    assert(dp_session_surface(&owner,0x9004,7,209000,&old_window) && old_window==0x9003);
+    assert(dp_session_uuid(&owner,&uuid,209500));
+    assert(dp_session_begin(&owner,&a,1,210000));
+    assert(!dp_session_label(&owner,0x7777,&first,215000));
+    assert(owner.state.phase==DP_FAILED);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     assert(releases>=8);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
     return 0;
