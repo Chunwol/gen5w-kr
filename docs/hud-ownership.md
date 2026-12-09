@@ -20,6 +20,10 @@
 - 회전·거리: `NavigationCluster.updateTBTInfo(IIFFIIIII)` 및 차선 프레임 (우리 앱이 CarPlay/Android Auto에서 수신하여 전송)
 - 과속·카메라: `NavigationCluster.updateTBTTrapInfo(17개 int)` 및 경고 거리 `updateNaviWarnDist(3개 int)` (안전운전 모드에서 누가 언제 전송하는지는 확인되지 않음)
 
+### 카메라 레이어 섀도 로그
+
+`HafAipCameraReader`가 `/storage/navi(2)/navi/DATA/NATION/KOR/VIT_KOR_LE_TP.hafaip`를 읽어 진행 방향 400 m 안의 가장 가까운 카메라를 1초마다 `CAMERA_SHADOW` 로그로 남깁니다(그룹·종류·id·제한속도·거리·방위 차이·속도). 클러스터 API는 호출하지 않으며 좌표는 저장하지 않습니다. 레코드 종류 중 구간단속 시점·종점(grp 0, type 1, sub 2·3)만 확인됐고, type 1/sub 0은 고정식 카메라로 보이지만 미확인이며 type 3은 순정 로그에 "Cate 3"으로 나옵니다. 종류별 이름은 실차에서 순정 경고와 대조해 정합니다. 파일이 없거나 버전이 다르면 비활성이며 `CAMERA_INIT` 로그에 사유가 남습니다.
+
 ### 순정 경고와 음소거
 
 순정 프로젝션이 실제 경고 표시와 내비 소리에 미치는 영향은 확인 중입니다. 앱은 `SOUND_ON` 신호를 보내지 않으며, 서비스 시작·프로젝션 종료·HUD 소유권 변경·안내 갱신 때도 사용자나 순정 서비스가 정한 음소거를 해제하지 않습니다.

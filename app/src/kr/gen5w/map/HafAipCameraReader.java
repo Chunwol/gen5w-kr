@@ -1,0 +1,291 @@
+package kr.gen5w.map;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Read-only reader for the OEM speed-camera layer (VIT_KOR_LE_TP.hafaip, FORMAT 02.01.07).
+ *
+ * Layout was recovered from libExSLNavi (CHafAip::Open/GetIndex/ReadParcel) and checked against
+ * the real 2026.07 file (52,141 records, count equals the header value) and two on-car
+ * UpdateCameraData log lines (type and speed equal, position within about 1 m). Pure Java 7,
+ * no Android imports. Fails closed on any unknown version, coordinate type or bad bound; a
+ * bad parcel yields no records instead of guesses. Memory is bounded by a 4-parcel LRU cache.
+ *
+ * Meaning of record kinds that is NOT verified: only (grp 0, type 1, sub 2/3) = section
+ * start/end is confirmed. type 1/sub 0 is probably a fixed speed camera and type 3 appears
+ * as "Cate 3" in the stock log. Other kinds are reported with their raw codes.
+ */
+public final class HafAipCameraReader implements Closeable {
+    public static final String FILE_NAME = "VIT_KOR_LE_TP.hafaip";
+    public static final int SUPPORTED_VERSION = 20107;
+    private static final int HDR_BYTES = 0x100;
+    private static final int MAX_PARCEL_BYTES = 1024 * 1024;
+    private static final int MAX_TABLE_ENTRIES = 1 << 20;
+    private static final int CACHE_CAPACITY = 4;
+    private static final double MAX_RADIUS_M = 2000.0;
+
+    /** One camera record. Coordinates are in HAF units (1/360000 degree). */
+    public static final class Camera {
+        public final int lonU, latU, headingDeg, speedKmh, type, sub, grp, id;
+
+        Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id) {
+            this.lonU = lonU; this.latU = latU; this.headingDeg = headingDeg; this.speedKmh = speedKmh;
+            this.type = type; this.sub = sub; this.grp = grp; this.id = id;
+        }
+
+        public boolean isSectionStart() { return grp == 0 && type == 1 && sub == 2; }
+        public boolean isSectionEnd() { return grp == 0 && type == 1 && sub == 3; }
+        /** Records with an unknown purpose that are never reported as cameras (junction clusters). */
+        public boolean isReportable() { return !(grp == 0 && type == 0); }
+    }
+
+    /** A camera that lies ahead of the vehicle. */
+    public static final class Ahead {
+        public final Camera camera;
+        public final double distM;
+        public final double bearingOffsetDeg;
+
+        Ahead(Camera camera, double distM, double bearingOffsetDeg) {
+            this.camera = camera; this.distM = distM; this.bearingOffsetDeg = bearingOffsetDeg;
+        }
+    }
+
+    private final String status;
+    private final RandomAccessFile file;
+    private final long fileLen;
+    private final int minLonU, minLatU, maxLonU, maxLatU;
+    private final int bx, by, px, py, bw, bh, pw, ph;
+    private final long[] blockTable;
+    private final boolean wideTail;
+    private final LinkedHashMap<Integer, Camera[]> cache = new LinkedHashMap<Integer, Camera[]>(8, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<Integer, Camera[]> e) { return size() > CACHE_CAPACITY; }
+    };
+
+    private HafAipCameraReader(String status) {
+        this.status = status; this.file = null; this.fileLen = 0;
+        minLonU = minLatU = maxLonU = maxLatU = 0;
+        bx = by = px = py = bw = bh = pw = ph = 1;
+        blockTable = new long[0]; wideTail = false;
+    }
+
+    private HafAipCameraReader(RandomAccessFile f, long len, int[] box, int[] grid, long[] table, boolean wide) {
+        this.status = "ok"; this.file = f; this.fileLen = len;
+        minLonU = box[0]; minLatU = box[1]; maxLonU = box[2]; maxLatU = box[3];
+        bx = grid[0]; by = grid[1]; px = grid[2]; py = grid[3];
+        bw = (maxLonU - minLonU) / bx; bh = (maxLatU - minLatU) / by;
+        pw = bw / px; ph = bh / py;
+        blockTable = table; wideTail = wide;
+    }
+
+    public boolean isAvailable() { return file != null; }
+    public String getStatus() { return status; }
+
+    /** Picks the active bank from /oem_data/map_index.cfg like HafMapReader, then tries the other. */
+    public static HafAipCameraReader openDefault() {
+        String bank = HafMapReader.readBankIndex(new File("/oem_data/map_index.cfg"));
+        File first = "1".equals(bank) ? new File("/storage/navi2/navi") : new File("/storage/navi/navi");
+        File second = "1".equals(bank) ? new File("/storage/navi/navi") : new File("/storage/navi2/navi");
+        HafAipCameraReader r = open(first);
+        if (r.isAvailable() || !second.isDirectory()) return r;
+        String firstStatus = r.getStatus();
+        HafAipCameraReader alt = open(second);
+        return alt.isAvailable() ? alt : new HafAipCameraReader("first=" + firstStatus + ";alt=" + alt.getStatus());
+    }
+
+    /** root is the directory that contains DATA/NATION/KOR (or the KOR directory's flat equivalent). */
+    public static HafAipCameraReader open(File root) {
+        if (root == null || !root.isDirectory()) return new HafAipCameraReader("absent");
+        File f = new File(root, "DATA/NATION/KOR/" + FILE_NAME);
+        if (!f.isFile()) f = new File(root, FILE_NAME);
+        if (!f.isFile()) return new HafAipCameraReader("missing_tp");
+        if (!f.canRead()) return new HafAipCameraReader("eacces");
+        return openFile(f);
+    }
+
+    public static HafAipCameraReader openFile(File f) {
+        RandomAccessFile r = null;
+        try {
+            r = new RandomAccessFile(f, "r");
+            long len = r.length();
+            if (len < HDR_BYTES) { r.close(); return new HafAipCameraReader("short_header"); }
+            byte[] h = new byte[HDR_BYTES];
+            r.readFully(h);
+            int ver = parseVersion(h);
+            if (ver != SUPPORTED_VERSION) { r.close(); return new HafAipCameraReader("unsupported_version=" + ver); }
+            if (((h[0x93] & 0xff) >> 5) == 0) { r.close(); return new HafAipCameraReader("bessel_coords"); }
+            long tableOff = (i32(h, 0x84) & 0xffffffffL) * 4L;
+            int[] box = {i32(h, 0x94), i32(h, 0x98), i32(h, 0x9c), i32(h, 0xa0)};
+            int[] grid = {u16(h, 0xa4), u16(h, 0xa6), u16(h, 0xa8), u16(h, 0xaa)};
+            if (grid[0] <= 0 || grid[1] <= 0 || grid[2] <= 0 || grid[3] <= 0
+                    || (long) grid[0] * grid[1] > MAX_TABLE_ENTRIES
+                    || (long) grid[0] * grid[1] * grid[2] * grid[3] > (1L << 31) - 1) {
+                r.close(); return new HafAipCameraReader("bad_grid");
+            }
+            if (box[2] <= box[0] || box[3] <= box[1]
+                    || (box[2] - box[0]) / grid[0] / grid[2] <= 0 || (box[3] - box[1]) / grid[1] / grid[3] <= 0) {
+                r.close(); return new HafAipCameraReader("bad_bbox");
+            }
+            int nblk = grid[0] * grid[1];
+            if (tableOff < HDR_BYTES || tableOff + 4L * nblk > len) { r.close(); return new HafAipCameraReader("bad_table"); }
+            byte[] tb = new byte[4 * nblk];
+            r.seek(tableOff);
+            r.readFully(tb);
+            long[] table = new long[nblk];
+            for (int i = 0; i < nblk; i++) table[i] = i32(tb, 4 * i) & 0xffffffffL;
+            boolean wide = (h[0x92] & 0x20) != 0;
+            return new HafAipCameraReader(r, len, box, grid, table, wide);
+        } catch (IOException e) {
+            closeQuiet(r);
+            return new HafAipCameraReader("io:" + e.getClass().getSimpleName());
+        } catch (RuntimeException e) {
+            closeQuiet(r);
+            return new HafAipCameraReader("exception:" + e.getClass().getSimpleName());
+        }
+    }
+
+    @Override public synchronized void close() { closeQuiet(file); cache.clear(); }
+
+    /** Nearest reportable camera in front of the vehicle, or null. Heading must be a valid bearing. */
+    public synchronized Ahead nearestAhead(VehiclePose pose, double rangeM, double bearingTolDeg, double headingTolDeg) {
+        if (file == null || pose == null || !pose.isValidCoordinate() || !pose.hasBearing()) return null;
+        List<Camera> near = camerasNear(pose.lonDeg, pose.latDeg, rangeM);
+        double cosLat = Math.max(0.1, Math.cos(Math.toRadians(pose.latDeg)));
+        Ahead best = null;
+        for (int i = 0; i < near.size(); i++) {
+            Camera c = near.get(i);
+            if (!c.isReportable()) continue;
+            double dxM = (c.lonU / 360000.0 - pose.lonDeg) * 111320.0 * cosLat;
+            double dyM = (c.latU / 360000.0 - pose.latDeg) * 111132.0;
+            double dist = Math.sqrt(dxM * dxM + dyM * dyM);
+            if (dist > rangeM) continue;
+            double bearing = Math.toDegrees(Math.atan2(dxM, dyM));
+            double off = angleDiff(bearing, pose.bearingDeg);
+            if (dist > 15.0 && Math.abs(off) > bearingTolDeg) continue;
+            if (Math.abs(angleDiff(c.headingDeg, pose.bearingDeg)) > headingTolDeg) continue;
+            if (best == null || dist < best.distM) best = new Ahead(c, dist, off);
+        }
+        return best;
+    }
+
+    /** All cameras within radiusM of the point (no direction filter). */
+    public synchronized List<Camera> camerasNear(double lonDeg, double latDeg, double radiusM) {
+        List<Camera> out = new ArrayList<Camera>();
+        if (file == null || !(radiusM > 0.0) || radiusM > MAX_RADIUS_M) return out;
+        double cosLat = Math.max(0.1, Math.cos(Math.toRadians(latDeg)));
+        int lon = (int) Math.round(lonDeg * 360000.0), lat = (int) Math.round(latDeg * 360000.0);
+        int dLon = (int) Math.ceil(radiusM / (111320.0 * cosLat) * 360000.0);
+        int dLat = (int) Math.ceil(radiusM / 111132.0 * 360000.0);
+        int gx0 = cell(lon - dLon, minLonU, pw), gx1 = cell(lon + dLon, minLonU, pw);
+        int gy0 = cell(lat - dLat, minLatU, ph), gy1 = cell(lat + dLat, minLatU, ph);
+        int maxGx = bx * px, maxGy = by * py;
+        gx0 = Math.max(0, gx0); gy0 = Math.max(0, gy0);
+        gx1 = Math.min(maxGx - 1, gx1); gy1 = Math.min(maxGy - 1, gy1);
+        if ((long) (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 16) return out;
+        for (int gy = gy0; gy <= gy1; gy++) {
+            for (int gx = gx0; gx <= gx1; gx++) {
+                Camera[] recs = parcel(gx, gy);
+                for (int i = 0; i < recs.length; i++) {
+                    Camera c = recs[i];
+                    if (Math.abs(c.lonU - lon) <= dLon && Math.abs(c.latU - lat) <= dLat) out.add(c);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Own floor division: Math.floorDiv needs API 24 and the head unit runs API 19. */
+    private static int cell(int v, int min, int size) {
+        long a = (long) v - min;
+        long q = a / size;
+        if (a % size != 0 && a < 0) q--;
+        return (int) q;
+    }
+
+    private static final Camera[] NONE = new Camera[0];
+
+    private Camera[] parcel(int gx, int gy) {
+        int key = gy * 65536 + gx;
+        Camera[] hit = cache.get(key);
+        if (hit != null) return hit;
+        Camera[] decoded;
+        try { decoded = readParcel(gx, gy); }
+        catch (IOException e) { decoded = NONE; }
+        catch (RuntimeException e) { decoded = NONE; }
+        cache.put(key, decoded);
+        return decoded;
+    }
+
+    private Camera[] readParcel(int gx, int gy) throws IOException {
+        if (gx < 0 || gy < 0 || gx >= bx * px || gy >= by * py) return NONE;
+        int bxI = gx / px, byI = gy / py, pxI = gx % px, pyI = gy % py;
+        long blockOff = blockTable[byI * bx + bxI];
+        if (blockOff == 0xffffffffL) return NONE;
+        long entryPos = blockOff * 4L + 8L * (pyI * px + pxI);
+        if (entryPos < 0 || entryPos + 8 > fileLen) return NONE;
+        byte[] e = new byte[8];
+        file.seek(entryPos);
+        file.readFully(e);
+        long off = (i32(e, 0) & 0xffffffffL) * 4L;
+        long size = (i32(e, 4) & 0xffffffffL) * 2L;
+        if ((i32(e, 0) == -1) || size == 0 || size < 16 || size > MAX_PARCEL_BYTES || off + size > fileLen) return NONE;
+        byte[] d = new byte[(int) size];
+        file.seek(off);
+        file.readFully(d);
+        int n = u16(d, 0) & 0x3fff;
+        int oLon = i32(d, 4), oLat = i32(d, 8);
+        List<Camera> out = new ArrayList<Camera>(n);
+        int p = 16;
+        for (int i = 0; i < n; i++) {
+            if (p + 12 > d.length) return NONE;
+            int b0 = d[p] & 0xff, b1 = d[p + 1] & 0xff;
+            p += 2;
+            int type = b0 & 0x1f, sub = (b0 >> 5) & 3, grp = b0 >> 7;
+            int x = u16(d, p), y = u16(d, p + 2), w = u16(d, p + 4);
+            int id = i32(d, p + 6);
+            p += 10;
+            int val = 0;
+            if ((b1 & 0x08) == 0) { if (p + 2 > d.length) return NONE; val = u16(d, p); p += 2; }
+            if ((b1 & 0x40) == 0) p += 6;
+            if ((b1 & 0x20) == 0) p += wideTail ? 8 : 4;
+            if (p > d.length) return NONE;
+            out.add(new Camera(oLon + x, oLat + y, w & 0x1ff, val & 0x1ff, type, sub, grp, id));
+        }
+        return out.toArray(new Camera[out.size()]);
+    }
+
+    /** Signed smallest difference a - b in (-180, 180]. */
+    static double angleDiff(double a, double b) {
+        double d = ((a - b) % 360.0 + 540.0) % 360.0 - 180.0;
+        return d == -180.0 ? 180.0 : d;
+    }
+
+    private static int parseVersion(byte[] h) {
+        String prefix = "FORMAT_VERSION_";
+        for (int i = 0; i < prefix.length(); i++) if (h[i] != (byte) prefix.charAt(i)) return -1;
+        int v = 0, parts = 0, cur = 0, digits = 0;
+        for (int i = prefix.length(); i < 0x30; i++) {
+            int c = h[i] & 0xff;
+            if (c >= '0' && c <= '9') { cur = cur * 10 + (c - '0'); digits++; if (digits > 3) return -1; }
+            else if (c == '.' || c == 0) {
+                if (digits == 0) return -1;
+                v = v * 100 + cur; parts++; cur = 0; digits = 0;
+                if (c == 0) break;
+            } else return -1;
+        }
+        return parts == 3 ? v : -1;
+    }
+
+    private static int u16(byte[] b, int o) { return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8); }
+    private static int i32(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8) | ((b[o + 2] & 0xff) << 16) | ((b[o + 3] & 0xff) << 24);
+    }
+    private static void closeQuiet(Closeable c) { if (c != null) try { c.close(); } catch (IOException ignored) { } }
+}

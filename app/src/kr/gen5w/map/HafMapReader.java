@@ -1668,6 +1668,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return (nul >= 0 ? s.substring(0, nul) : s).trim();
     }
 
+    static String readBankIndex(File f) { return readSmallAscii(f); }
+
     private static String readSmallAscii(File f) {
         if (!f.isFile() || !f.canRead()) return "";
         FileInputStream fis = null;

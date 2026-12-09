@@ -39,6 +39,7 @@ import kr.gen5w.hud.NativeWarningSupport;
 import kr.gen5w.hud.TurnFrame;
 import kr.gen5w.hud.StockTurn;
 import kr.gen5w.map.CompactMapPackReader;
+import kr.gen5w.map.HafAipCameraReader;
 import kr.gen5w.map.HafMapReader;
 import kr.gen5w.map.HudMapMatcher;
 import kr.gen5w.map.VehiclePose;
@@ -97,6 +98,16 @@ public final class CoreService extends Service {
     private long lastStockIdleLaneMs = -1L;
     private VehiclePoseTracker poseTracker;
     private volatile HafMapReader hafMapReader;
+    private volatile HafAipCameraReader cameraReader;
+    private int cameraShadowId = Integer.MIN_VALUE;
+    private long cameraShadowLogMs = -1L;
+    private final Runnable cameraShadowTick = new Runnable() {
+        public void run() {
+            if (stopping) return;
+            try { cameraShadow(); } catch (RuntimeException e) { writeDebugLog("CAMERA_SHADOW: error=" + e.getClass().getSimpleName()); }
+            if (!stopping && io != null) io.postDelayed(this, 1000L);
+        }
+    };
     private volatile HudMapMatcher mapMatcher;
     private volatile boolean mapMatchEnabled = true;
     private volatile boolean stockIdleLaneEnabled = true;
@@ -137,6 +148,10 @@ public final class CoreService extends Service {
                 mapMatcher = new HudMapMatcher(haf, pack);
                 mapMatchInitSummary = "MAPMATCH_INIT: haf=" + haf.getProbeSummary() + " pack=" + pack.getStatus();
                 writeDebugLog(mapMatchInitSummary);
+                HafAipCameraReader cam = HafAipCameraReader.openDefault();
+                cameraReader = cam;
+                writeDebugLog("CAMERA_INIT: tp=" + cam.getStatus());
+                if (cam.isAvailable()) io.postDelayed(cameraShadowTick, 1000L);
             }
         });
         stockGuidance = new StockGuidance();
@@ -353,6 +368,8 @@ public final class CoreService extends Service {
         try { unregisterReceiver(systemReceiver); } catch (Exception ignored) {}
         if (poseTracker != null) poseTracker.stop();
         if (hafMapReader != null) hafMapReader.close();
+        if (io != null) io.removeCallbacks(cameraShadowTick);
+        if (cameraReader != null) cameraReader.close();
         stopAaSocketServer();
         epoch.close();
         main.removeCallbacksAndMessages(null);
@@ -1310,6 +1327,36 @@ public final class CoreService extends Service {
     }
 
     private long now() { return android.os.SystemClock.elapsedRealtime(); }
+
+    /**
+     * Shadow mode for the OEM camera layer: logs the nearest camera ahead (kind, id, limit, distance,
+     * bearing offset) about once a second while one is within 400 m. It writes nothing to the cluster
+     * and stores no coordinates; the stock warning channel stays untouched. The purpose is to compare
+     * these lines with the stock navi's warnings on the car before any output is built on them.
+     */
+    private void cameraShadow() {
+        HafAipCameraReader cam = cameraReader;
+        if (cam == null || !cam.isAvailable() || poseTracker == null) return;
+        VehiclePose pose = poseTracker.latestPose();
+        long t = now();
+        if (pose == null || t - pose.elapsedMs > 3000L || !pose.hasSpeed() || pose.speedMps < 2f) {
+            cameraShadowId = Integer.MIN_VALUE;
+            return;
+        }
+        HafAipCameraReader.Ahead a = cam.nearestAhead(pose, 400.0, 30.0, 45.0);
+        if (a == null) {
+            if (cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
+            cameraShadowId = Integer.MIN_VALUE;
+            return;
+        }
+        HafAipCameraReader.Camera c = a.camera;
+        if (c.id == cameraShadowId && cameraShadowLogMs >= 0 && t - cameraShadowLogMs < 2000L) return;
+        cameraShadowId = c.id;
+        cameraShadowLogMs = t;
+        writeDebugLog("CAMERA_SHADOW: grp=" + c.grp + " type=" + c.type + " sub=" + c.sub + " id=" + c.id
+                + " limit=" + c.speedKmh + " dist=" + (int) a.distM + " off=" + (int) a.bearingOffsetDeg
+                + " speed=" + (int) (pose.speedMps * 3.6f));
+    }
 
     /** Broadcast active phone guidance lease to wrapped com.mnsoft.navi on io thread. */
     private void notifyNaviPhoneGuiding(boolean active) {
