@@ -42,6 +42,13 @@ public class NavigationCluster {
             int nonSpeed, int warningZone, int curveWarning, int mergeWarning, int tollGateCurrency,
             int tollGate, int displayTG, int barGraphLevel, int speedLimit, int busSpeed,
             int speedLimitType, int speedLimitUnit, int speedInfoType) { throw new RuntimeException("stub"); }
+    public static final class NaviTbtTrapInfo {
+        public int barGraphLevel, busSpeed, cameraSafetyAlert, curveWarning, displayCountry,
+                displayTG, fixedSpeed, mergeWarning, mobileSpeed, nonSpeed, overSpeedAlarm,
+                redlineSpeed, speedInfoType, speedLimit, speedLimitType, speedLimitUnit,
+                tollGate, tollGateCurrency, warningZone, warningZone2, warningZone3, warningZone4;
+    }
+    public void updateTBTTrapInfoNew(NaviTbtTrapInfo info) { throw new RuntimeException("stub"); }
     public void updateSTD_NAVI_PE_00_Info(int tunnelDistance, int tunnelRoadClass, int tunnelExist,
             int parkingLot, int airConditionWarning, int airConditionType) { throw new RuntimeException("stub"); }
 }

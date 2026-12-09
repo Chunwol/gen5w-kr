@@ -150,4 +150,35 @@ chmod 755 "$USB"
 grep -q 'stopped: USB mounted read-only' "$W/service.log" || fail "RO USB stop note missing: $(cat "$W/service.log")"
 ok 'read-only USB stops quietly without spurious shell stderr or toast'
 
+# 8. B11: Missing sed in PATH and failing snapshot must NEVER abort drive/wire logging.
+rm -rf "$D" "$W/toasts"
+printf '/dev/block/vold/8:1 %s vfat rw,relatime 0 0\n' "$USB" > "$MOUNTS"
+mkdir -p "$W/nosed-bin"
+for cmd in sleep cat mkdir rm chmod ln ls grep renice; do
+    p=$(command -v "$cmd" 2>/dev/null || true)
+    [ -n "$p" ] && ln -sf "$p" "$W/nosed-bin/$cmd"
+done
+ln -sf "$W/getprop" "$W/nosed-bin/getprop"
+ln -sf "$W/df" "$W/nosed-bin/df"
+ln -sf "$W/am" "$W/nosed-bin/am"
+ln -sf "$W/logcat" "$W/nosed-bin/logcat"
+printf '#!/bin/sh\ni=0\nwhile [ $i -lt 250 ]; do echo "line-$i"; i=$((i+1)); done\n' > "$W/nosed-bin/iptables"
+chmod +x "$W/nosed-bin/iptables"
+ln -sf "$(command -v mksh)" "$W/nosed-bin/mksh"
+TIMEOUT_BIN=$(command -v timeout)
+PATH="$W/nosed-bin" run "$TIMEOUT_BIN" 6 "$W/nosed-bin/mksh" "$PKG/service.sh" > "$W/service.log" 2>&1 || true
+[ -f "$D/aa-diag-latest.txt" ] || { cat "$W/service.log"; fail 'snapshot file created without sed'; }
+snap_lines=$(wc -l < "$D/aa-diag-latest.txt")
+[ "$snap_lines" -le 220 ] || fail "snapshot lines not bounded without sed: $snap_lines"
+grep -qx 'D1|99999999|2|36|5000|600|10|10|0|0' "$D/drive-00.log" || fail 'drive log recorded without sed'
+grep -q 'event=iap2-connected' "$D/wire-00.log" || fail 'wire log recorded without sed'
+rm -rf "$D"
+mkdir -p "$D"
+printf 'gen5w-drive-log-v2\n' > "$D/.owner"
+mkdir "$D/aa-diag-latest.txt"
+PATH="$W/nosed-bin" run "$TIMEOUT_BIN" 6 "$W/nosed-bin/mksh" "$PKG/service.sh" > "$W/service.log" 2>&1 || true
+grep -qx 'D1|99999999|2|36|5000|600|10|10|0|0' "$D/drive-00.log" || fail 'drive log survives failing snapshot'
+grep -q 'event=iap2-connected' "$D/wire-00.log" || fail 'wire log survives failing snapshot'
+ok 'missing sed and non-fatal snapshot failure keep drive/wire logging alive'
+
 echo 'portable drive log: all tests passed'

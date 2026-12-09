@@ -73,6 +73,26 @@ public class AaNavigationParserTest {
   ok(rbCache.update(rbSnap.icon,rbSnap.secondIcon,rbSnap.distanceMeters,rbSnap.road,rbSnap.tunnel,rbSnap.maneuver,1000L));
   StockTurn.Frame rbFrame=StockTurn.build(rbCache.maneuver(),rbCache.icon(),rbCache.distance(),false);
   ok(rbFrame.displayType==StockTurn.DISPLAY_ROTARY_CCW && rbFrame.directionType==12 && rbFrame.sideStreet==0x0011 && rbFrame.combiSideStreet==0);
+
+  // B9 & R3: 43/44 CW roundabouts, 45/46 CCW roundabouts, bare fallback, and signed exitAngle.
+  ok(icon(cat(b(8,43),b(24,142,2)))==0xc3 && icon(cat(b(8,44),b(24,90)))==0xc9);
+  ok(icon(cat(b(8,45),b(24,90)))==0x63 && icon(cat(b(8,46),b(24,142,2)))==0x69);
+  ok(icon(b(8,43))==0x41 && icon(b(8,44))==0x41 && icon(b(8,45))==0x41 && icon(b(8,46))==0x41);
+  AaNavigationParser.Step bare43=AaNavigationParser.parse(0x8006,field(1,field(1,b(8,43)))).steps.get(0);
+  ok(bare43.roundaboutContinuation() && !bare43.roundaboutWithExit());
+  AaNavigationParser.Step exit43=AaNavigationParser.parse(0x8006,field(1,field(1,cat(b(8,43),b(24,90))))).steps.get(0);
+  ok(!exit43.roundaboutContinuation() && exit43.roundaboutWithExit() && exit43.maneuver.drivingSide==1 && exit43.maneuver.exitAngle==-90);
+  AaNavigationParser.Step ccwLeft=AaNavigationParser.parse(0x8006,field(1,field(1,cat(b(8,35),b(24,142,2))))).steps.get(0);
+  ok(ccwLeft.maneuver.exitAngle==-90);
+  AaNavigationParser.Step ccwSharpLeft=AaNavigationParser.parse(0x8006,field(1,field(1,cat(b(8,35),b(24,187,2))))).steps.get(0);
+  ok(ccwSharpLeft.maneuver.exitAngle==-135);
+  AaNavigationParser.Step cwRight=AaNavigationParser.parse(0x8006,field(1,field(1,cat(b(8,43),b(24,142,2))))).steps.get(0);
+  ok(cwRight.maneuver.exitAngle==90);
+
+  // 0x8007 tag 18 -> tag 10 destination distance unwrap.
+  AaNavigationParser.Event destDist=AaNavigationParser.parse(0x8007,b(18,5,10,3,8,194,3));
+  ok(destDist.destinationDistanceMeters==450);
+
   System.out.println("AaNavigationParserTest OK");
  }
 }

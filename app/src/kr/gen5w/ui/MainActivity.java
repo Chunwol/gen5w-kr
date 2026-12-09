@@ -559,11 +559,6 @@ public final class MainActivity extends Activity {
             ppRow(page, "Apple CarPlay 사용", "순정 Apple CarPlay 사용 설정을 켜고 끕니다.", ppLock, ProjectionSettings.KEY_CP_ENABLE);
             ppRow(page, "Android Auto 사용", "순정 Android Auto 활성화 설정을 켜고 끕니다.", ppLock, ProjectionSettings.KEY_AA_ENABLE);
             ppRow(page, "CarPlay 우핸들 레이아웃 (RHD)", "켜면 CarPlay 사이드바를 오른쪽(우핸들 차량 기준)으로 옮깁니다. 변경 시 CarPlay를 다시 연결해 적용합니다.", ppLock, ProjectionSettings.KEY_CP_RHD);
-            final boolean aaDyn = HudSwitch.isAaDynamicResize(new File(getApplicationInfo().dataDir));
-            switchRowView(page, "AA 동적 화면 전환 (1240↔1920, 실험)", "켜면 Android Auto 연결 중 INFO/분할 토글 시 0x8009 인셋 재협상을 시도합니다(미응답 시 자동 복귀).",
-                    readable ? null : "상태를 읽을 수 없어 바꿀 수 없습니다", aaDyn ? "on" : "off", new View.OnClickListener() {
-                        public void onClick(View v) { sendAaDynamicRequest(); }
-                    });
             section(page, "주행 기록");
             flagSwitchRow(page, "USB 주행 로그 자동 기록", "켜면 USB 메모리가 꽂혀 있을 때 주행·연결 기록을 GEN5W-DRIVELOG 폴더에 자동 저장합니다.",
                     lockMsg, "drivelog", model.switchDrivelog());

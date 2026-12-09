@@ -30,6 +30,16 @@ for path in "$GEN5W_ENGINE_JAR" "$GEN5W_ADAPTER_JAR" "$GEN5W_HOOK_LIBRARY"; do
     done
 done
 export GEN5W_PACKAGE GEN5W_ENGINE_JAR GEN5W_ENGINE_CACHE GEN5W_ADAPTER_JAR GEN5W_HOOK_LIBRARY
+case "${GEN5W_WRAPPER_PID_FD:-}" in ''|0|*[!0-9]*) unset GEN5W_WRAPPER_PID_FD;; *)
+    export GEN5W_WRAPPER_PID_FD
+    gen5w_prev=
+    for gen5w_a do
+        shift
+        if [ "$gen5w_prev" = com.android.internal.os.WrapperInit ]; then set -- "$@" 0; else set -- "$@" "$gen5w_a"; fi
+        gen5w_prev=$gen5w_a
+    done
+    unset gen5w_prev gen5w_a;;
+esac
 LD_PRELOAD="$GEN5W_HOOK_LIBRARY${LD_PRELOAD:+:$LD_PRELOAD}"
 export LD_PRELOAD
 # This is the original app_process command supplied by WrapperInit.

@@ -16,12 +16,22 @@ public final class NaviAdapters {
   static final String PERM_HUD_INPUT = "kr.gen5w.permission.HUD_INPUT";
   static final long LEASE_MS = 15000L;
   private static final long TRAP_BAR_MAX_AGE_MS = 5000L;
-  private static final int TRAP_BAR_INDEX = 11; // 12th argument; ClusterService frame byte 8
   private static final long MAX_CLOCK_SKEW_MS = 1000L;
 
   // Strict lock ordering: always acquire OUTPUT_LOCK before STATE_LOCK; never hold STATE_LOCK across Hook.original().
   private static final Object OUTPUT_LOCK = new Object();
   private static final Object STATE_LOCK = new Object();
+  private static final java.util.concurrent.ExecutorService TRAP_RESEND_EXEC =
+      java.util.concurrent.Executors.newSingleThreadExecutor(
+          new java.util.concurrent.ThreadFactory() {
+            public Thread newThread(Runnable r) {
+              Thread t = new Thread(r, "Gen5wTrapResend");
+              t.setDaemon(true);
+              return t;
+            }
+          });
+  private static final java.util.concurrent.atomic.AtomicBoolean trapResendQueued =
+      new java.util.concurrent.atomic.AtomicBoolean(false);
   private static volatile ProjectionAdapters.Transaction transaction;
   private static volatile Context appContext;
   private static boolean stockActive;
@@ -30,7 +40,8 @@ public final class NaviAdapters {
   private static long guidingUntilMs;
   private static int phoneBarGraphLevel;
   private static long phoneBarAtMs;
-  private static final Object[] lastTrapFrame = new Object[17];
+  private static Object lastTrapStockCopy;
+  private static int lastTrapStockBar = Integer.MIN_VALUE;
   private static Object lastTrapReceiver;
   private static int lastTrapHandle = -1;
   private static int lastTrapEmittedBar = Integer.MIN_VALUE;
@@ -151,29 +162,31 @@ public final class NaviAdapters {
 
   static void setPhoneGuiding(boolean active, long sentAtMs, int barGraphLevel) {
     long now = SystemClock.elapsedRealtime();
-    boolean barChanged = false;
+    boolean resendNeeded = false;
     synchronized (STATE_LOCK) {
       if (sentAtMs < 0L || sentAtMs > now + MAX_CLOCK_SKEW_MS) return;
       if (lastSentAtMs > 0L && sentAtMs < lastSentAtMs) return;
       if (!active) {
+        boolean hadPhoneBar = phoneBarAtMs > 0L || guidingUntilMs > 0L;
         lastSentAtMs = sentAtMs;
         guidingUntilMs = 0L;
         phoneBarGraphLevel = 0;
         phoneBarAtMs = 0L;
-        return;
+        resendNeeded = hadPhoneBar;
+      } else {
+        if (stockActive) return;
+        if (yieldedAtMs > 0L && sentAtMs <= yieldedAtMs) return;
+        long expiry = sentAtMs + LEASE_MS;
+        if (expiry <= now) return;
+        lastSentAtMs = sentAtMs;
+        guidingUntilMs = expiry;
+        int bounded = Math.max(0, Math.min(100, barGraphLevel));
+        resendNeeded = phoneBarAtMs == 0L || phoneBarGraphLevel != bounded;
+        phoneBarGraphLevel = bounded;
+        phoneBarAtMs = sentAtMs;
       }
-      if (stockActive) return;
-      if (yieldedAtMs > 0L && sentAtMs <= yieldedAtMs) return;
-      long expiry = sentAtMs + LEASE_MS;
-      if (expiry <= now) return;
-      lastSentAtMs = sentAtMs;
-      guidingUntilMs = expiry;
-      int bounded = Math.max(0, Math.min(100, barGraphLevel));
-      barChanged = phoneBarAtMs == 0L || phoneBarGraphLevel != bounded;
-      phoneBarGraphLevel = bounded;
-      phoneBarAtMs = sentAtMs;
     }
-    if (barChanged) resendLatestTrapIfFresh();
+    if (resendNeeded) scheduleTrapResend();
   }
 
   public static synchronized boolean install(Context context) throws Throwable {
@@ -208,16 +221,19 @@ public final class NaviAdapters {
           Float.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
           Integer.TYPE, Integer.TYPE));
 
-      installIfPresent(tx, nc, "updateTBTTrapInfo",
-          NaviAdapters.class.getDeclaredMethod("updateTBTTrapInfo", Object.class,
-              Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
-              Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
-              Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
-              Integer.TYPE, Integer.TYPE, Integer.TYPE),
-          Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
-          Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
-          Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
-          Integer.TYPE, Integer.TYPE);
+      // V039 com.mnsoft.navi sends live trap frames through updateTBTTrapInfoNew(NaviTbtTrapInfo)
+      // (HKMC_Navi_ExSL/com/mnsoft/navi/e/a.java:365,394). The 17-int overload is only called on
+      // SD eject teardown with all-zero arguments and must not be hooked as the driving trap frame.
+      try {
+        Class<?> trapInfo = Class.forName(
+            "com.hkmc.cluster.NavigationCluster$NaviTbtTrapInfo", false,
+            context.getClassLoader());
+        installIfPresent(tx, nc, "updateTBTTrapInfoNew",
+            NaviAdapters.class.getDeclaredMethod("updateTBTTrapInfoNew", Object.class,
+                Object.class, Integer.TYPE), trapInfo);
+      } catch (ClassNotFoundException ignored) {
+      } catch (LinkageError ignored) {
+      }
 
       installIfPresent(tx, nc, "updateTBTSubInfo",
           NaviAdapters.class.getDeclaredMethod(
@@ -396,13 +412,17 @@ public final class NaviAdapters {
       float direction, float distance, int distanceErr, int combiSideStreet,
       int scale, int barGraphLevel, int barGraphLevelErr, int handle) throws Throwable {
     ensureReceiver();
+    boolean restoreTrap = false;
     synchronized (OUTPUT_LOCK) {
       boolean suppress = false;
       synchronized (STATE_LOCK) {
         if (displayType != 8 && displayType != 0) {
           // Stock navigation began an active route turn; immediately yield cluster control.
           stockActive = true;
+          restoreTrap = phoneBarAtMs > 0L || guidingUntilMs > 0L;
           guidingUntilMs = 0L;
+          phoneBarGraphLevel = 0;
+          phoneBarAtMs = 0L;
           yieldedAtMs = SystemClock.elapsedRealtime();
         } else {
           stockActive = false;
@@ -412,43 +432,61 @@ public final class NaviAdapters {
       driveLog(KIND_TBT, suppress, displayType, distanceErr);
       rawLog("updateTBTInfo", displayType, sideStreet, direction, distance, distanceErr, combiSideStreet, scale, barGraphLevel, barGraphLevelErr);
       iconLog(displayType, sideStreet, combiSideStreet, distance, distanceErr);
-      if (suppress) return;
-      Hook.original(handle, receiver, new Object[] {
-          Integer.valueOf(displayType), Integer.valueOf(sideStreet),
-          Float.valueOf(direction), Float.valueOf(distance),
-          Integer.valueOf(distanceErr), Integer.valueOf(combiSideStreet),
-          Integer.valueOf(scale), Integer.valueOf(barGraphLevel),
-          Integer.valueOf(barGraphLevelErr)});
+      if (!suppress) {
+        Hook.original(handle, receiver, new Object[] {
+            Integer.valueOf(displayType), Integer.valueOf(sideStreet),
+            Float.valueOf(direction), Float.valueOf(distance),
+            Integer.valueOf(distanceErr), Integer.valueOf(combiSideStreet),
+            Integer.valueOf(scale), Integer.valueOf(barGraphLevel),
+            Integer.valueOf(barGraphLevelErr)});
+      }
     }
+    if (restoreTrap) scheduleTrapResend();
   }
 
-  public static void updateTBTTrapInfo(Object receiver, int fixedSpeed, int mobileSpeed,
-      int overSpeedAlarm, int redlineSpeed, int nonSpeed, int warningZone,
-      int curveWarning, int mergeWarning, int tollGateCurrency, int tollGate,
-      int displayTG, int barGraphLevel, int speedLimit, int busSpeed,
-      int speedLimitType, int speedLimitUnit, int speedInfoType, int handle) throws Throwable {
+  private static Object cloneTrapInfo(Object src) throws Exception {
+    java.lang.reflect.Constructor<?> ctor = src.getClass().getDeclaredConstructor();
+    ctor.setAccessible(true);
+    Object copy = ctor.newInstance();
+    for (java.lang.reflect.Field f : src.getClass().getDeclaredFields()) {
+      if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+      f.setAccessible(true);
+      f.set(copy, f.get(src));
+    }
+    return copy;
+  }
+
+  public static void updateTBTTrapInfoNew(Object receiver, Object info, int handle)
+      throws Throwable {
     ensureReceiver();
-    Object[] stock = new Object[] {
-        Integer.valueOf(fixedSpeed), Integer.valueOf(mobileSpeed), Integer.valueOf(overSpeedAlarm),
-        Integer.valueOf(redlineSpeed), Integer.valueOf(nonSpeed), Integer.valueOf(warningZone),
-        Integer.valueOf(curveWarning), Integer.valueOf(mergeWarning), Integer.valueOf(tollGateCurrency),
-        Integer.valueOf(tollGate), Integer.valueOf(displayTG), Integer.valueOf(barGraphLevel),
-        Integer.valueOf(speedLimit), Integer.valueOf(busSpeed), Integer.valueOf(speedLimitType),
-        Integer.valueOf(speedLimitUnit), Integer.valueOf(speedInfoType)};
-    rawLog("updateTBTTrapInfo", stock);
-    synchronized (OUTPUT_LOCK) {
-      System.arraycopy(stock, 0, lastTrapFrame, 0, stock.length);
-      lastTrapReceiver = receiver;
-      lastTrapHandle = handle;
-      int outBar = barGraphLevel;
-      synchronized (STATE_LOCK) {
-        if (isFreshPhoneBarLocked()) outBar = phoneBarGraphLevel;
+    boolean originalStarted = false;
+    try {
+      if (info == null) { originalStarted = true; Hook.original(handle, receiver, new Object[] {null}); return; }
+      java.lang.reflect.Field bar = info.getClass().getDeclaredField("barGraphLevel");
+      bar.setAccessible(true);
+      int stockBar = bar.getInt(info);
+      Object stockCopy = cloneTrapInfo(info);
+      Object outCopy = cloneTrapInfo(info);
+      synchronized (OUTPUT_LOCK) {
+        lastTrapReceiver = receiver;
+        lastTrapHandle = handle;
+        lastTrapStockCopy = stockCopy;
+        lastTrapStockBar = stockBar;
+        int outBar = stockBar;
+        synchronized (STATE_LOCK) {
+          if (isFreshPhoneBarLocked()) outBar = phoneBarGraphLevel;
+        }
+        bar.setInt(outCopy, outBar);
+        lastTrapEmittedBar = outBar;
+        rawLog("updateTBTTrapInfoNew", info);
+        if (outBar != stockBar) trapLog("OURS trapBar", outBar, stockBar);
+        originalStarted = true;
+        Hook.original(handle, receiver, new Object[] {outCopy});
       }
-      Object[] out = stock.clone();
-      out[TRAP_BAR_INDEX] = Integer.valueOf(outBar);
-      lastTrapEmittedBar = outBar;
-      if (outBar != barGraphLevel) trapLog("OURS trapBar", out);
-      Hook.original(handle, receiver, out);
+    } catch (Throwable failure) {
+      // Once the stock call has started, never repeat it: surface the stock outcome unchanged.
+      if (originalStarted) throw failure;
+      Hook.original(handle, receiver, new Object[] {info});
     }
   }
 
@@ -458,28 +496,49 @@ public final class NaviAdapters {
         && phoneBarAtMs > 0L && now - phoneBarAtMs < TRAP_BAR_MAX_AGE_MS;
   }
 
-  private static void resendLatestTrapIfFresh() {
-    synchronized (OUTPUT_LOCK) {
-      if (lastTrapReceiver == null || lastTrapHandle < 0) return;
-      int bar;
-      synchronized (STATE_LOCK) {
-        if (!isFreshPhoneBarLocked() || lastTrapEmittedBar == phoneBarGraphLevel) return;
-        bar = phoneBarGraphLevel;
-      }
-      Object[] out = lastTrapFrame.clone();
-      out[TRAP_BAR_INDEX] = Integer.valueOf(bar);
-      lastTrapEmittedBar = bar;
-      trapLog("OURS trapBar", out);
-      try { Hook.original(lastTrapHandle, lastTrapReceiver, out); }
-      catch (Throwable ignored) { }
+  private static void scheduleTrapResend() {
+    if (!trapResendQueued.compareAndSet(false, true)) return;
+    try {
+      TRAP_RESEND_EXEC.execute(new Runnable() {
+        public void run() {
+          trapResendQueued.set(false);
+          resendLatestTrap();
+        }
+      });
+    } catch (Throwable ignored) {
+      trapResendQueued.set(false);
     }
   }
 
-  private static void trapLog(String prefix, Object[] args) {
+  private static void resendLatestTrap() {
+    synchronized (OUTPUT_LOCK) {
+      if (lastTrapReceiver == null || lastTrapHandle < 0 || lastTrapStockCopy == null) return;
+      int targetBar;
+      synchronized (STATE_LOCK) {
+        targetBar = isFreshPhoneBarLocked() ? phoneBarGraphLevel : lastTrapStockBar;
+      }
+      if (lastTrapEmittedBar == targetBar) return;
+      try {
+        Object outCopy = cloneTrapInfo(lastTrapStockCopy);
+        java.lang.reflect.Field bar = outCopy.getClass().getDeclaredField("barGraphLevel");
+        bar.setAccessible(true);
+        bar.setInt(outCopy, targetBar);
+        lastTrapEmittedBar = targetBar;
+        trapLog("OURS trapBar", targetBar, lastTrapStockBar);
+        Hook.original(lastTrapHandle, lastTrapReceiver, new Object[] {outCopy});
+      } catch (Throwable ignored) { }
+    }
+  }
+
+  static void awaitTrapResendForTest() throws Exception {
+    TRAP_RESEND_EXEC.submit(new Runnable() {
+      public void run() {}
+    }).get(2L, java.util.concurrent.TimeUnit.SECONDS);
+  }
+
+  private static void trapLog(String prefix, int outBar, int stockBar) {
     try {
-      StringBuilder b = new StringBuilder(prefix);
-      for (Object arg : args) b.append(' ').append(arg);
-      android.util.Log.i("Gen5wNavi", b.toString());
+      android.util.Log.i("Gen5wNavi", prefix + " outBar=" + outBar + " stockBar=" + stockBar);
     } catch (Throwable ignored) {}
   }
 

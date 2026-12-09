@@ -89,7 +89,7 @@ FILES['kr/gen5w/portable/BindingTest.java'] = FILES['kr/gen5w/portable/BindingTe
     'public int w=1920;public Screen value=Screen.VideoStream_1920x720_60fps;')
 FILES['kr/gen5w/portable/DisplayNative.java']=FILES['kr/gen5w/portable/DisplayNative.java'].replace(
  'public static int status=1',
- 'public static int legacy;public static long[] state;public static int prepareLegacy(){legacy++;return 1;}public static int status=1').replace(
+ 'public static long[] state;public static int status=1').replace(
  'snapshot(){return null;}', 'snapshot(){return state==null?null:state.clone();}')
 FILES['android/os/SystemClock.java']='''package android.os;public class SystemClock {
  public static long now=100;public static long elapsedRealtime(){return now;}}'''
@@ -171,12 +171,17 @@ FILES['kr/gen5w/portable/PanelRoundTripTest.java']='''package kr.gen5w.portable;
   DisplayNative.state[1]=DisplayNative.state[7]=round+2;DisplayNative.state[2]=1;
   DisplayNative.state[4]=area;DisplayNative.state[12]=w;
   DipoDisplayBindings.changed();Handler.tick();ck(s.kL.params.width==w,"new verified header drives Surface size");
-  s.kL.w=w;s.kL.holder.callbacks.get(0).surfaceChanged(s.kL.holder,0,w,720);
+  s.kL.w=w;s.kR.w=w;s.kL.holder.callbacks.get(0).surfaceChanged(s.kL.holder,0,w,720);
   ck(DisplayNative.binds==binds,"size-only surfaceChanged must not create a new native presentation serial");
   DisplayNative.state[2]=2;Handler.tick();
  }
+ // A stock visibility/layout change can narrow the container without changing the Surface dimensions.
+ s.kR.w=640;s.kR.params.width=640;Handler.tick();
+ ck(s.kR.params.width==1920,"narrow video container must be repaired even when Surface is full size");
  DipoDisplayBindings.paused(s);
- System.out.println("PASS INFO split/full/split/full with fixed decor and no native rebind loop");
+ ck(s.kL.params.width==1280&&s.kR.params.width==1280,
+    "ending the dynamic session restores the OEM layout parameters");
+ System.out.println("PASS INFO split/full and 640px ancestor recovery with OEM layout restore");
  }}
 '''
 

@@ -122,11 +122,12 @@ cat > "$w/driver.c" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include <jni.h>
 extern char **environ;
-static const char *names[] = {"GEN5W_PACKAGE", "GEN5W_ENGINE_JAR", "GEN5W_ENGINE_CACHE", "GEN5W_ADAPTER_JAR", "GEN5W_HOOK_LIBRARY", "GEN5W_PROBE", "GEN5W_EXTRA", 0};
+static const char *names[] = {"GEN5W_PACKAGE", "GEN5W_ENGINE_JAR", "GEN5W_ENGINE_CACHE", "GEN5W_ADAPTER_JAR", "GEN5W_HOOK_LIBRARY", "GEN5W_PROBE", "GEN5W_WRAPPER_PID_FD", "GEN5W_EXTRA", 0};
 static void dump(const char *who) {
     for (char **entry = environ; *entry; entry++)
         if (!strncmp(*entry, "GEN5W_", 6) || !strncmp(*entry, "LD_PRELOAD=", 11)) printf("%s environ %s\n", who, *entry);
@@ -186,6 +187,33 @@ int main(int argc, char **argv) {
         run("child");
         unsetenv("GEN5W_PROBE"); unsetenv("GEN5W_PACKAGE"); unsetenv("LD_PRELOAD");
         marker();
+    } else if (!strcmp(mode, "launch-pid-pipe")) {
+        int fds[2];
+        if (pipe(fds) != 0) return 2;
+        fflush(stdout);
+        pid_t child = fork();
+        if (!child) {
+            close(fds[0]);
+            char fd_text[16];
+            snprintf(fd_text, sizeof(fd_text), "%d", fds[1]);
+            setenv("GEN5W_WRAPPER_PID_FD", fd_text, 1);
+            setenv("LD_PRELOAD", "/w/libgen5whook.so", 1);
+            execl("/w/driver", "com.daudio.app.dipo", "child", (char *)0);
+            _exit(127);
+        }
+        close(fds[1]);
+        uint8_t buf[4] = {0};
+        size_t off = 0;
+        ssize_t n;
+        while (off < 4 && (n = read(fds[0], buf + off, 4 - off)) > 0) off += (size_t)n;
+        uint8_t extra = 0;
+        ssize_t eof_read = read(fds[0], &extra, 1);
+        close(fds[0]);
+        uint32_t reported = off == 4 ? ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) | ((uint32_t)buf[2] << 8) | (uint32_t)buf[3] : 0;
+        int status = 0;
+        waitpid(child, &status, 0);
+        printf("pipe bytes=%zu reported=%u child=%d eof=%d exit=%d\n",
+               off, reported, (int)child, eof_read == 0 ? 1 : 0, WIFEXITED(status) ? WEXITSTATUS(status) : 128);
     } else return 64;
     return 0;
 }
@@ -247,6 +275,8 @@ echo '== probe1'
 chroot "$r" /usr/bin/env -i PATH=/usr/bin "$bcp" /w/driver launch-probe
 echo '== probe2'
 chroot "$r" /usr/bin/env -i PATH=/usr/bin "$bcp" /w/driver launch-probe
+echo '== pid-pipe'
+chroot "$r" /usr/bin/env -i PATH=/usr/bin "$bcp" /w/driver launch-pid-pipe
 NS
 '''
 
@@ -427,6 +457,17 @@ class HookProcessEnvironment(unittest.TestCase):
         first = [line for line in _section(self.output, "probe1") if line.startswith("parent pid=")]
         second = [line for line in _section(self.output, "probe2") if line.startswith("parent pid=")]
         self.assertNotEqual(first, second)
+
+    def test_wrapper_pid_fd_reported_before_vm_startup(self):
+        lines = _section(self.output, "pid-pipe")
+        match = [line for line in lines if line.startswith("pipe ")]
+        self.assertEqual(len(match), 1, lines)
+        fields = dict(item.split("=", 1) for item in match[0].split()[1:])
+        self.assertEqual(fields["bytes"], "4", lines)
+        self.assertEqual(fields["reported"], fields["child"], lines)
+        self.assertEqual(fields["eof"], "1", lines)
+        self.assertEqual(fields["exit"], "0", lines)
+        self.assertEqual([line for line in lines if " environ " in line], [], lines)
 
 
 class BootstrapContract(unittest.TestCase):

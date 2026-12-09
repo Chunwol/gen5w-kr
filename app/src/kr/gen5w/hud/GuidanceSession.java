@@ -425,9 +425,9 @@ public final class GuidanceSession {
     }
     /** Retry the most recent desired outputs, including clears, without route input. */
     public void retryOutput() {
+        if (desiredTbt) emitTbt(desiredManeuver, desiredIcon, desiredSecondIcon, desiredDistance);
         if (desiredFrame != null) emit(desiredFrame);
         if (desiredLanes != null) emitLanes(desiredLanes);
-        if (desiredTbt) emitTbt(desiredManeuver, desiredIcon, desiredSecondIcon, desiredDistance);
         if (desiredRemaining != Long.MIN_VALUE) emitRemaining(desiredRemaining);
         if (desiredDestination != null) emitDestination(desiredDestination);
         if (desiredTime != Long.MIN_VALUE) emitTime(desiredTime);
@@ -444,6 +444,8 @@ public final class GuidanceSession {
         Maneuver first = maneuvers.get(key(component, current[0]));
         return first != null && first.afterRoad != null ? first.afterRoad : "";
     }
+    /** Resend the same turn icons when the independently matched map label changes. */
+    public void invalidateTurnList() { lastFrame = null; }
     /** A failed cluster binding may have lost all output channels. */
     public void invalidateOutput() {
         lastFrame = null; lastLanes = null;

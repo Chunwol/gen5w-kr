@@ -26,12 +26,12 @@ stubs = {
 import android.content.Context; import android.os.Handler;
 final class V039RelayCoordinator {
  interface Events { void relayEvent(String name,String result); }
- int starts,cancels,losses; long owner; boolean running;
+ int starts,cancels,losses,aaEnsures,aaStops; long owner,lastAaGen; String lastAaAddr,lastAaStopReason; boolean running,aaActive;
  V039RelayCoordinator(Context c,Handler h,Events e){} void open(){} void tick(){}
- void start(String a){starts++;owner++;} long generation(){return owner;} void candidateLost(){owner++;losses++;running=false;} void handoverRequested(){}
+ void start(String a){starts++;owner++;aaActive=false;} long generation(){return owner;} void candidateLost(){owner++;losses++;running=false;aaActive=false;} void handoverRequested(){}
  boolean owned; int kept,retries; boolean hasCandidate(String a){return owned;} boolean carPlayOwned(){return owned;} void bluetoothLost(){if(owned){kept++;return;}candidateLost();} void retryNow(){retries++;}
  void handoverConnected(){} void handoverDisconnected(){} void handoverDisconnected(long t){} void apObservedReady(){}
- void ensureAa(String a,long g){} void stopAa(String r){}
+ void ensureAa(String a,long g){aaEnsures++;aaActive=true;lastAaAddr=a;lastAaGen=g;} void stopAa(String r){aaStops++;aaActive=false;lastAaStopReason=r;}
  void credentialsReady(){} void projectionActive(){} void close(){}
  void cancel(BtRelaySession.CancelReason r){cancels++;} boolean active(){return running;} static boolean adapterOk=true; boolean adapterReady(){return adapterOk;}
 }''',
@@ -51,13 +51,15 @@ public class WirelessBridgeIntegrationTest {
         }
     }
     public static class Info {
-        public String getWLDevBtAddr(){return "phone";} public int getWLDType(){return 1;}
+        int type;
+        Info(int t){this.type=t;}
+        public String getWLDevBtAddr(){return "phone";} public int getWLDType(){return type;}
         public boolean getWLDOnOff(){return true;} public boolean getWLDAutoConnection(){return true;}
     }
     public static class Manager {
-        TestContext context; int reads,calls; boolean saved,foreignAfterInspection,unavailableAfterInspection,idle,off,noAuto; volatile boolean crash;
+        TestContext context; int reads,calls,profileType=1; boolean saved,foreignAfterInspection,unavailableAfterInspection,idle,off,noAuto; volatile boolean crash;
         volatile CountDownLatch inspectionEntered,inspectionRelease;
-        public Object getWLDeviceInfo(String a,String b,int c){return saved?new Info():null;}
+        public Object getWLDeviceInfo(String a,String b,int c){return saved?new Info(profileType):null;}
         public String getCPConnectedBTAddress(){outside(); return idle||reads==0?"":"other";}
         public String getAAConnectedBTAddress(){outside(); return "";}
         public int getWirelessConnectState(){outside(); if(inspectionEntered!=null){inspectionEntered.countDown();try{inspectionRelease.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}} reads++; if(reads>1&&unavailableAfterInspection)throw new SecurityException(); return reads>1&&foreignAfterInspection?3:0;}
@@ -80,7 +82,7 @@ public class WirelessBridgeIntegrationTest {
         }
         volatile Thread mainThread; final java.util.concurrent.atomic.AtomicInteger wifiOnMain=new java.util.concurrent.atomic.AtomicInteger(),wifiReads=new java.util.concurrent.atomic.AtomicInteger();
         public Object getSystemService(String n){if("wifi".equals(n)){wifiReads.incrementAndGet();if(Thread.currentThread()==mainThread)wifiOnMain.incrementAndGet();}if("audio".equals(n))return audio;if(bridge!=null)check(!Thread.holdsLock(bridge.session),"service lookup outside monitor");if(manager.crash&&"phoneprojection".equals(n))throw new ExceptionInInitializerError();return "phoneprojection".equals(n)?manager:null;}
-        public PhoneProjectionAccess.Profile find(String a){return manager.saved?new PhoneProjectionAccess.Profile(a,1,!manager.off,!manager.noAuto):null;}
+        public PhoneProjectionAccess.Profile find(String a){return manager.saved?new PhoneProjectionAccess.Profile(a,manager.profileType,!manager.off,!manager.noAuto):null;}
         public void sendBroadcast(android.content.Intent i){check(!Thread.holdsLock(bridge.session),"broadcast outside monitor"); broadcasts++; check("com.daudio.app.phoneprojection".equals(i.pkg)&&i.extras.size()==1,"scoped single extra action"); if(foreignAfterBroadcast)manager.foreignAfterInspection=true; if(unavailableAfterBroadcast)manager.unavailableAfterInspection=true;}
     }
     static void settle(TestContext c) throws Exception {
@@ -388,7 +390,36 @@ public class WirelessBridgeIntegrationTest {
         check(c.bridge.session.generation()>generation,"re-pair creates a fresh candidate generation");
       }finally{c.bridge.shutdown();}
     }
-    public static void main(String[] args)throws Exception{unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
+    static void androidAutoApStartsAndStopsAtBoundaries()throws Exception{
+      java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay");maintain.setAccessible(true);
+      java.lang.reflect.Method inspectRelay=WirelessBridge.class.getDeclaredMethod("inspectRelayProjection",String.class);inspectRelay.setAccessible(true);
+      TestContext c=new TestContext();try{
+        c.manager.saved=true;c.manager.idle=true;c.manager.profileType=PhoneProjectionAccess.TYPE_ANDROID_AUTO;
+        c.bridge.enableRelay();
+        c.bridge.session.candidate("phone",0);
+        c.bridge.session.tick(0);
+        settle(c);
+        maintain.invoke(c.bridge);
+        settle(c);
+        check(c.bridge.relay.aaEnsures==1 && c.bridge.relay.aaActive && "phone".equals(c.bridge.relay.lastAaAddr),
+            "Android Auto candidate triggers ensureAa");
+        c.manager.foreignAfterInspection=true;
+        maintain.invoke(c.bridge);
+        settle(c);
+        check(c.bridge.relay.aaStops>=1 && !c.bridge.relay.aaActive && "foreign-owner".equals(c.bridge.relay.lastAaStopReason),
+            "foreign owner stops active AA AP");
+        c.manager.foreignAfterInspection=false; c.manager.idle=true;
+        maintain.invoke(c.bridge);
+        settle(c);
+        check(c.bridge.relay.aaActive, "AA AP re-arms when idle again");
+        c.bridge.cable=true;
+        inspectRelay.invoke(c.bridge,"phone");
+        settle(c);
+        check(!c.bridge.relay.aaActive && "wired".equals(c.bridge.relay.lastAaStopReason),
+            "cable detected after async inspect stops active AA AP");
+      }finally{c.bridge.shutdown();}
+    }
+    public static void main(String[] args)throws Exception{androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
 }
 """
 with tempfile.TemporaryDirectory(prefix='gen5w-wireless-bridge-') as tmp:

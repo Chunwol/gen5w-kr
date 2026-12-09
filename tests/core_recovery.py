@@ -290,17 +290,18 @@ print('PASS owner provider path, early boot wait, back button permission')
 
 # Exercise the production lease broadcaster: an unleased interval permits stock
 # writes, so unchanged outputs must become pending once on reacquisition.
-methods = block(core, 'private void notifyNaviPhoneGuiding(')
+methods = block(core, 'private void notifyNaviPhoneGuiding(boolean active)') + '\n' + block(core, 'private void notifyNaviPhoneGuiding(boolean active, int barGraphLevel)')
 harness = r'''public class LeaseRecoveryTest {
     static final String ACTION_PHONE_GUIDING="phone";
     static final long PHONE_GUIDING_RENEW_MS=2000;
     boolean stopping, lastPhoneGuidingSent;
+    int lastPhoneBarLevel;
     long lastPhoneGuidingSentMs=-2000, clock=1000, lastPe00Bucket=300;
     long now() { return clock; }
     static class Session { int invalidations; void invalidateOutput() { invalidations++; } }
     Session session=new Session();
     static class DriveLog { static void core(int event,long a,long b,long c,long d,long e,long f) {} }
-    static class Intent { Intent(String action) {} void setPackage(String pkg) {} void putExtra(String key,boolean value) {} void putExtra(String key,long value) {} }
+    static class Intent { Intent(String action) {} void setPackage(String pkg) {} void putExtra(String key,boolean value) {} void putExtra(String key,int value) {} void putExtra(String key,long value) {} }
     int broadcasts; void sendBroadcast(Intent intent) { broadcasts++; }
     static void check(boolean value) { if(!value) throw new AssertionError("lease recovery"); }
     public static void main(String[] args) {

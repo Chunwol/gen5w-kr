@@ -50,7 +50,9 @@ public class AaNavigationStateTest {
    byte[] laneStep=AaNavigationParserTest.cat(AaNavigationParserTest.field(1,AaNavigationParserTest.b(8,25)),roadOverpass,AaNavigationParserTest.field(3,AaNavigationParserTest.field(1,AaNavigationParserTest.b(8,1,16,1))));
    s.accept(AaNavigationParser.parse(0x8006,AaNavigationParserTest.field(1,laneStep)));
    AaNavigationState.Snapshot farSnap=s.accept(distance(3500));
-   ok(farSnap!=null && (farSnap.lanes()[0x45]&0xff)==0); // straight effective icon clears OFF_OVER bit when >3km
+   ok(farSnap!=null && (farSnap.lanes()[LaneBits.OFF_OVER]&0xff)==0); // straight effective icon clears OFF_OVER bit when >3km
+   AaNavigationState.Snapshot nearSnap=s.accept(distance(500));
+   ok(nearSnap!=null && (nearSnap.lanes()[LaneBits.OFF_OVER]&0xff)!=0); // near overpass sets OFF_OVER bit
   }finally{
    TurnFrame.setFarStraightThresholdMeters(TurnFrame.FAR_STRAIGHT_THRESHOLD_M);
   }

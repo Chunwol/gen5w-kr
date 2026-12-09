@@ -135,6 +135,26 @@ public class StockIdleLaneMergerTest {
         check(Arrays.equals(emittedLanes.get(emittedLanes.size() - 1), LaneFrame.clear()),
                 "stale stock idle frame expires after 15s");
 
+        // R4: >3 angles in a lane truncates safely to n=3 without returning clear().
+        byte[] over3 = StockIdleLaneMerger.encodeMulti(
+                1,
+                new int[][]{new int[]{0, 45, 90, -90}},
+                new boolean[]{true},
+                0x43, 45);
+        check(StockIdleLaneMerger.isValidStockIdleFrame(over3) && over3[1] == 1
+                && ((over3[3] >> 2) & 0x03) == 2, "R4 >3 angles uses n=3 without clearing bar");
+
+        // B7: empty bus-only slot encodes non-passable poss=3 while preserving passenger lanes.
+        byte[] busSlot = StockIdleLaneMerger.encodeMulti(
+                3,
+                new int[][]{new int[0], new int[]{0}, new int[]{90}},
+                new boolean[]{false, false, true},
+                0x43, 90);
+        check(StockIdleLaneMerger.isValidStockIdleFrame(busSlot) && busSlot[1] == 3
+                && (busSlot[3 + 0] & 0x03) == 3 && (busSlot[3 + 1] & 0x03) == 1
+                && (busSlot[3 + 2] & 0x03) == 2,
+                "B7 empty bus slot encodes poss=3 without dropping whole bar");
+
         System.out.println("PASS StockIdleLaneMergerTest");
     }
 }

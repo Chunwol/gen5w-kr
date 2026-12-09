@@ -45,7 +45,32 @@ fi
 # PhoneProjection WirelessPhoneProjectionService (getSimpleName tag).
 DL_FILTER='Gen5wDrive:I Gen5wDisplay:I Gen5wCore:V Gen5wNavi:V Gen5wWireless:V gen5w-wireless:V PhoneProjection:V AAProjection:V GalReceiver:V GPM:V Gen5wPortable:I Iap2Service:V CarPlay_:V CarPlayService:V DipoService:D SplitScreenManager:D SplitScreen:D SplitScreenBase:D ModeManagerService:V MicomAudioService:I PgsService:I CameraEventLogger:I Iap2SendNotiThread:D MobisExternalCommunicator:D DiPOManager:V BTCMService:V BTCMStateMachine:V HfDeviceService:V BluetoothHfDevice:V A2dpStateMachine:V BluetoothA2dp:D BluetoothManagerService:I BluetoothDeleteDevicesActivity:I WirelessPhoneProjectionService:V RearCamera-App:I RearCamera-Receiver:I WifiService:I WifiStateMachine:I SoftapController:V NetworkManagementService:I Tethering:I iAP2:V IAP2:V AndroidRuntime:E libc:F DEBUG:I ActivityManager:I lowmemorykiller:I dalvikvm:W TccCarPlay:I TccCarPlay_iAP:I System.err:W *:S'
 
-until [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 5; done
+if [ -n "${DL_GETPROP:-}" ] || [ "${DL_TESTING:-0}" = 1 ]; then
+    until [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 5; done
+else
+    gen5w_bid= gen5w_m= gen5w_elapsed=0 gen5w_n=0 gen5w_line= gen5w_l1= gen5w_rest= gen5w_waited=0
+    IFS= read -r gen5w_bid < /proc/sys/kernel/random/boot_id 2>/dev/null || gen5w_bid=
+    while :; do
+        gen5w_m=
+        [ -r /data/nemesis/gen5wkr.boot-ready ] && [ ! -L /data/nemesis/gen5wkr.boot-ready ] && IFS= read -r gen5w_m < /data/nemesis/gen5wkr.boot-ready 2>/dev/null || gen5w_m=
+        [ -n "$gen5w_bid" ] && [ "$gen5w_m" = "$gen5w_bid" ] && break
+        if [ "$gen5w_elapsed" -gt 0 ] && [ $((gen5w_elapsed % 30)) = 0 ]; then
+            [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ] && break
+        fi
+        sleep 10; gen5w_elapsed=$((gen5w_elapsed + 10))
+    done
+    while IFS= read -r gen5w_line; do case "$gen5w_line" in processor*) gen5w_n=$((gen5w_n+1));; esac; done < /proc/cpuinfo 2>/dev/null
+    [ "$gen5w_n" -gt 0 ] || gen5w_n=1
+    while [ "$gen5w_waited" -lt 600 ]; do
+        IFS=' ' read -r gen5w_l1 gen5w_rest < /proc/loadavg 2>/dev/null || break
+        gen5w_l1=${gen5w_l1%%.*}
+        case "$gen5w_l1" in ''|*[!0-9]*) break;; esac
+        [ "$gen5w_l1" -ge $((gen5w_n * 2)) ] || break
+        sleep 10; gen5w_waited=$((gen5w_waited + 10))
+    done
+    [ "$gen5w_waited" = 0 ] || sleep 45
+    unset gen5w_bid gen5w_m gen5w_elapsed gen5w_n gen5w_line gen5w_l1 gen5w_rest gen5w_waited
+fi
 
 _dl_note=
 dl_note() {
@@ -120,17 +145,27 @@ dl_prepare_dir() {
     [ -d "$DL_DIR" ] && [ -f "$DL_DIR/.owner" ] && [ ! -L "$DL_DIR/.owner" ] || return 1
     case "$(cat "$DL_DIR/.owner" 2>/dev/null)" in gen5w-drive-log-v1|gen5w-drive-log-v2) ;; *) return 1;; esac
 }
+dl_bounded() {
+    typeset max=$1 n=0 line
+    while IFS= read -r line; do
+        print -r -- "$line"
+        n=$((n + 1))
+        [ "$n" -lt "$max" ] || break
+    done
+    return 0
+}
 dl_snapshot() {
     typeset file=$1
-    [ ! -e "$file" ] && [ ! -L "$file" ] || return 1
+    [ ! -L "$file" ] || return 1
+    [ ! -e "$file" ] || [ -f "$file" ] || return 1
     {
         print -r -- 'gen5w-aa-diag-v1'
         print -r -- '--- iptables -S (bounded) ---'
-        iptables -S 2>/dev/null | sed -n '1,200p'
+        iptables -S 2>/dev/null | dl_bounded 200
         print -r -- '--- ip addr (bounded) ---'
-        ip addr 2>/dev/null | sed -n '1,120p'
+        ip addr 2>/dev/null | dl_bounded 120
         print -r -- '--- dumpsys wifi (bounded) ---'
-        dumpsys wifi 2>/dev/null | sed -n '1,240p'
+        dumpsys wifi 2>/dev/null | dl_bounded 240
     } > "$file" 2>/dev/null || return 1
 }
 
@@ -159,7 +194,7 @@ while :; do
         [ "$_dl_after_cd" = "$_dl_identity" ] && dl_enabled "$USB" || exit 5
         _dl_start_uptime=$(dl_uptime_ms) || exit 2
         dl_prepare_dir || exit 2
-        dl_snapshot "$DL_DIR/aa-diag-$(dl_uptime_ms).txt" || exit 2
+        dl_snapshot "$DL_DIR/aa-diag-latest.txt" || dl_note 'snapshot skipped (non-fatal)'
         dl_ring_open drive "$DL_SEGMENTS" || exit 2
         dl_ring_open wire "$DL_WIRE_SEGMENTS" || exit 2
         _dl_free=$(DL_DF="$DF" dl_free_kb "$_dl_path" "$_dl_source") || exit 3

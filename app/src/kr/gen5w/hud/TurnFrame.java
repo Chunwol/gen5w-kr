@@ -130,16 +130,28 @@ public final class TurnFrame {
             int code = icons[i] == ICON_NO_DIRECTION ? ICON_STRAIGHT : icons[i];
             if (code > 0 && code <= 0xee) out[2+i] = (byte)code;
         }
-        if (name != null) {
-            int n = Math.min(39, name.length());
-            if (n > 0 && Character.isHighSurrogate(name.charAt(n-1))) n--;
-            for (int i = 0; i < n; i++) {
-                char c = name.charAt(i);
-                if (Character.isISOControl(c)) c = ' ';
-                out[5+2*i] = (byte)c;
-                out[6+2*i] = (byte)(c >>> 8);
-            }
-        }
+        writeRoadName(out, name);
         return out;
     }
+    /** Replaces only the text portion of an already encoded turn list. */
+    public static byte[] withRoadName(byte[] frame, String name) {
+        if (frame == null || frame.length != 87 || frame[0] != (byte) 0xf2) return frame;
+        byte[] result = frame.clone();
+        java.util.Arrays.fill(result, 5, result.length, (byte) 0);
+        writeRoadName(result, name);
+        return result;
+    }
+
+    private static void writeRoadName(byte[] out, String name) {
+        if (name == null) return;
+        int n = Math.min(39, name.length());
+        if (n > 0 && Character.isHighSurrogate(name.charAt(n-1))) n--;
+        for (int i = 0; i < n; i++) {
+            char c = name.charAt(i);
+            if (Character.isISOControl(c)) c = ' ';
+            out[5+2*i] = (byte)c;
+            out[6+2*i] = (byte)(c >>> 8);
+        }
+    }
+
 }

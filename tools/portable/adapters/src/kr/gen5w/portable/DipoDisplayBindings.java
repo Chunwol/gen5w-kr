@@ -10,6 +10,9 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import kr.gen5w.diag.DebugTrace;
 
 /** V039 lifecycle binding. Reflection is confined to reviewed OEM/UI seams;
@@ -88,69 +91,103 @@ public final class DipoDisplayBindings {
           && supported(call(config,"mW"))) splitPassthrough = true;
     } catch (Exception ignored) { }
     if (splitPassthrough) {
+      synchronized (LOCK) {
+        if (unsafe || createScope.get() != null) return false;
+        if (installed) {
+          UiSession old = current.get();
+          if (old != null) { old.close(); current.clear(); }
+          active = false;
+          int legacy;
+          try { legacy = ((Number)nativeCall("prepareLegacy")).intValue(); }
+          catch (Exception failure) {
+            unsafe = true;
+            logInfo("create split legacy=-3");
+            DebugTrace.event("cp.display.prepare",-3);
+            return false;
+          }
+          if (legacy < 0) {
+            unsafe = true;
+            logInfo("create split legacy=" + legacy);
+            DebugTrace.event("cp.display.prepare",legacy);
+            return false;
+          }
+        }
+      }
       logInfo("create split passthrough w=1280");
       return (Boolean)Hook.original(handle, owner, NONE);
     }
+    boolean passthrough = false;
+    Object service = null, config = null;
+    scope = null;
+    ticket = -1L;
     synchronized (LOCK) {
       if (unsafe || createScope.get() != null) return false;
       if (!installed && !enabled(new File("/data/nemesis"))) {
         logInfo("create dec=3 off=1");
         DebugTrace.event("cp.display.skip", 3);
-        return (Boolean)Hook.original(handle, owner, NONE);
-      }
-      Object service,config;
-      int decision = 0;
-      try {
-        service = field(owner,"al").get(owner); config = field(owner,"aj").get(owner);
-        if (service == null || config == null) decision = 1;
-        // Duplicate create already handled by the OEM; do not reset a live session.
-        else if (field(service,"created").getBoolean(service)) decision = 1;
-        else {
-          width = ((Number)call(config,"mU")).intValue(); height = ((Number)call(config,"mV")).intValue();
-          if ((width != 1280 && width != 1920) || height != 720 || !supported(call(config,"mW"))) decision = 2;
+        passthrough = true;
+      } else {
+        int decision = 0;
+        try {
+          service = field(owner,"al").get(owner); config = field(owner,"aj").get(owner);
+          if (service == null || config == null) decision = 1;
+          // Duplicate create already handled by the OEM; do not reset a live session.
+          else if (field(service,"created").getBoolean(service)) decision = 1;
+          else {
+            width = ((Number)call(config,"mU")).intValue(); height = ((Number)call(config,"mV")).intValue();
+            if ((width != 1280 && width != 1920) || height != 720 || !supported(call(config,"mW"))) decision = 2;
+          }
+        } catch (Exception unknown) {
+          DebugTrace.event("cp.display.prepare",-2);
+          if (installed) return false;
+          passthrough = true;
         }
-      } catch (Exception unknown) {
-        DebugTrace.event("cp.display.prepare",-2);
-        return installed ? false : (Boolean)Hook.original(handle,owner,NONE);
+        // Never invoke OEM code inside the inspection catch: an exception from
+        // the original must propagate once, not be mistaken for failed inspection.
+        if (!passthrough) {
+          if (decision == 1) {
+            logInfo("create dec=1 w=" + width + " h=" + height);
+            DebugTrace.event("cp.display.skip", 1, width, height);
+            passthrough = true;
+          } else if (decision == 2) {
+            logInfo("create dec=2 w=" + width + " h=" + height);
+            DebugTrace.event("cp.display.skip", 2, width, height);
+            if (installed) return false;
+            passthrough = true;
+          } else {
+            int status;
+            try { status = ((Number)nativeCall("prepare",new Class<?>[]{Integer.TYPE},width == 1280 ? 1 : 0)).intValue(); }
+            catch (Exception failure) {
+              unsafe = true;
+              logInfo("create dec=0 w=" + width + " h=" + height + " prep=-3 reason=0");
+              DebugTrace.event("cp.display.prepare",-3);
+              return false;
+            }
+            if (status < 0) {
+              unsafe = true;
+              logInfo("create dec=0 w=" + width + " h=" + height + " prep=-1 reason=0");
+              DebugTrace.event("cp.display.prepare",-1);
+              return false;
+            }
+            if (status == 0) {
+              int reason = 0;
+              try { reason = ((Number)nativeCall("lastPrepareReason")).intValue(); } catch (Exception ignored) { }
+              logInfo("create dec=0 w=" + width + " h=" + height + " prep=0 reason=" + reason);
+              DebugTrace.event("cp.display.prepare", 0, reason, width);
+              if (installed) return false;
+              passthrough = true;
+            }
+          }
+        }
       }
-      // Never invoke OEM code inside the inspection catch: an exception from
-      // the original must propagate once, not be mistaken for failed inspection.
-      if (decision == 1) {
-        logInfo("create dec=1 w=" + width + " h=" + height);
-        DebugTrace.event("cp.display.skip", 1, width, height);
-        return (Boolean)Hook.original(handle,owner,NONE);
+      if (!passthrough) {
+        installed = active = true;
+        nativeService = service;
+        scope = new CreateScope(config); createScope.set(scope);
+        ticket = ++lifecycleGeneration; createInFlightTicket = ticket;
       }
-      if (decision == 2) {
-        logInfo("create dec=2 w=" + width + " h=" + height);
-        DebugTrace.event("cp.display.skip", 2, width, height);
-        return installed ? false : (Boolean)Hook.original(handle,owner,NONE);
-      }
-      int status;
-      try { status = ((Number)nativeCall("prepare",new Class<?>[]{Integer.TYPE},width == 1280 ? 1 : 0)).intValue(); }
-      catch (Exception failure) {
-        unsafe = true;
-        logInfo("create dec=0 w=" + width + " h=" + height + " prep=-3 reason=0");
-        DebugTrace.event("cp.display.prepare",-3);
-        return false;
-      }
-      if (status < 0) {
-        unsafe = true;
-        logInfo("create dec=0 w=" + width + " h=" + height + " prep=-1 reason=0");
-        DebugTrace.event("cp.display.prepare",-1);
-        return false;
-      }
-      if (status == 0) {
-        int reason = 0;
-        try { reason = ((Number)nativeCall("lastPrepareReason")).intValue(); } catch (Exception ignored) { }
-        logInfo("create dec=0 w=" + width + " h=" + height + " prep=0 reason=" + reason);
-        DebugTrace.event("cp.display.prepare", 0, reason, width);
-        return installed ? false : (Boolean)Hook.original(handle,owner,NONE);
-      }
-      installed = active = true;
-      nativeService = service;
-      scope = new CreateScope(config); createScope.set(scope);
-      ticket = ++lifecycleGeneration; createInFlightTicket = ticket;
     }
+    if (passthrough) return (Boolean)Hook.original(handle, owner, NONE);
     boolean result = false;
     try {
       result = (Boolean)Hook.original(handle,owner,NONE);
@@ -181,14 +218,19 @@ public final class DipoDisplayBindings {
         "VideoStream_1920x720_30fps" : "VideoStream_1920x720_60fps");
   }
   public static Object delete(Object service,int handle) throws Throwable {
-    long ticket;
+    long ticket = -1L;
     UiSession ui;
+    boolean passthrough = false;
     synchronized (LOCK) {
-      if (!installed || nativeService != service) return Hook.original(handle,service,NONE);
-      ui = current.get();
-      if (ui != null) ui.coordinator.pause();
-      ticket = ++lifecycleGeneration; deleteInFlightTicket = ticket;
+      if (!installed || nativeService != service) {
+        passthrough = true;
+      } else {
+        ui = current.get();
+        if (ui != null) ui.coordinator.pause();
+        ticket = ++lifecycleGeneration; deleteInFlightTicket = ticket;
+      }
     }
+    if (passthrough) return Hook.original(handle,service,NONE);
     boolean canDelete;
     try { canDelete = Boolean.TRUE.equals(nativeCall("beforeDelete")); }
     catch (Throwable failure) {
@@ -200,12 +242,21 @@ public final class DipoDisplayBindings {
       logInfo("delete before=0 res=NOT_READY");
       return errorReturn(service);
     }
-    Object result = Hook.original(handle,service,NONE);
+    Object result;
+    try {
+      result = Hook.original(handle,service,NONE);
+    } finally {
+      synchronized (LOCK) {
+        if (deleteInFlightTicket == ticket) deleteInFlightTicket = -1L;
+      }
+    }
     String resName = enumName(result);
     synchronized (LOCK) {
-      if (lifecycleGeneration == ticket) {
-        if (resName.equals("OK")) { nativeCall("afterDelete"); active = false; }
-        deleteInFlightTicket = -1L;
+      if (lifecycleGeneration == ticket && resName.equals("OK")) {
+        active = false;
+        // Stock delete already returned OK; a native cleanup failure must not replace that result.
+        try { nativeCall("afterDelete"); }
+        catch (Exception failure) { unsafe = true; DebugTrace.event("cp.display.prepare",-4); }
       }
     }
     logInfo("delete before=1 res=" + resName);
@@ -322,6 +373,8 @@ public final class DipoDisplayBindings {
   private static final class UiSession implements DipoDisplayCoordinator.Presentation {
     final WeakReference<Object> screen;
     final Object surface,holder,observer,decor,originalTouch;
+    final ArrayList<Object> videoAncestors = new ArrayList<Object>();
+    final IdentityHashMap<Object,LayoutOverride> layouts = new IdentityHashMap<Object,LayoutOverride>();
     final Class<?> callbackType,layoutType,touchType;
     final Object callback,layout,touch;
     final Handler main;
@@ -329,10 +382,21 @@ public final class DipoDisplayBindings {
     final Runnable mainTick,commandTick;
     boolean closed,errorShown,layoutFailed,blockedGesture = true;
     int lastResizeW = -1, lastResizeH = -1;
+    int lastSurfaceW = -1, lastVideoW = -1, lastWindowW = -1;
     long gestureEpoch;
     UiSession(Object activity) throws Exception {
       screen = new WeakReference<Object>(activity);
       surface = field(activity,"kL").get(activity);
+      Object root = field(activity,"kR").get(activity);
+      Object node = surface;
+      for (int depth = 0; depth < 12 && platform("android.view.View").isInstance(node); depth++) {
+        videoAncestors.add(node);
+        if (node == root) break;
+        node = call(node,"getParent");
+      }
+      if (videoAncestors.isEmpty() || videoAncestors.get(videoAncestors.size()-1) != root) {
+        throw new IllegalStateException("unreviewed video ancestry");
+      }
       holder = call(surface,"getHolder"); observer = call(surface,"getViewTreeObserver");
       decor = call(call(activity,"getWindow"),"getDecorView");
       main = new Handler(((Context)activity).getMainLooper());
@@ -424,6 +488,13 @@ public final class DipoDisplayBindings {
       try {
         int width = ((Number)call(decor,"getWidth")).intValue();
         int height = ((Number)call(decor,"getHeight")).intValue();
+        int surfaceWidth = ((Number)call(surface,"getWidth")).intValue();
+        int videoWidth = videoExtent("getWidth");
+        if (surfaceWidth != lastSurfaceW || videoWidth != lastVideoW || width != lastWindowW) {
+          lastSurfaceW = surfaceWidth; lastVideoW = videoWidth; lastWindowW = width;
+          logInfo("ui.geometry window=" + width + " surface=" + surfaceWidth + " video=" + videoWidth
+              + " height=" + height);
+        }
         // On V039 the decor can stay 1920 wide while INFO occupies 640px.
         // Query the actual panel state, not the driver's saved preference or
         // our own resized video ancestry (which would feed back into intent).
@@ -439,24 +510,27 @@ public final class DipoDisplayBindings {
       }
       catch (Exception failure) { failed(); }
     }
-    public int width() { try { return ((Number)call(surface,"getWidth")).intValue(); } catch (Exception e) { return -1; } }
-    public int height() { try { return ((Number)call(surface,"getHeight")).intValue(); } catch (Exception e) { return -1; } }
+    private int videoExtent(String getter) {
+      try {
+        int result = Integer.MAX_VALUE;
+        for (Object view : videoAncestors) result = Math.min(result, ((Number)call(view,getter)).intValue());
+        return result;
+      } catch (Exception e) { return -1; }
+    }
+    private int surfaceExtent(String getter) {
+      try { return ((Number)call(surface,getter)).intValue(); }
+      catch (Exception e) { return -1; }
+    }
+    public int width() { return surfaceExtent("getWidth"); }
+    public int height() { return surfaceExtent("getHeight"); }
+    public boolean layoutFits(int w,int h) {
+      return width() == w && height() == h && videoExtent("getWidth") >= w && videoExtent("getHeight") >= h;
+    }
     public void resize(int w,int h) {
       try {
         Object activity = screen.get(); if (activity == null) return;
-        Object root = field(activity,"kR").get(activity),node = surface;
-        boolean reached = false;
-        // main_1920x720 contains an unnamed 1280px, weight=1 video
-        // container. Resizing only kL/kR leaves the full Surface clipped.
-        // Size the actual video ancestry, not only the named cover views;
-        // weight must not shrink it to make room for the old device-info pane.
-        for (int depth = 0; depth < 12 && node != null; depth++) {
-          size(node,w,h,true);
-          if (node == root) { reached = true; break; }
-          node = call(node,"getParent");
-          if (!platform("android.view.View").isInstance(node)) break;
-        }
-        if (!reached) throw new IllegalStateException("unreviewed video ancestry");
+        // The OEM layout can shrink a video ancestor independently of the Surface.
+        for (Object view : videoAncestors) size(view,w,h,true);
         Object cover = field(activity,"kU").get(activity);
         if (cover != null) size(cover,w,h,false);
         layoutFailed = false;
@@ -470,21 +544,82 @@ public final class DipoDisplayBindings {
         if (coordinator.isDynamicManaged()) failed();
       }
     }
+    private static final class LayoutOverride {
+      final Object params;
+      final Field width, height, weight;
+      final int originalWidth, originalHeight;
+      final float originalWeight;
+      int appliedWidth, appliedHeight;
+
+      LayoutOverride(Object params, boolean fixedWeight) throws Exception {
+        this.params = params;
+        width = params.getClass().getField("width");
+        height = params.getClass().getField("height");
+        Field candidate = null;
+        if (fixedWeight) {
+          try { candidate = params.getClass().getField("weight"); }
+          catch (NoSuchFieldException notLinear) { }
+        }
+        weight = candidate;
+        originalWidth = width.getInt(params);
+        originalHeight = height.getInt(params);
+        originalWeight = weight == null ? 0f : weight.getFloat(params);
+      }
+
+      boolean matches(int w, int h) throws IllegalAccessException {
+        return width.getInt(params) == w && height.getInt(params) == h
+            && (weight == null || weight.getFloat(params) == 0f);
+      }
+
+      void apply(int w, int h) throws IllegalAccessException {
+        width.setInt(params,w);
+        height.setInt(params,h);
+        if (weight != null) weight.setFloat(params,0f);
+        appliedWidth = w;
+        appliedHeight = h;
+      }
+
+      boolean restore() throws IllegalAccessException {
+        if (!matches(appliedWidth,appliedHeight)) return false;
+        width.setInt(params,originalWidth);
+        height.setInt(params,originalHeight);
+        if (weight != null) weight.setFloat(params,originalWeight);
+        return true;
+      }
+    }
     void size(Object target,int w,int h,boolean fixedWeight) throws Exception {
       Object params = call(target,"getLayoutParams");
       if (params == null) throw new IllegalStateException("missing layout");
-      params.getClass().getField("width").setInt(params,w);
-      params.getClass().getField("height").setInt(params,h);
-      if (fixedWeight) {
-        try { params.getClass().getField("weight").setFloat(params,0); }
-        catch (NoSuchFieldException notLinear) { }
+      LayoutOverride change = layouts.get(target);
+      if (change == null || change.params != params) {
+        change = new LayoutOverride(params,fixedWeight);
+        if (change.matches(w,h)) return;
+        layouts.put(target,change);
+      } else if (change.matches(w,h)) {
+        return;
       }
+      change.apply(w,h);
       call(target,"setLayoutParams",new Class<?>[]{platform("android.view.ViewGroup$LayoutParams")},params);
+    }
+    void restoreLayouts() {
+      for (Map.Entry<Object,LayoutOverride> entry : layouts.entrySet()) {
+        Object view = entry.getKey();
+        LayoutOverride change = entry.getValue();
+        try {
+          if (call(view,"getLayoutParams") == change.params && change.restore()) {
+            call(view,"setLayoutParams",new Class<?>[]{platform("android.view.ViewGroup$LayoutParams")},change.params);
+          }
+        } catch (Exception failure) {
+          logInfo("ui.restore.fail " + failure.getClass().getSimpleName());
+        }
+      }
+      layouts.clear();
     }
     public void failed() {
       coordinator.abort();
       if (errorShown) return;
       errorShown = true;
+      restoreLayouts();
       long[] s = NATIVE.snapshot();
       if (s != null && s.length == 14) {
         logInfo("ui.degraded gen=" + s[0] + " ser=" + s[1] + " ph=" + s[2] +
@@ -505,6 +640,7 @@ public final class DipoDisplayBindings {
       try { call(holder,"removeCallback",new Class<?>[]{callbackType},callback); } catch (Exception absent) { }
       try { call(observer,"removeOnGlobalLayoutListener",new Class<?>[]{layoutType},layout); } catch (Exception absent) { }
       try { call(surface,"setOnTouchListener",new Class<?>[]{touchType},originalTouch); } catch (Exception absent) { }
+      restoreLayouts();
     }
   }
 }

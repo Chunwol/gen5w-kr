@@ -72,7 +72,7 @@ watch)
                 disable || echo 'rescue: automatic operation disabled; restoration still required' >&2
             fi
         fi
-        sleep 2
+        if [ -z "$ROOT" ]; then sleep "${RESCUE_TEST_SLEEP:-5}"; else sleep 2; fi
     done;;
 *) exit 2;;
 esac

@@ -9,6 +9,8 @@
 # manifest (same fixed-function restore.sh as the recovery USB), automatic
 # startup is disabled, and the unit reboots once into stock.
 umask 077
+# Pre-zygote boot guard yields CPU to Android; children inherit nice 10.
+renice 10 $$ >/dev/null 2>&1
 # qb_uid_check is a console service: its shell's exit sends SIGHUP to this background job.
 trap '' HUP
 PATH=/system/bin:/system/xbin:/sbin:/bin; export PATH
@@ -87,10 +89,11 @@ if [ "$n" -gt "$LIMIT" ]; then
 fi
 
 # Wait for this boot to become stable, then clear the counter.
+STEP=10; [ -z "$ROOT" ] || STEP=1
 i=0
 while [ "$(getprop_ sys.boot_completed)" != 1 ]; do
-    i=$((i+1)); [ "$i" -lt "$WAIT" ] || { log 'boot_completed not reached'; exit 0; }
-    nap 1
+    i=$((i+STEP)); [ "$i" -lt "$WAIT" ] || { log 'boot_completed not reached'; exit 0; }
+    nap "$STEP"
 done
 nap "$STABLE"
 [ "$(getprop_ sys.boot_completed)" = 1 ] && [ "$(getprop_ init.svc.zygote)" = running ] || { log 'Android not stable'; exit 0; }

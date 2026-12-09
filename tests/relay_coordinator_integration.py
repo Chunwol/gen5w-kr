@@ -30,9 +30,15 @@ class V039BtRelayAdapter {
 }'''
 stubs['kr/gen5w/hotspot/ApProfiles.java'] = 'package kr.gen5w.hotspot; public class ApProfiles { public interface Guard {void check() throws Exception;} }'
 stubs['kr/gen5w/hotspot/ApBrokerClient.java'] = '''package kr.gen5w.hotspot; public class ApBrokerClient {
- public static volatile java.util.concurrent.CountDownLatch stopping,release; public static volatile int stopped;
+ public static volatile java.util.concurrent.CountDownLatch stopping,release,aaEntered,aaRelease;
+ public static volatile int stopped,aaEnsured;
+ public static volatile String lastAaFailure;
  public static void ensure(ApProfiles.Guard g)throws Exception{g.check();}
- public static void ensureAa(ApProfiles.Guard g)throws Exception{g.check();}
+ public static void ensureAa(ApProfiles.Guard g)throws Exception{
+  if(aaEntered!=null){aaEntered.countDown();aaRelease.await();}
+  try{g.check();}catch(Exception e){lastAaFailure=e.getMessage();throw e;}
+  aaEnsured++;
+ }
  public static void stop(ApProfiles.Guard g)throws Exception{if(stopping!=null){stopping.countDown();release.await();}g.check();stopped++;}
 }'''
 harness = '''package kr.gen5w.wireless;
@@ -122,7 +128,61 @@ public class RelayCoordinatorIntegrationTest {
  c.disconnected(g,5);waitPhase(c,BtRelaySession.Phase.CANCELLED);
  c.start("phone");check(c.generation()>g,"real component5 end releases phantom ACTIVE for a new generation");
  }finally{c.close();}}
- public static void main(String[]args)throws Exception{component5EndReconcilesActive();retriesBounded();cleanupOwnsGate();shutdownCleansAp();wifiSessionOutlivesBluetooth();sppActiveFallbackWithinFirstAttempt();staleHandoverDisconnectIgnored();retryNowClearsBackoff();System.out.println("PASS production relay coordinator retry integration");}
+ static void ensureAaAndStopAaLifecycle()throws Exception{
+  kr.gen5w.hotspot.ApBrokerClient.aaEnsured=0; kr.gen5w.hotspot.ApBrokerClient.stopped=0;
+  kr.gen5w.hotspot.ApBrokerClient.lastAaFailure=null;
+  kr.gen5w.hotspot.ApBrokerClient.aaEntered=null; kr.gen5w.hotspot.ApBrokerClient.aaRelease=null;
+  final java.util.List<String> ev=new java.util.ArrayList<String>();
+  V039RelayCoordinator c=new V039RelayCoordinator(null,new android.os.Handler(null),
+      new V039RelayCoordinator.Events(){public void relayEvent(String n,String r){ev.add(n+":"+r);}});
+  try{
+   c.ready();
+   // 1. AA candidate succeeds without CarPlay relay start().
+   c.ensureAa("AA:BB:CC:DD:EE:01", 1L);
+   for(int i=0;i<200 && !c.aaApActive();i++)Thread.sleep(10);
+   check(c.aaApActive() && !c.aaApPending(), "ensureAa must activate AA AP without CarPlay session");
+   check(kr.gen5w.hotspot.ApBrokerClient.aaEnsured==1, "ensureAa reached broker once");
+   check(kr.gen5w.hotspot.ApBrokerClient.lastAaFailure==null, "ensureAa guard must pass for Android candidate");
+   check(ev.contains("aa-ap:result=ready mode=2 credentials=connectivity"), "AA AP ready event emitted");
+   // 2. stopAa stops active AA AP and clears aaApActive.
+   int stopsBefore=kr.gen5w.hotspot.ApBrokerClient.stopped;
+   c.stopAa("test-stop");
+   for(int i=0;i<200 && kr.gen5w.hotspot.ApBrokerClient.stopped==stopsBefore;i++)Thread.sleep(10);
+   check(!c.aaApActive() && !c.aaApPending() && kr.gen5w.hotspot.ApBrokerClient.stopped==stopsBefore+1,
+       "stopAa stops active AA AP");
+   // 3. In-flight ensureAa cancelled by stopAa must NOT wedge aaApActive=true.
+   kr.gen5w.hotspot.ApBrokerClient.aaEntered=new java.util.concurrent.CountDownLatch(1);
+   kr.gen5w.hotspot.ApBrokerClient.aaRelease=new java.util.concurrent.CountDownLatch(1);
+   c.ensureAa("AA:BB:CC:DD:EE:02", 2L);
+   check(kr.gen5w.hotspot.ApBrokerClient.aaEntered.await(2,java.util.concurrent.TimeUnit.SECONDS), "ensureAa entered broker");
+   c.stopAa("wired");
+   kr.gen5w.hotspot.ApBrokerClient.aaRelease.countDown();
+   Thread.sleep(50);
+   check(!c.aaApActive() && !c.aaApPending(), "cancelled in-flight ensureAa must not wedge aaApActive");
+   check("stale-aa-candidate".equals(kr.gen5w.hotspot.ApBrokerClient.lastAaFailure), "cancelled AA guard rejected stale attempt");
+   // 4. CarPlay start() stops AA AP if active.
+   kr.gen5w.hotspot.ApBrokerClient.aaEntered=null; kr.gen5w.hotspot.ApBrokerClient.aaRelease=null;
+   c.ensureAa("AA:BB:CC:DD:EE:03", 3L);
+   for(int i=0;i<200 && !c.aaApActive();i++)Thread.sleep(10);
+   check(c.aaApActive(), "AA AP active before CarPlay start");
+   c.start("11:22:33:44:55:66");
+   check(!c.aaApActive(), "CarPlay start stops AA AP");
+  }finally{
+   if(kr.gen5w.hotspot.ApBrokerClient.aaRelease!=null)kr.gen5w.hotspot.ApBrokerClient.aaRelease.countDown();
+   c.close();
+  }
+  // 5. Coordinator close() stops an active AA AP.
+  V039RelayCoordinator c2=fresh();
+  kr.gen5w.hotspot.ApBrokerClient.aaEntered=null; kr.gen5w.hotspot.ApBrokerClient.aaRelease=null;
+  c2.ensureAa("AA:BB:CC:DD:EE:04", 4L);
+  for(int i=0;i<200 && !c2.aaApActive();i++)Thread.sleep(10);
+  int beforeCloseStops=kr.gen5w.hotspot.ApBrokerClient.stopped;
+  c2.close();
+  java.lang.reflect.Field f=c2.getClass().getDeclaredField("apCalls");f.setAccessible(true);
+  ((java.util.concurrent.ExecutorService)f.get(c2)).awaitTermination(2,java.util.concurrent.TimeUnit.SECONDS);
+  check(kr.gen5w.hotspot.ApBrokerClient.stopped==beforeCloseStops+1 && !c2.aaApActive(), "close() stops active AA AP");
+ }
+ public static void main(String[]args)throws Exception{ensureAaAndStopAaLifecycle();component5EndReconcilesActive();retriesBounded();cleanupOwnsGate();shutdownCleansAp();wifiSessionOutlivesBluetooth();sppActiveFallbackWithinFirstAttempt();staleHandoverDisconnectIgnored();retryNowClearsBackoff();System.out.println("PASS production relay coordinator retry integration");}
 }'''
 with tempfile.TemporaryDirectory(prefix='gen5w-relay-coordinator-') as tmp:
     base = Path(tmp)

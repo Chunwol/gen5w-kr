@@ -187,10 +187,42 @@ static void write_probe_marker(void) {
     close(fd);
     if (!written || rename(temporary, PROBE_MARKER)) unlink(temporary);
 }
+/* Non-debuggable KitKat apps clear mm->dumpable when zygote drops uid, making
+ * /proc/PID/fd entries inaccessible to the wrapper shell. Report our pid
+ * directly to the inherited pipe fd in the preloaded constructor before VM startup. */
+static void report_wrapper_pid(const char *value) {
+    if (!value || !value[0] || value[0] < '0' || value[0] > '9') return;
+    char *end = 0;
+    errno = 0;
+    long fd = strtol(value, &end, 10);
+    if (errno || !end || *end || fd <= 2 || fd > 1024) return;
+    struct stat info;
+    if (fstat((int)fd, &info) != 0 || !S_ISFIFO(info.st_mode)) return;
+    uint32_t pid = (uint32_t)getpid();
+    uint8_t bytes[4] = {
+        (uint8_t)(pid >> 24),
+        (uint8_t)(pid >> 16),
+        (uint8_t)(pid >> 8),
+        (uint8_t)pid,
+    };
+    size_t off = 0;
+    while (off < sizeof(bytes)) {
+        ssize_t n = write((int)fd, bytes + off, sizeof(bytes) - off);
+        if (n > 0) off += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+    close((int)fd);
+}
 __attribute__((constructor)) static void startup(void) {
     const char *probe = environment_value("GEN5W_PROBE"), *package = environment_value("GEN5W_PACKAGE");
+    const char *fd_env = environment_value("GEN5W_WRAPPER_PID_FD");
     int probe_role = probe && !strcmp(probe, "1") && package && !strcmp(package, "com.daudio.app.dipo");
+    char pid_fd[16];
+    pid_fd[0] = 0;
+    if (fd_env && strlen(fd_env) < sizeof(pid_fd)) memcpy(pid_fd, fd_env, strlen(fd_env) + 1);
     scrub_inherited();
+    report_wrapper_pid(pid_fd);
     if (probe_role) write_probe_marker();
 }
 

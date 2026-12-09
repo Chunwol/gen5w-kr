@@ -144,12 +144,12 @@ settle_android() {
     local n=0 line l1 rest waited=0
     while IFS= read -r line; do case "$line" in processor*) n=$((n+1));; esac; done < /proc/cpuinfo 2>/dev/null
     [ "$n" -gt 0 ] || n=1
-    while [ "$waited" -lt 180 ]; do
+    while [ "$waited" -lt 600 ]; do
         IFS=' ' read -r l1 rest < /proc/loadavg 2>/dev/null || break
         l1=${l1%%.*}
         case "$l1" in ''|*[!0-9]*) break;; esac
         [ "$l1" -ge $((n * 2)) ] || break
-        sleep 5; waited=$((waited + 5))
+        sleep 10; waited=$((waited + 10))
     done
     echo "persistent-start: settled after ${waited}s (load ${l1:-?}, cpus $n)"
 }
@@ -159,11 +159,16 @@ normal_priority() { # this (sub)shell: /proc/self is opened by the builtin read
     return 0
 }
 wait_android() {
+    local bid=
     count=0
     while [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ] || [ "$(getprop init.svc.zygote 2>/dev/null)" != running ]; do
         count=$((count+1)); [ "$count" -lt 180 ] || return 1
         sleep 5
     done
+    IFS= read -r bid < "$ROOT/proc/sys/kernel/random/boot_id" 2>/dev/null || bid=
+    if [ -n "$bid" ] && [ -d "$DATA/nemesis" ] && [ ! -L "$DATA/nemesis" ] && [ ! -L "$DATA/nemesis/gen5wkr.boot-ready" ] && [ ! -L "$DATA/nemesis/gen5wkr.boot-ready.tmp" ]; then
+        print -r -- "$bid" > "$DATA/nemesis/gen5wkr.boot-ready.tmp" && chmod 644 "$DATA/nemesis/gen5wkr.boot-ready.tmp" && mv "$DATA/nemesis/gen5wkr.boot-ready.tmp" "$DATA/nemesis/gen5wkr.boot-ready" || rm -f "$DATA/nemesis/gen5wkr.boot-ready.tmp" 2>/dev/null || :
+    fi
 }
 case "${1:-}" in
     verify) [ "$#" = 1 ] || exit 2; verify; exit $?;;

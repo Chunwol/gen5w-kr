@@ -73,10 +73,9 @@ public final class ApBroker {
             IWifiManager wifi = IWifiManager.Stub.asInterface(ServiceManager.getService("wifi"));
             if (wifi == null) throw new IOException("wifi unavailable");
             AndroidWifiAp port = new AndroidWifiAp(wifi, profiles, guard);
-            if (operation == 'E') profiles.ensure(port, guard);
-            else if (operation == 'A') { profiles.ensureAa(port, guard); AaFirewall.sync(); }
-            else profiles.stop(port, guard);
-            if (operation == 'D') AaFirewall.down();
+            if (operation == 'E') { AaFirewall.requestClose(); profiles.ensure(port, guard); }
+            else if (operation == 'A') { profiles.ensureAa(port, guard); AaFirewall.requestOpen(); }
+            else { profiles.stop(port, guard); AaFirewall.requestClose(); }
             guard.check();
             client.getOutputStream().write('O');
             client.getOutputStream().flush();

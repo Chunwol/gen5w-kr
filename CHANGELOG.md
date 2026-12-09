@@ -1,5 +1,21 @@
 # 변경 내역
 
+## 0.3.120 (2026-12-09, 실차 미검증)
+
+- CarPlay 표시 영역을 확인할 때 Surface의 크기와 상위 컨테이너의 실제 크기를 함께 검사합니다. 전환이 중단되거나 세션이 끝나면 변경한 순정 레이아웃을 복원합니다.
+- CarPlay와 Android Auto HUD의 회전 목록 및 교차로 이름에 순정 HAF RGFrame 이름을 반영합니다. 지도 매칭이 켜져 있고 이름을 확인하지 못하면 이름을 비워 둡니다.
+
+## 0.3.119 (2026-12-08, 후보·실차 미검증)
+
+- **V039 VM 부팅 정지·`android_reset` 근본 원인 2건 수정**:
+  - **래퍼 조기 PID 보고(`hook.c`, `wrap-*.sh`, `wrap-common.sh`)**: KitKat 비디버그 앱(`mm->dumpable=0`)에서 `wrap-*.sh`의 `/proc/$$/fd/$fd` 쓰기가 `EACCES`로 조용히 실패해 Zygote(`system_server` main 및 AMS 락)가 `JNI_CreateJavaVM`·`-Xint`·`DexOpt` 완료 시까지 블록되던 결함을 수정했습니다. `/proc/$$/fd/$fd` 미보고 시 `GEN5W_WRAPPER_PID_FD`를 `libgen5whook.so` 생성자로 넘겨 `environ` 정리 직후 `fstat(S_ISFIFO)` 검증 후 즉시 4바이트 빅엔디안 PID를 파이프에 기록·닫고 `WrapperInit` 인자에는 `0`을 전달합니다.
+  - **부팅 중 서비스·`bootguard` 경합 해소(`bootguard.sh`, `persistent-start.sh`, `debug.sh`, `ui.sh`, `timer.sh`, `quiet.sh`, `drivelog.sh`, `rescue-watch.sh`)**: `bootguard.sh`에 `renice 10`과 10초 폴링을 적용하고, `persistent-start.sh`가 `sys.boot_completed=1`·`init.svc.zygote=running` 확인 후 `/data/nemesis/gen5wkr.boot-ready`에 `boot_id`를 원자적으로 기록하도록 단일 폴러화했습니다. `debug.sh`(부팅 중 `logcat` 2중 기동 차단)·`ui.sh`·`timer.sh`·`quiet.sh`·`drivelog.sh`는 실운영에서 `boot_id` 마커(30초 폴백) + 부하 안정화(`/proc/loadavg`) 이후에만 동작하며, `rescue-watch.sh`는 5초 주기로 동작합니다.
+- 0.3.118 독립 코드 리뷰에서 확인된 결함(B1–B11) 및 근거가 확인된 위험(R1, R3, R4, R6, R8)을 수정했습니다. 실차 및 실제 휴대폰 검증은 아직 대기 중입니다.
+- **게이지 막대(B1)**: `com.mnsoft.navi`가 주행 중 실제 호출하는 `updateTBTTrapInfoNew(NaviTbtTrapInfo)`를 리플렉션으로 훅해 `barGraphLevel`만 교체하고 속도 제한 등 나머지 필드는 원본 그대로 보존합니다. 막대 변경·안내 종료·순정 전환 시 UI 스레드를 막지 않고 전용 데몬 스레드로 비동기 재전송/복원하며, `PHONE_GUIDING` 수신자 `PERM_HUD_INPUT` 권한 검사를 유지합니다.
+- **무선 AA AP·방화벽(B2, B3)**: `V039RelayCoordinator.ensureAa`가 CarPlay 전용 `candidate`/`BtRelaySession.generation()`에 막혀 100% 실패하던 문제와 비동기 상태 경합, 유선·CarPlay 전환·종료 시 `stopAa` 누락을 수정했습니다. `ApBroker`(UID 1000)는 `CAP_NET_ADMIN` 없이 `iptables`를 직접 실행하지 않고 상태 파일로 요청하며, root `session.sh`가 순수 `mksh`로 `-P INPUT DROP` 및 AP IP 확인 시에만 `--syn` 제한 없는 TCP 40515 허용 체인(`GEN5W_AA_IN`)을 멱등하게 동기화/해제합니다.
+- **AA 레거시 브리지·포커스·차선(B4, B5, R1)**: `NavigationStatus` 레거시 콜백의 `"distance"` `long` 타입 일치, `NextTurnEnum`/`TurnSide`/`turnAngle` 매핑 교정(온램프/오프램프/분기/U턴/원형교차로/페리/목적지), `GalReceiver.sendNavigationFocusState(NATIVE)`·`destroy()` HUD 초기화 훅을 추가했습니다(`PERM_HUD_INPUT`은 순정 `ActivityManager` UID 1000 예외 및 `HKMC_GPM` `sharedUserId=android.uid.system` 확인으로 유지). `CoreService.acceptModernAa`는 `aaLanesFromPhone`을 구분해 1Hz `0x8007` 갱신이 `SLN1` 병합 차선을 지우지 않도록 하고, 다음 회전 전환 시 HAF 폴백이 즉시 동작하도록 순서를 교정했습니다.
+- **HAF 지도·원형교차로·화면·주행 로그(B6–B11, R3, R4, R6, R8)**: `HafMapReader`의 `ny0`→`ny1` 오타, `0x1011` 버스전용차로 비통행(`poss=3`) 유지(빈 슬롯으로 전체 차선 막대를 버리지 않음), `(base11 << 16) | ext16` 마스크 및 확장 마스크 fail-closed, `StockIdleLaneMerger` `k < n` 경계, AA 시계방향 원형교차로(`43/44`)·continuation 범위·부호 있는 `exitAngle`을 수정했습니다. `DipoDisplayBindings` 1920→1280 분할 복귀 시 `prepareLegacy()` 호출과 `deleteInFlightTicket` `try/finally` 정리 및 `LOCK` 밖 `Hook.original` 호출을 반영했고, `drivelog.sh`의 `sed` 제거 및 스냅샷 비치명화, 실험용 AA 동적 화면 전환 UI 토글 숨김, `ProjectionConsentAdapters` 비무선 조기 반환 순서 교정을 완료했습니다.
+
 ## 0.3.118 (2026-12-07, 후보·실차 미검증)
 
 - V039 무선 Android Auto 후보가 관측되면 Match-Mode AP를 `ConnectivitySSID/ConnectivityPSK`, mode 2로 fail-closed 기동하고 후보 수명 동안 유지·해제하도록 분리했습니다. 기존 CarPlay broker 경로와 유선 AA(AOAP VID `18d1`) 판정은 보존합니다. `AAProjection`, `GalReceiver`, `GPM`, `Gen5wPortable` 로그와 bounded `iptables -S`/`ip addr`/`dumpsys wifi` snapshot을 추가했습니다.

@@ -256,7 +256,7 @@ public final class StockTurn {
         return remainRatio(meters, meters >= 0 && meters <= NEAR_ENTER_M, NEAR_ENTER_M);
     }
 
-    private static boolean isDestWaypoint(Maneuver m, int icon) {
+    public static boolean isDestWaypoint(Maneuver m, int icon) {
         if (icon == 0x70 || icon == 0x71 || icon == 0x72) return true;
         if (m == null) return false;
         return m.type == 10 || m.type == 12 || m.type == 24 || m.type == 25;

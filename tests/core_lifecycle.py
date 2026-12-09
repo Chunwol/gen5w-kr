@@ -43,7 +43,8 @@ methods = '\n'.join(method(sig) for sig in [
     'private void flushAaClear()', 'private void renderAaTbt(', 'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel) {',
     'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel, final Maneuver maneuver) {',
     'private void renderAaLaneNow(byte[] frame)', 'private void renderAaLane(', 'private void writeAaLanes(', 'private void writeAaRoute()',
-    'private void retryAaOutput()', 'private void expireAaRoute()']).replace('kr.gen5w.diag.DebugTrace', 'DebugTrace')
+    'private void retryAaOutput()', 'private void expireAaRoute()',
+    'private void acceptModernAa(']).replace('kr.gen5w.diag.DebugTrace', 'DebugTrace').replace('kr.gen5w.hud.', '')
 # The production route cache and stock turn builder, nested so the harness stays self-contained.
 cache = (root/'app/src/kr/gen5w/hud/AaRouteCache.java').read_text(encoding='utf-8')
 cache = cache[cache.index('public final class AaRouteCache'):].replace('public final class', 'static final class', 1)
@@ -65,7 +66,21 @@ public class CoreLifecycleTest {
             return (a != null && a.contains("터널")) || (b != null && b.contains("터널"));
         }
     }
-    static class AaNavigationParser { static final int FORK_RIGHT=0xad, FORK_LEFT=0xae; }
+    static class AaNavigationParser {
+        static final int FORK_RIGHT=0xad, FORK_LEFT=0xae;
+        static class Step { int aaType; Maneuver maneuver=new Maneuver(); int icon(){return 0;} }
+        static class Event { int messageId, distanceMeters; java.util.List<Step> steps=new java.util.ArrayList<Step>(); }
+    }
+    static class AaNavigationState {
+        static class Snapshot {
+            boolean clear; int icon, secondIcon; long distanceMeters; String road; boolean tunnel; Maneuver maneuver;
+            byte[] laneBytes;
+            byte[] lanes(){ return laneBytes; }
+        }
+    }
+    static class StockIdleLaneMerger {
+        static byte[] mergeWithPhoneTurn(byte[] frame, int icon, Maneuver m) { return frame == null ? null : frame.clone(); }
+    }
     static class NavigationCluster {
         static class CrossroadName { String name; }
         static int subWrites, subError; static float subDistance;
@@ -135,7 +150,7 @@ public class CoreLifecycleTest {
         void setOutputAllowed(boolean value) {}
     }
     static class NotificationEpoch { long ticket() { return 1L; } }
-    static class DebugTrace { static void event(String c, long a, long b) {} }
+    static class DebugTrace { static void event(String c, long... v) {} }
     static class StockGuidance { static final int UNKNOWN = -1, IDLE = 0, ACTIVE = 1; }
     static final int UNKNOWN_YIELD_THRESHOLD = 3;
     boolean stopping;
@@ -148,7 +163,11 @@ public class CoreLifecycleTest {
     { NavigationCluster.reset(); }
     NavigationCluster cluster = new NavigationCluster(null);
     NavigationCluster shared = cluster;
-    static class AaModern { void reset() {} }
+    static class AaModern {
+        AaNavigationState.Snapshot nextSnap;
+        void reset() {}
+        AaNavigationState.Snapshot accept(AaNavigationParser.Event e) { return nextSnap; }
+    }
     AaModern aaModern = new AaModern();
     String lastCrossroadSent;
     int guidingCalls;
@@ -166,14 +185,18 @@ public class CoreLifecycleTest {
     boolean cpStockNear, aaStockNear; String cpNearManeuverKey, aaNearManeuverKey;
     long cpNearGuideDist, aaNearGuideDist;
     long aaPhoneLaneAtMs = -1L, lastStockIdleLaneMs = -1L;
+    boolean aaLanesFromPhone;
     // Lifecycle harness keeps the injectable TBT binder path enabled; C5's
     // stock-GPM single-writer gate is asserted separately in portable_gpm_display.py.
     static final boolean STOCK_GPM_OWNS_AA_TBT = false;
     boolean mapMatchEnabled = true, stockIdleLaneEnabled = true, hafLaneEnabled = true;
-    byte[] lastMapMatchedLanes, lastStockIdleLane;
-    String lastMapMatchedRoadName = "";
-    String resolveMapMatchedRoadFallback() { return lastMapMatchedRoadName == null ? "" : lastMapMatchedRoadName; }
-    StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) { return base; }
+    byte[] lastMapMatchedLanes, stubMapMatchedLanes, lastStockIdleLane;
+    String matchedStockLabel = "", cpStockLabel = "", aaStockLabel = "", stubStockLabel = "";
+    StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
+        if (stubMapMatchedLanes != null) lastMapMatchedLanes = stubMapMatchedLanes;
+        matchedStockLabel = stubStockLabel;
+        return base;
+    }
     boolean pe00Missing, phoneTunnelSent;
     long lastPe00Bucket = Long.MIN_VALUE, lastPe00Ms = Long.MIN_VALUE;
     boolean cpTunnelWant, aaTunnelWant;
@@ -346,11 +369,52 @@ public class CoreLifecycleTest {
         check(sm.smoothOwnership(StockGuidance.IDLE) == StockGuidance.IDLE, "IDLE re-confirmed");
         check(sm.smoothOwnership(StockGuidance.ACTIVE) == StockGuidance.ACTIVE, "STOCK ACTIVE yields immediately");
         check(sm.smoothOwnership(StockGuidance.UNKNOWN) == StockGuidance.UNKNOWN, "UNKNOWN after ACTIVE stays fail-closed");
+
+        // B5: (1) 0x8007 ticks must not wipe SLN1 merged lanes; (2) Turn 1 phone lanes -> Turn 2 no phone lanes emits HAF immediately.
+        CoreLifecycleTest b5 = new CoreLifecycleTest(); b5.clock = 1000L;
+        AaNavigationState.Snapshot turn1 = new AaNavigationState.Snapshot();
+        turn1.icon = 0x46; turn1.distanceMeters = 500L; turn1.road = "R1";
+        turn1.laneBytes = new byte[]{(byte) 0xf1, 1, 0, 2};
+        b5.aaModern.nextSnap = turn1;
+        b5.acceptModernAa(new AaNavigationParser.Event());
+        check(b5.aaLanesFromPhone && b5.aaRoute.lanes()[1] == 1, "Turn 1 AA phone lanes emitted");
+        // Now Turn 2 has no phone lanes, and HAF supplies map-matched lanes in applyMapMatch.
+        byte[] hafLanes = new byte[]{(byte) 0xf1, 2, 0, 1, 2};
+        b5.stubMapMatchedLanes = hafLanes;
+        AaNavigationState.Snapshot turn2 = new AaNavigationState.Snapshot();
+        turn2.icon = 0x43; turn2.distanceMeters = 400L; turn2.road = "R2";
+        turn2.laneBytes = LaneFrame.clear();
+        b5.clock = 2000L;
+        b5.aaModern.nextSnap = turn2;
+        int clearsBefore = NavigationCluster.laneClears;
+        int writesBefore = NavigationCluster.laneWrites;
+        b5.acceptModernAa(new AaNavigationParser.Event());
+        check(!b5.aaLanesFromPhone && NavigationCluster.laneWrites == writesBefore + 1
+                && NavigationCluster.laneClears == clearsBefore
+                && java.util.Arrays.equals(b5.aaRoute.lanes(), hafLanes),
+                "Turn 2 entry without phone lanes clears Turn 1 phone lanes before writeAaRoute and emits HAF immediately");
+        // Now SLN1 supplies merged lanes (aaLanesFromPhone=false), and a 1Hz 0x8007 tick arrives with clear phone lanes.
+        byte[] slnLanes = new byte[]{(byte) 0xf1, 3, 0, 1, 1, 2};
+        b5.aaLanesFromPhone = false;
+        b5.aaRoute.updateLanes(slnLanes, 3000L);
+        b5.lastStockIdleLane = slnLanes; b5.lastStockIdleLaneMs = 3000L;
+        AaNavigationState.Snapshot tick = new AaNavigationState.Snapshot();
+        tick.icon = 0x43; tick.distanceMeters = 350L; tick.road = "R2"; tick.laneBytes = LaneFrame.clear();
+        b5.clock = 3500L;
+        b5.aaModern.nextSnap = tick;
+        clearsBefore = NavigationCluster.laneClears;
+        b5.acceptModernAa(new AaNavigationParser.Event());
+        check(NavigationCluster.laneClears == clearsBefore && java.util.Arrays.equals(b5.aaRoute.lanes(), slnLanes),
+                "1Hz 0x8007 update must not wipe SLN1 merged lanes");
+
         System.out.println("PASS Core lifecycle: stock ownership, deferred AA clear, CarPlay preservation, AA retry, expiry, and PE_00");
     }
 '''
 with tempfile.TemporaryDirectory(prefix='gen5w-core-lifecycle-') as tmp:
     path = Path(tmp)/'CoreLifecycleTest.java'
-    path.write_bytes((harness+'\n'+maneuver_src+'\n'+stockturn_src+'\n'+cache+'\n'+methods+'\n}\n').encode('utf-8'))
+    matcher = (Path(__file__).resolve().parents[1] / 'app/src/kr/gen5w/map/HudMapMatcher.java').read_text(encoding='utf-8')
+    label_body = matcher.split('    public static String displayLabel(', 1)[1].split('\n    }', 1)[0]
+    label_stub = '\nclass HudMapMatcher { public static String displayLabel(' + label_body + '\n    } }\n'
+    path.write_bytes((harness+'\n'+maneuver_src+'\n'+stockturn_src+'\n'+cache+'\n'+methods+'\n}\n'+label_stub).encode('utf-8'))
     subprocess.run(['javac','--release','8','-d',tmp,str(path)], check=True)
     subprocess.run(['java','-cp',tmp,'CoreLifecycleTest'], check=True)

@@ -10,8 +10,9 @@ FILES={
 'android/os/SystemClock.java':'''package android.os;public class SystemClock {public static long elapsedRealtime(){return 100;}}''',
 'kr/gen5w/diag/DebugTrace.java':'''package kr.gen5w.diag;public class DebugTrace {public static boolean enabled(){return false;}public static void event(String s,long...v){}}''',
 'kr/gen5w/portable/DisplayNative.java':'''package kr.gen5w.portable;public class DisplayNative {
- public static int status=1,prepares,before,after;public static boolean canDelete=true;
+ public static int status=1,prepares,legacys,before,after;public static boolean canDelete=true;
  public static int prepare(int area){prepares++;return status;}
+ public static int prepareLegacy(){legacys++;return 1;}
  public static boolean beforeDelete(){before++;return canDelete;}
  public static void afterDelete(){after++;}
  public static long[] snapshot(){return null;}
@@ -26,7 +27,7 @@ FILES={
  main=DipoDisplayBindings.screen(cfg,cfg.mW());legacy=DipoDisplayBindings.screen(cfg,cfg.mW());
  if(probe){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}
  if(explode)throw new Exception("original create failure");return true;}
- if(h==2){deletes++;if(probeDelete){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}return "OK";}throw new AssertionError();}}
+ if(h==2){deletes++;if(probeDelete){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}if(explode)throw new Exception("original delete failure");return "OK";}throw new AssertionError();}}
 ''',
 'kr/gen5w/portable/BindingTest.java':'''package kr.gen5w.portable;
  enum Screen {VideoStream_1280x720_30fps,VideoStream_1280x720_60fps,VideoStream_1920x720_30fps,VideoStream_1920x720_60fps,VideoStream_CustomResolution;}
@@ -74,6 +75,32 @@ FILES={
  ck(!DipoDisplayBindings.create(o,1)&&Hook.creates==count,"installed native cannot fall through to incompatible stock canvas");
  o.aj.w=1920;o.aj.value=Screen.VideoStream_1920x720_60fps;DisplayNative.status=-1;
  ck(!DipoDisplayBindings.create(o,1)&&Hook.creates==count,"unsafe partial installation aborts Create");
+ // B10: 1920 -> delete -> 1280 split transition calls prepareLegacy(), and throwing delete clears deleteInFlightTicket.
+ java.lang.reflect.Field unsafeField=DipoDisplayBindings.class.getDeclaredField("unsafe");
+ unsafeField.setAccessible(true); unsafeField.setBoolean(null,false);
+ DisplayNative.status=1;
+ Owner f2=new Owner(); f2.aj.w=1920; f2.aj.value=Screen.VideoStream_1920x720_60fps;
+ ck(DipoDisplayBindings.create(f2,1),"re-install 1920 session");
+ Object svc2=f.get(f2);
+ Hook.explode=true;
+ try{DipoDisplayBindings.delete(svc2,2);throw new AssertionError("delete failure must propagate");}catch(Exception expected){}
+ Hook.explode=false;
+ java.lang.reflect.Field delTicket=DipoDisplayBindings.class.getDeclaredField("deleteInFlightTicket");
+ delTicket.setAccessible(true);
+ ck(delTicket.getLong(null)==-1L,"throwing original delete must clear deleteInFlightTicket");
+ ck("OK".equals(DipoDisplayBindings.delete(svc2,2)),"subsequent delete succeeds after exception");
+ DisplayNative.legacys=0;
+ Owner splitNext=new Owner(); splitNext.aj.w=1280; splitNext.aj.value=Screen.VideoStream_1280x720_60fps;
+ ck(DipoDisplayBindings.create(splitNext,1)&&DisplayNative.legacys==1,
+     "1920 -> delete -> 1280 split passthrough resets native dynamic_enabled via prepareLegacy");
+ // Early-return Hook.original must not hold LOCK.
+ Hook.probe=true; Hook.lifecycleRan=false;
+ Owner earlySvc=new Owner(); f.set(earlySvc,null);
+ ck(DipoDisplayBindings.create(earlySvc,1)&&Hook.lifecycleRan,"early create passthrough must not hold LOCK");
+ Hook.probe=false;
+ Hook.probeDelete=true; Hook.lifecycleRan=false;
+ ck("OK".equals(DipoDisplayBindings.delete(new Service(),2))&&Hook.lifecycleRan,"early delete passthrough must not hold LOCK");
+ Hook.probeDelete=false;
  System.out.println("PASS create boundaries: main-only enum/FPS, stock decline, unsafe abort, scoped cleanup, delete order");}}
 '''}
 with tempfile.TemporaryDirectory(prefix='gen5w-bindings-') as temp:

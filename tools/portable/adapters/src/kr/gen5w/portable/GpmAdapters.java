@@ -9,6 +9,7 @@ import kr.gen5w.gpm.PortableUsbPolicy;
 public final class GpmAdapters {
   private static ProjectionAdapters.Transaction transaction;
   private static Context navigationContext;
+  private static volatile int nativeFocusState = 1;
   private static final WeakHashMap<Object, LegacyNavigation> LEGACY =
       new WeakHashMap<Object, LegacyNavigation>();
   private GpmAdapters() {}
@@ -81,7 +82,26 @@ public final class GpmAdapters {
     } catch (Throwable ignored) {
       // A missing exact V039 manager must not break the independent USB guard.
     }
+    attachGalReceiverLifecycleHooks(context, tx);
     attachLegacyNavigationCallbacks(context, tx);
+  }
+
+  private static void attachGalReceiverLifecycleHooks(Context context,
+                                                      ProjectionAdapters.Transaction tx) {
+    try {
+      ClassLoader loader = context.getClassLoader();
+      if (loader == null) return;
+      Class<?> gal = Class.forName(
+          "com.google.android.projection.protocol.GalReceiver", false, loader);
+      try {
+        nativeFocusState = gal.getField("NAVIGATION_FOCUS_STATE_NATIVE").getInt(null);
+      } catch (Throwable ignored) {}
+      addVoid(gal, "sendNavigationFocusState", new Class<?>[] {Integer.TYPE},
+          "sendNavigationFocusState", tx);
+      addVoid(gal, "destroy", new Class<?>[0], "galReceiverDestroy", tx);
+    } catch (Throwable ignored) {
+      // Optional on test/minimal builds lacking GalReceiver.
+    }
   }
 
   private static void addVoid(Class<?> owner, String name, Class<?>[] args,
@@ -94,7 +114,9 @@ public final class GpmAdapters {
             ? new Class<?>[] {Object.class, Boolean.TYPE, Integer.TYPE}
             : replacementName.endsWith("String")
                 ? new Class<?>[] {Object.class, String.class, Integer.TYPE}
-                : new Class<?>[] {Object.class, Integer.TYPE});
+                : args.length == 1 && args[0] == Integer.TYPE
+                    ? new Class<?>[] {Object.class, Integer.TYPE, Integer.TYPE}
+                    : new Class<?>[] {Object.class, Integer.TYPE});
     tx.add(target, replacement);
   }
 
@@ -126,6 +148,25 @@ public final class GpmAdapters {
   public static void suppressGpmClusterWriterString(Object receiver, String value, int handle) {}
   public static void suppressGpmClusterWriterBoolean(Object receiver, boolean value, int handle) {}
 
+  public static void sendNavigationFocusState(Object receiver, int state, int handle)
+      throws Throwable {
+    Hook.original(handle, receiver, new Object[] {Integer.valueOf(state)});
+    try {
+      if (state == nativeFocusState) {
+        synchronized (LEGACY) { LEGACY.clear(); }
+        sendLegacy(receiver, new LegacyNavigation(), true);
+      }
+    } catch (Throwable ignored) {}
+  }
+
+  public static void galReceiverDestroy(Object receiver, int handle) throws Throwable {
+    try {
+      synchronized (LEGACY) { LEGACY.clear(); }
+      sendLegacy(receiver, new LegacyNavigation(), true);
+    } catch (Throwable ignored) {}
+    Hook.original(handle, receiver, new Object[0]);
+  }
+
   private static final class LegacyNavigation {
     String road;
     int side, event, angle, number;
@@ -149,53 +190,118 @@ public final class GpmAdapters {
     Intent intent = new Intent("kr.gen5w.action.AA_TBT");
     intent.setPackage("kr.gen5w.core");
     intent.putExtra("clear", clear);
-    if (!clear) {
-      intent.putExtra("distance", state.distance);
+    if (!clear && state != null) {
+      intent.putExtra("distance", (long) state.distance);
       intent.putExtra("road", state.road);
-      intent.putExtra("type", legacyType(state.event));
-      intent.putExtra("driving_side", state.side == 2 ? 1 : 0);
-      intent.putExtra("exit_angle", state.angle);
+      populateLegacyExtras(intent, state);
     }
     context.sendBroadcast(intent);
   }
 
-  private static int legacyType(int event) {
-    switch (event) {
-      case 3: case 5: return 49;
-      case 4: case 6: return 50;
-      case 7: return 1;
-      case 8: return 2;
-      case 9: return 47;
-      case 10: return 48;
-      case 11: case 12: return 4;
-      case 13: case 14: case 15: case 16: case 17: case 18: case 19: return 3;
-      default: return 3;
+  private static final int[] ROUNDABOUT_CCW_ICONS = {
+      0x60, 0x61, 0x63, 0x64, 0x66, 0x68, 0x69, 0x6b};
+
+  /** Maps legacy Protos.NavigationNextTurnEvent (NextTurnEnum + TurnSide) to CoreService/ClusterIcon fields. */
+  private static void populateLegacyExtras(Intent intent, LegacyNavigation state) {
+    int type = 3;
+    int drivingSide = 0;
+    int junctionType = 0;
+    int exitAngle = Integer.MIN_VALUE; // Maneuver.UNKNOWN_ANGLE
+    int icon = 0;
+    int side = state.side; // Protos.NavigationNextTurnEvent.TurnSide: 1=LEFT, 2=RIGHT, 3=UNSPECIFIED
+    switch (state.event) {
+      case 1:  // DEPART
+      case 10: // MERGE
+      case 14: // STRAIGHT
+        type = 3;
+        break;
+      case 2:  // NAME_CHANGE
+      case 4:  // TURN
+        type = side == 1 ? 1 : (side == 2 ? 2 : 3);
+        break;
+      case 3:  // SLIGHT_TURN
+        type = side == 1 ? 49 : (side == 2 ? 50 : 3);
+        break;
+      case 5:  // SHARP_TURN
+        type = side == 1 ? 47 : (side == 2 ? 48 : 3);
+        break;
+      case 6:  // U_TURN
+        type = 4;
+        drivingSide = (side == 2) ? 1 : 0;
+        break;
+      case 7:  // ON_RAMP
+        type = 9;
+        icon = side == 1 ? 0xa2 : (side == 2 ? 0xa1 : 0xa0);
+        break;
+      case 8:  // OFF_RAMP
+        type = side == 1 ? 22 : (side == 2 ? 23 : 8);
+        break;
+      case 9:  // FORK
+        type = side == 1 ? 52 : (side == 2 ? 53 : 3);
+        break;
+      case 11: // ROUNDABOUT_ENTER
+      case 12: // ROUNDABOUT_EXIT
+      case 13: // ROUNDABOUT_ENTER_AND_EXIT
+        if (state.event == 13 && state.angle > 0 && state.angle <= 360) {
+          boolean cw = (side == 1);
+          int dir = cw ? (state.angle + 180) % 360 : ((180 - state.angle) % 360 + 360) % 360;
+          int bucket = ((dir + 22) / 45) % 8;
+          icon = ROUNDABOUT_CCW_ICONS[bucket] + (cw ? 0x60 : 0);
+          type = 3;
+          junctionType = 1;
+          drivingSide = cw ? 1 : 0;
+          exitAngle = dir > 180 ? dir - 360 : dir;
+        } else {
+          type = 3;
+        }
+        break;
+      case 16: // FERRY_BOAT
+      case 17: // FERRY_TRAIN
+        type = 15;
+        break;
+      case 19: // DESTINATION
+        type = side == 1 ? 24 : (side == 2 ? 25 : 10);
+        break;
+      default:
+        type = 3;
+        break;
     }
+    intent.putExtra("type", type);
+    intent.putExtra("driving_side", drivingSide);
+    intent.putExtra("junction_type", junctionType);
+    intent.putExtra("exit_angle", exitAngle);
+    if (icon > 0) intent.putExtra("icon", icon);
   }
 
   public static void navigationNextTurnCallback(Object receiver, String road, int side,
       int event, byte[] image, int angle, int number, int handle) throws Throwable {
     Hook.original(handle, receiver, new Object[] {road, side, event, image, angle, number});
-    LegacyNavigation state = legacy(receiver);
-    state.road = road; state.side = side; state.event = event;
-    state.angle = angle; state.number = number; state.distance = -1;
+    try {
+      LegacyNavigation state = legacy(receiver);
+      state.road = road; state.side = side; state.event = event;
+      state.angle = angle; state.number = number; state.distance = -1;
+    } catch (Throwable ignored) {}
   }
 
   public static void navigationNextTurnDistanceCallback(Object receiver, int meters,
       int seconds, int displayMeters, int unit, int handle) throws Throwable {
     Hook.original(handle, receiver, new Object[] {meters, seconds, displayMeters, unit});
-    LegacyNavigation state = legacy(receiver);
-    state.distance = meters;
-    sendLegacy(receiver, state, false);
+    try {
+      LegacyNavigation state = legacy(receiver);
+      state.distance = meters;
+      sendLegacy(receiver, state, false);
+    } catch (Throwable ignored) {}
   }
 
   public static void navigationStatusCallback(Object receiver, int status, int handle)
       throws Throwable {
     Hook.original(handle, receiver, new Object[] {status});
-    if (status != 1 && status != 3) {
-      synchronized (LEGACY) { LEGACY.remove(receiver); }
-      sendLegacy(receiver, new LegacyNavigation(), true);
-    }
+    try {
+      if (status != 1 && status != 3) {
+        synchronized (LEGACY) { LEGACY.remove(receiver); }
+        sendLegacy(receiver, new LegacyNavigation(), true);
+      }
+    } catch (Throwable ignored) {}
   }
 
   /** V039 stock GalReceiver advertises IMAGE; the verified HMG-API AA path uses ENUM. */

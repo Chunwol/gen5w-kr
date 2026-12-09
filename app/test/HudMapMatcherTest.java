@@ -84,13 +84,13 @@ public class HudMapMatcherTest {
         RoadGraphSource rotaryMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
-                return new EdgeMatch(1, 1, 2, "한강대로", 0f, 50.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
+                return new EdgeMatch(1, 1, 2, "한강대로", 0f, 50.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f, 0, "시청사거리");
             }
             public NodeSpokes walkToJunction(EdgeMatch start, double tDist, double tol, String prefAfter) {
                 return new NodeSpokes(
                         2, 0f,
                         new float[]{270f, 0f, 90f}, // unsorted spoke array: W(-90), N(0), E(+90)
-                        new String[]{"WestRd", "NorthRd", "EastRd"},
+                        new String[]{"WestRd", "남산터널", "EastRd"},
                         new int[]{10, 11, 12},
                         true, 50.0, start,
                         new int[]{0, ATTR_TUNNEL, 0});
@@ -114,8 +114,22 @@ public class HudMapMatcherTest {
         rot2.junctionType = 1;
         rot2.roundaboutExit = 2;
         HudMapMatcher.MatchResult rr2 = rotMatcher.match(rotPose, rot2, 0x60, 50L, 1100L);
-        check(rr2.confident && rr2.exitTunnel && "NorthRd".equals(rr2.exitRoadName) && rr2.mainExitAngleDeg == 0,
+        check(rr2.confident && rr2.exitTunnel && "남산터널".equals(rr2.exitRoadName) && rr2.mainExitAngleDeg == 0,
                 "rotary exit 2 + 0x60 selects North (0, tunnel): " + rr2.diagnostic);
+        check("시청사거리".equals(rr1.stockLabel), "stock intersection is distinct from the exit road");
+        check("남산터널".equals(rr2.stockLabel), "tunnel attribute and facility name take precedence");
+        check("시청사거리".equals(HudMapMatcher.displayLabel("광화문 방면", rr1.stockLabel, true)),
+                "confirmed name supersedes phone signpost text");
+        check(HudMapMatcher.displayLabel("광화문 방면", "", true).isEmpty(),
+                "unknown feature never emits a signpost as its name");
+        check("테헤란로".equals(HudMapMatcher.displayLabel("테헤란로", "", false)),
+                "disabling stock matching preserves phone labels");
+        byte[] original = kr.gen5w.hud.TurnFrame.encode(new int[]{0x42, 0x46, 0x41}, "광화문 방면");
+        byte[] expected = kr.gen5w.hud.TurnFrame.encode(new int[]{0x42, 0x46, 0x41}, "시청사거리");
+        check(java.util.Arrays.equals(expected, kr.gen5w.hud.TurnFrame.withRoadName(original, "시청사거리")),
+                "HUD turn list keeps its icon bytes and clears stale phone text");
+
+
 
         Maneuver rot3 = new Maneuver();
         rot3.type = 6;

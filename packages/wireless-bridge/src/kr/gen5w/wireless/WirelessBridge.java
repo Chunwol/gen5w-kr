@@ -473,7 +473,10 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             present |= wiredConfiguration((String) get.invoke(null, "sys.usb.state"));
         } catch (Exception ignored) {}
         cable = present;
-        if (present) relay.cancel(BtRelaySession.CancelReason.WIRED);
+        if (present) {
+            relay.stopAa("wired");
+            relay.cancel(BtRelaySession.CancelReason.WIRED);
+        }
     }
 
     private void maintainRelay() {
@@ -548,12 +551,13 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                     relayInspectPending = false;
                     if (shuttingDown || !session.current(candidateGeneration) ||
                             !address.equals(session.candidate()) || relay.generation() != relayGeneration) return;
-                    if (cable) { relay.cancel(BtRelaySession.CancelReason.WIRED); return; }
+                    if (cable) { relay.stopAa("wired"); relay.cancel(BtRelaySession.CancelReason.WIRED); return; }
                     refreshWired();
                     if (cable) return;
                     if (relay.active() && credentials == ProjectionWifiAccess.CredentialStatus.PRESENT) relay.credentialsReady();
                     // Once DiPO runs our wireless session, a state naming no (or an old) phone is ours.
                     if (StockProjectionSession.foreignOwner(state) && !relay.carPlayOwned()) {
+                        relay.stopAa("foreign-owner");
                         relay.cancel(BtRelaySession.CancelReason.FOREIGN_OWNER);
                         return;
                     }

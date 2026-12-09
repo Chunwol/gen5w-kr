@@ -13,6 +13,7 @@ for gen5w_a do
     [ "$gen5w_prev" != com.android.internal.os.WrapperInit ] || { gen5w_fd=$gen5w_a; break; }
     gen5w_prev=$gen5w_a
 done
+GEN5W_WRAPPER_PID_FD=
 case "$gen5w_fd" in ''|0|*[!0-9]*) :;; *)
     gen5w_bytes=
     for gen5w_s in 24 16 8 0; do
@@ -27,6 +28,9 @@ case "$gen5w_fd" in ''|0|*[!0-9]*) :;; *)
             if [ "$gen5w_prev" = com.android.internal.os.WrapperInit ]; then set -- "$@" 0; else set -- "$@" "$gen5w_a"; fi
             gen5w_prev=$gen5w_a
         done
+    else
+        # Non-debuggable KitKat apps lock /proc/$$/fd/*; defer to preloaded ctor.
+        GEN5W_WRAPPER_PID_FD=$gen5w_fd
     fi;;
 esac
 unset gen5w_fd gen5w_prev gen5w_a gen5w_bytes gen5w_s gen5w_b

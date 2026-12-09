@@ -1,20 +1,146 @@
-"""Regression contract for the V039 stock-navigation trap-bar seam."""
+"""Runtime contract tests for the V039 stock-navigation NaviTbtTrapInfo trap-bar seam."""
 from pathlib import Path
+import ast
+import subprocess
+import repo_tmp as tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAVI = (ROOT / 'tools/portable/adapters/src/kr/gen5w/portable/NaviAdapters.java').read_text(encoding='utf-8')
-CORE = (ROOT / 'app/src/kr/gen5w/core/CoreService.java').read_text(encoding='utf-8')
+module = ast.parse((ROOT / 'tests/portable_adapters.py').read_text(encoding='utf-8'))
+stubs = {}
+for node in module.body:
+    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'STUBS' for t in node.targets):
+        if isinstance(node.value, ast.Call):
+            pass
+# Reuse the full stub environment from portable_adapters by running a focused test harness.
+exec_ns = {'__file__': str(ROOT / 'tests/portable_adapters.py')}
+src = (ROOT / 'tests/portable_adapters.py').read_text(encoding='utf-8')
+# Extract STUBS dictionary after all mutations up to HARNESS=
+stubs_code = src.split('HARNESS=', 1)[0]
+exec(stubs_code, exec_ns)
+STUBS = dict(exec_ns['STUBS'])
 
-# These are intentionally red until the bounded trap hook is implemented.
-assert 'updateTBTTrapInfo' in NAVI
-assert 'barGraphLevel' in NAVI
-assert 'phoneBarGraphLevel' in NAVI
-assert 'lastTrapFrame' in NAVI
-assert 'OURS trapBar' in NAVI
-assert 'putExtra("bar", active ? boundedBar : 0)' in CORE
-assert 'notifyNaviPhoneGuiding(true, barLevel)' in CORE
-assert 'arg 12' in NAVI or 'TRAP_BAR_INDEX = 11' in NAVI
+HARNESS = r'''
+import android.content.*;
+import com.hkmc.cluster.NavigationCluster;
+import kr.gen5w.portable.*;
+import java.lang.reflect.Method;
 
-# The receiver must carry the same stock formula output to com.mnsoft.navi for both sources.
-assert 'TurnFrame.tbtBarGraphLevel' in CORE
-assert 'active ? boundedBar : 0' in CORE
+public class NaviTrapBarTest {
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+
+    static void awaitResend() throws Exception {
+        Method m = NaviAdapters.class.getDeclaredMethod("awaitTrapResendForTest");
+        m.setAccessible(true);
+        m.invoke(null);
+    }
+
+    public static void main(String[] args) throws Throwable {
+        Context c = new Context();
+        c.pkg = "com.mnsoft.navi";
+        android.os.Handler.pending.clear();
+        check(ProjectionAdapters.install(c), "navi adapter install");
+        android.os.Handler.flush();
+
+        // 17-int teardown overload must NOT be hooked for driving trap bar.
+        NavigationCluster nc = new NavigationCluster();
+        nc.updateTBTTrapInfo(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+        check(nc.legacyTrapCalls == 1, "legacy 17-int method unhooked");
+
+        // Phone guiding with bar=70, stock sends NaviTbtTrapInfo with bar=0 and speedLimit=80.
+        android.os.SystemClock.nowMs = 1000L;
+        Intent on = new Intent("kr.gen5w.action.PHONE_GUIDING");
+        on.activeExtra = true; on.tsExtra = 1000L; on.barExtra = 70;
+        c.registeredReceiver.onReceive(c, on);
+        check(nc.trapCalls == 0, "no stock trap frame yet -> no invented resend");
+
+        NavigationCluster.NaviTbtTrapInfo stock = new NavigationCluster.NaviTbtTrapInfo();
+        stock.fixedSpeed = 80;
+        stock.speedLimit = 80;
+        stock.barGraphLevel = 0;
+        stock.warningZone2 = 3;
+        stock.displayCountry = 1;
+        stock.cameraSafetyAlert = 2;
+
+        Hook.call("updateTBTTrapInfoNew", nc, stock);
+        check(nc.trapCalls == 1, "updateTBTTrapInfoNew invoked");
+        check(nc.lastTrapBar == 70, "barGraphLevel replaced with phone bar 70");
+        check(nc.lastTrapSpeedLimit == 80 && nc.lastTrapFixedSpeed == 80
+                && nc.lastTrapWarningZone2 == 3 && nc.lastTrapCountry == 1
+                && nc.lastTrapCameraAlert == 2,
+                "all non-bar NaviTbtTrapInfo fields preserved");
+        check(stock.barGraphLevel == 0, "caller NaviTbtTrapInfo object must not be mutated");
+
+        // Bar change resends asynchronously off the receiver thread.
+        Thread callerThread = Thread.currentThread();
+        on.tsExtra = 1005L; on.barExtra = 40;
+        c.registeredReceiver.onReceive(c, on);
+        awaitResend();
+        check(nc.trapCalls == 2 && nc.lastTrapBar == 40 && nc.lastTrapSpeedLimit == 80,
+                "bar change resends cached stock trap copy with updated bar");
+        check(nc.lastTrapThread != callerThread,
+                "resend must run asynchronously off com.mnsoft.navi main receiver thread");
+
+        // Guidance end restores the original stock barGraphLevel (0) asynchronously.
+        Intent off = new Intent("kr.gen5w.action.PHONE_GUIDING");
+        off.activeExtra = false; off.tsExtra = 1010L; off.barExtra = 0;
+        c.registeredReceiver.onReceive(c, off);
+        awaitResend();
+        check(nc.trapCalls == 3 && nc.lastTrapBar == 0 && nc.lastTrapSpeedLimit == 80,
+                "guidance end restores last stock barGraphLevel");
+
+        // Expired phone bar (>5s) passes stock trap unchanged.
+        on.activeExtra = true; on.tsExtra = 1020L; on.barExtra = 90;
+        c.registeredReceiver.onReceive(c, on);
+        awaitResend();
+        check(nc.trapCalls == 4 && nc.lastTrapBar == 90, "fresh bar 90 applied");
+        android.os.SystemClock.nowMs = 7000L;
+        stock.barGraphLevel = 12;
+        Hook.call("updateTBTTrapInfoNew", nc, stock);
+        check(nc.trapCalls == 5 && nc.lastTrapBar == 12, "expired bar (>5s) passes stock bar");
+
+        // Null info passes through; a failing stock call is invoked exactly once and its
+        // exception reaches the stock caller unchanged (com.mnsoft.navi e/a.java wraps it in try/catch).
+        Hook.call("updateTBTTrapInfoNew", nc, (Object) null);
+        nc.throwOnTrap = true;
+        boolean propagated = false;
+        try { NaviAdapters.updateTBTTrapInfoNew(nc, stock, nc.trapHandle()); }
+        catch (Throwable expected) {
+            Throwable root = expected;
+            while (root.getCause() != null) root = root.getCause();
+            propagated = "trap binder fail".equals(root.getMessage());
+        }
+        nc.throwOnTrap = false;
+        check(propagated, "stock trap exception propagates unchanged");
+        check(nc.trapThrows == 1, "failing stock trap call is not retried (calls=" + nc.trapThrows + ")");
+
+        System.out.println("PASS navi trap bar runtime tests");
+    }
+}
+'''
+
+def main():
+    module = ast.parse((ROOT / 'tests/portable_projection_consent.py').read_text(encoding='utf-8'))
+    consent = ast.literal_eval(next(n.value for n in module.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'FILES' for t in n.targets)))
+    for name in ('android/app/Activity.java', 'android/app/AlertDialog.java', 'android/widget/Button.java'):
+        STUBS[name] = consent[name]
+    STUBS['com/daudio/app/dipo/telechips/CarPlayReturn.java'] = (ROOT / 'tools/v039-relay/dipo-stubs/com/daudio/app/dipo/telechips/CarPlayReturn.java').read_text(encoding='utf-8')
+    with tempfile.TemporaryDirectory(dir=ROOT / 'tests') as temporary:
+        tmp = Path(temporary)
+        sources = []
+        for name, content in dict(STUBS, **{'NaviTrapBarTest.java': HARNESS}).items():
+            path = tmp / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding='utf-8')
+            sources.append(path)
+        sources += list((ROOT / 'tools/portable/adapters/src').rglob('*.java'))
+        sources += [ROOT / 'shared/src/kr/gen5w/diag/DebugTrace.java']
+        sources += [
+            ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java',
+            ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java',
+            ROOT / 'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java',
+        ]
+        subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-d', str(tmp / 'classes'), *map(str, sources)], check=True)
+        subprocess.run(['java', '-cp', str(tmp / 'classes'), 'NaviTrapBarTest'], check=True, timeout=30)
+
+if __name__ == '__main__':
+    main()

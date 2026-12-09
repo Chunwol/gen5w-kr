@@ -872,7 +872,28 @@ trap 'cleanup_stage; exit 0' HUP INT TERM
 # The in-car screen cannot ask anything before Android is up, and this loop's
 # helper calls compete with zygote and system_server during boot.
 if [ -z "$ROOT" ]; then
-    until [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 10; done
+    gen5w_bid= gen5w_m= gen5w_elapsed=0 gen5w_n=0 gen5w_line= gen5w_l1= gen5w_rest= gen5w_waited=0
+    IFS= read -r gen5w_bid < /proc/sys/kernel/random/boot_id 2>/dev/null || gen5w_bid=
+    while :; do
+        gen5w_m=
+        [ -r /data/nemesis/gen5wkr.boot-ready ] && [ ! -L /data/nemesis/gen5wkr.boot-ready ] && IFS= read -r gen5w_m < /data/nemesis/gen5wkr.boot-ready 2>/dev/null || gen5w_m=
+        [ -n "$gen5w_bid" ] && [ "$gen5w_m" = "$gen5w_bid" ] && break
+        if [ "$gen5w_elapsed" -gt 0 ] && [ $((gen5w_elapsed % 30)) = 0 ]; then
+            [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] && break
+        fi
+        sleep 10; gen5w_elapsed=$((gen5w_elapsed + 10))
+    done
+    while IFS= read -r gen5w_line; do case "$gen5w_line" in processor*) gen5w_n=$((gen5w_n+1));; esac; done < /proc/cpuinfo 2>/dev/null
+    [ "$gen5w_n" -gt 0 ] || gen5w_n=1
+    while [ "$gen5w_waited" -lt 600 ]; do
+        IFS=' ' read -r gen5w_l1 gen5w_rest < /proc/loadavg 2>/dev/null || break
+        gen5w_l1=${gen5w_l1%%.*}
+        case "$gen5w_l1" in ''|*[!0-9]*) break;; esac
+        [ "$gen5w_l1" -ge $((gen5w_n * 2)) ] || break
+        sleep 10; gen5w_waited=$((gen5w_waited + 10))
+    done
+    [ "$gen5w_waited" = 0 ] || sleep 60
+    unset gen5w_bid gen5w_m gen5w_elapsed gen5w_n gen5w_line gen5w_l1 gen5w_rest gen5w_waited
 fi
 prepare || :
 while :; do

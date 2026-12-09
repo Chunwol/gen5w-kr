@@ -26,6 +26,7 @@ public final class HudMapMatcher {
         public final String diagnostic;
         public final String snappedRoadName;
         public final String exitRoadName;
+        public final String stockLabel;
         public final boolean roundabout;
         public final boolean exitTunnel;
 
@@ -38,6 +39,7 @@ public final class HudMapMatcher {
                 String diagnostic,
                 String snappedRoadName,
                 String exitRoadName,
+                String stockLabel,
                 boolean roundabout,
                 boolean exitTunnel) {
             this.confident = confident;
@@ -48,12 +50,13 @@ public final class HudMapMatcher {
             this.diagnostic = diagnostic;
             this.snappedRoadName = snappedRoadName == null ? "" : snappedRoadName;
             this.exitRoadName = exitRoadName == null ? "" : exitRoadName;
+            this.stockLabel = stockLabel;
             this.roundabout = roundabout;
             this.exitTunnel = exitTunnel;
         }
 
         static MatchResult fail(String diag) {
-            return new MatchResult(false, 0, 0, 0, null, diag, "", "", false, false);
+            return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false);
         }
     }
 
@@ -109,7 +112,7 @@ public final class HudMapMatcher {
 
         double targetDist = distanceMeters;
         double tolerance = Math.max(45.0, targetDist * 0.25);
-        String afterRoad = maneuver != null ? maneuver.afterRoad : null;
+        String afterRoad = maneuver != null ? usableRoadName(maneuver.afterRoad) : null;
 
         RoadGraphSource.NodeSpokes spokes = active.walkToJunction(snapped, targetDist, tolerance, afterRoad);
         if (spokes == null || spokes.outgoingBearingsDeg == null || spokes.outgoingBearingsDeg.length == 0) {
@@ -174,7 +177,22 @@ public final class HudMapMatcher {
                 + (spokes.roundabout ? ",rot=1" : "")
                 + (exitTun ? ",tun=1" : "")
                 + (lanes != null ? ",mapLanes=" + approach.laneCount : "");
-        return new MatchResult(true, mask, mainRel, dirType, lanes, diag, snappedName, exitName, spokes.roundabout, exitTun);
+        String exitLabel = exitName.trim();
+        String label = exitTun && exitLabel.length() > 2 && exitLabel.endsWith("터널")
+                ? exitLabel : approach.intersectionName;
+        return new MatchResult(true, mask, mainRel, dirType, lanes, diag, snappedName, exitName,
+                label, spokes.roundabout, exitTun);
+    }
+
+    public static String displayLabel(String phoneLabel, String stockLabel, boolean stockEnabled) {
+        if (stockEnabled) return stockLabel == null ? "" : stockLabel;
+        return phoneLabel == null ? "" : phoneLabel;
+    }
+
+    private static String usableRoadName(String text) {
+        if (text == null) return null;
+        String name = text.trim();
+        return name.endsWith("방면") || name.endsWith("방향") ? null : name;
     }
 
     private RoadGraphSource activeSource() {
@@ -205,7 +223,7 @@ public final class HudMapMatcher {
             int effectiveIcon) {
         int n = relAngles.length;
         int expectedAngle = expectedTurnAngle(maneuver, effectiveIcon);
-        String afterNorm = CompactMapPackReader.normalizeRoad(maneuver != null ? maneuver.afterRoad : null);
+        String afterNorm = CompactMapPackReader.normalizeRoad(maneuver != null ? usableRoadName(maneuver.afterRoad) : null);
 
         // First try afterRoad match within plausible angular window (<= 60 deg & compatible side).
         if (!afterNorm.isEmpty()) {
@@ -275,7 +293,11 @@ public final class HudMapMatcher {
     }
 
     private static int expectedTurnAngle(Maneuver m, int icon) {
-        if (m != null && m.exitAngle != Maneuver.UNKNOWN_ANGLE) return m.exitAngle;
+        if (m != null && m.exitAngle != Maneuver.UNKNOWN_ANGLE) {
+            int a = m.exitAngle;
+            if (a > 180 && a <= 360) a -= 360;
+            return a;
+        }
         if ((icon >= 0x60 && icon <= 0x6b) || (icon >= 0xc0 && icon <= 0xcb)) {
             if (icon == 0x60 || icon == 0xc1) return 0;
             int d = StockTurn.directionForIcon(icon);
@@ -316,12 +338,14 @@ public final class HudMapMatcher {
         int count = edge.laneCount;
         if (count < 1 || count > 8 || edge.laneAngles == null || edge.laneAngles.length < count) return null;
         boolean[] rec = new boolean[count];
+        int populated = 0;
         int matched = 0;
         boolean needTurnArrow = Math.abs(mainRelDeg) >= 30;
         boolean sawCompatibleTurn = false;
         for (int i = 0; i < count; i++) {
             int[] angles = edge.laneAngles[i];
-            if (angles == null || angles.length == 0) return null;
+            if (angles == null || angles.length == 0) continue;
+            populated++;
             for (int a : angles) {
                 if (VehiclePose.angularDiffDeg(a, mainRelDeg) <= 35.0) {
                     rec[i] = true;
@@ -337,7 +361,7 @@ public final class HudMapMatcher {
                 }
             }
         }
-        if (matched == 0 || (needTurnArrow && !sawCompatibleTurn)) return null;
+        if (populated == 0 || matched == 0 || (needTurnArrow && !sawCompatibleTurn)) return null;
         byte[] frame = StockIdleLaneMerger.encodeMulti(count, edge.laneAngles, rec, icon, mainRelDeg);
         byte[] clr = LaneFrame.clear();
         if (frame.length == clr.length && java.util.Arrays.equals(frame, clr)) return null;

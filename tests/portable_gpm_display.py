@@ -14,7 +14,7 @@ CORE_SERVICE = (ROOT / 'app/src/kr/gen5w/core/CoreService.java').read_text(encod
 assert 'STOCK_GPM_OWNS_AA_TBT' not in CORE_SERVICE, 'C5 must not model stock GPM as the owner'
 assert 'updateTBTTrapInfo' not in CORE_SERVICE, 'AA must not reset stock trap data'
 assert 'attachGpmNavigationWriterGuard' in GPM_ADAPTERS
-assert 'suppressGpmClusterWriter' in GPM_ADAPTERS
+assert 'attachGalReceiverLifecycleHooks' in GPM_ADAPTERS
 assert 'navigationNextTurnCallback' in GPM_ADAPTERS
 assert 'navigationNextTurnDistanceCallback' in GPM_ADAPTERS
 assert 'navigationStatusCallback' in GPM_ADAPTERS
@@ -29,22 +29,30 @@ public class ComponentName {
 }''',
     'android/content/Intent.java': '''package android.content;
 public class Intent {
+    public String action, pkg;
     public ComponentName component;
-    public Intent(String a) {}
-    public Intent setPackage(String p) { return this; }
-    public Intent putExtra(String k, boolean v) { return this; }
-    public Intent putExtra(String k, int v) { return this; }
-    public Intent putExtra(String k, String v) { return this; }
+    public final java.util.Map<String, Object> extras = new java.util.HashMap<String, Object>();
+    public Intent(String a) { this.action = a; }
+    public String getAction() { return action; }
+    public Intent setPackage(String p) { this.pkg = p; return this; }
+    public Intent putExtra(String k, boolean v) { extras.put(k, v); return this; }
+    public Intent putExtra(String k, int v) { extras.put(k, v); return this; }
+    public Intent putExtra(String k, long v) { extras.put(k, v); return this; }
+    public Intent putExtra(String k, String v) { extras.put(k, v); return this; }
     public ComponentName getComponent() { return component; }
-    public int getIntExtra(String k, int d) { return d; }
+    public boolean getBooleanExtra(String k, boolean d) { Object v = extras.get(k); return v instanceof Boolean ? (Boolean) v : d; }
+    public int getIntExtra(String k, int d) { Object v = extras.get(k); return v instanceof Integer ? (Integer) v : d; }
+    public long getLongExtra(String k, long d) { Object v = extras.get(k); return v instanceof Number ? ((Number) v).longValue() : d; }
+    public String getStringExtra(String k) { Object v = extras.get(k); return v instanceof String ? (String) v : null; }
     public Object getParcelableExtra(String k) { return null; }
 }''',
     'android/content/Context.java': '''package android.content;
 public class Context {
+    public final java.util.List<Intent> broadcasts = new java.util.ArrayList<Intent>();
     public String getPackageName() { return "com.google.android.projection.sink"; }
     public ClassLoader getClassLoader() { return getClass().getClassLoader(); }
     public ComponentName startService(Intent i) { return null; }
-    public void sendBroadcast(Intent i) {}
+    public void sendBroadcast(Intent i) { broadcasts.add(i); }
 }''',
     'android/content/ContextWrapper.java': '''package android.content;
 public class ContextWrapper extends Context {
@@ -98,6 +106,42 @@ public class MainActivity {
     public void aF() { splitSsCalls++; }
     public void aG() { splitInfoCalls++; }
 }''',
+    'com/google/android/projection/proto/Protos.java': '''package com.google.android.projection.proto;
+public final class Protos {
+    public static final class NavigationStatusService {
+        public enum InstrumentClusterType { IMAGE, ENUM }
+    }
+}''',
+    'com/google/android/projection/protocol/NavigationStatus.java': '''package com.google.android.projection.protocol;
+import com.google.android.projection.proto.Protos;
+public class NavigationStatus {
+    public Protos.NavigationStatusService.InstrumentClusterType lastType;
+    public boolean init(int s, long n, int t, Protos.NavigationStatusService.InstrumentClusterType ct, int w, int h, int b) {
+        lastType = ct; return true;
+    }
+    public void navigationNextTurnCallback(String r, int side, int ev, byte[] img, int ang, int num) {}
+    public void navigationNextTurnDistanceCallback(int m, int s, int dm, int u) {}
+    public void navigationStatusCallback(int st) {}
+}''',
+    'com/google/android/projection/sink/navigation/GpmNaviTBTManager.java': '''package com.google.android.projection.sink.navigation;
+public class GpmNaviTBTManager {
+    public int writes;
+    public void updateTBTInfo() { writes++; }
+    public void updateTBTSubInfo() { writes++; }
+    public void updateTPCrossroadName(String s) { writes++; }
+    public void updateTPFlexibleDestinationName(String s) { writes++; }
+    public void updateTBTTrapInfo() { writes++; }
+    public void responseNaviAliveStatus(boolean a) { writes++; }
+    public void updateOperationStatus(boolean a) { writes++; }
+}''',
+    'com/google/android/projection/protocol/GalReceiver.java': '''package com.google.android.projection.protocol;
+public class GalReceiver {
+    public static final int NAVIGATION_FOCUS_STATE_NATIVE = 1;
+    public static final int NAVIGATION_FOCUS_STATE_PROJECTED = 2;
+    public int focusCalls, lastFocus, destroyCalls;
+    public void sendNavigationFocusState(int s) { focusCalls++; lastFocus = s; }
+    public void destroy() { destroyCalls++; }
+}''',
     'kr/gen5w/portable/Hook.java': '''package kr.gen5w.portable;
 import java.lang.reflect.*;
 import java.util.*;
@@ -135,9 +179,16 @@ public class Hook {
 }
 
 HARNESS = '''import android.content.Context;
+import android.content.Intent;
 import android.util.Log;
+import com.google.android.projection.proto.Protos;
+import com.google.android.projection.protocol.GalReceiver;
+import com.google.android.projection.protocol.NavigationStatus;
 import com.google.android.projection.protocol.VideoSink;
+import com.google.android.projection.sink.navigation.GpmNaviTBTManager;
 import com.google.android.projection.sink.ui.MainActivity;
+import kr.gen5w.hud.ClusterIcon;
+import kr.gen5w.hud.Maneuver;
 import kr.gen5w.portable.DisplayNative;
 import kr.gen5w.portable.GpmDisplayCoordinator;
 import kr.gen5w.portable.GpmDisplayProbe;
@@ -242,7 +293,74 @@ public class GpmDisplayTest {
         ProjectionAdapters.Transaction tx = ProjectionAdapters.beginInstall(ctx);
         check(tx != null, "GPM adapter transaction created");
         tx.commit();
-        check(Hook.targets.size() == 5, "expected startService + VideoSink + 3 MainActivity layout probes: " + Hook.targets.size());
+        check(Hook.targets.size() == 18, "expected 18 GPM hooks (startService + NavStatus(4) + TBTManager(7) + GalReceiver(2) + VideoSink + MainActivity(3)): " + Hook.targets.size());
+
+        // 5. Legacy NavigationStatus IMAGE->ENUM, GpmNaviTBTManager suppression, legacy AA_TBT bridge, and GalReceiver focus/destroy clear.
+        NavigationStatus navStatus = new NavigationStatus();
+        boolean initOk = (Boolean) Hook.call("navigationStatusInit", navStatus, 0, 1L, 0,
+                Protos.NavigationStatusService.InstrumentClusterType.IMAGE, 0, 0, 0);
+        check(initOk && navStatus.lastType == Protos.NavigationStatusService.InstrumentClusterType.ENUM,
+                "NavigationStatus.init converts IMAGE to ENUM");
+
+        GpmNaviTBTManager tbtMgr = new GpmNaviTBTManager();
+        Hook.call("suppressGpmClusterWriter", tbtMgr);
+        Hook.call("suppressGpmClusterWriterString", tbtMgr, "road");
+        Hook.call("suppressGpmClusterWriterBoolean", tbtMgr, false);
+        check(tbtMgr.writes == 0, "GpmNaviTBTManager stock cluster writes suppressed");
+
+        int[][] legacyCases = {
+            // {event, side, angle, expectedIcon}
+            {3, 1, -1, 0x47}, {3, 2, -1, 0x42},
+            {4, 1, -1, 0x46}, {4, 2, -1, 0x43},
+            {5, 1, -1, 0x45}, {5, 2, -1, 0x44},
+            {6, 1, -1, 0x48}, {6, 2, -1, 0x49},
+            {7, 1, -1, 0xa2}, {7, 2, -1, 0xa1}, {7, 3, -1, 0xa0},
+            {8, 1, -1, 0xa5}, {8, 2, -1, 0xa4}, {8, 3, -1, 0xa3},
+            {9, 1, -1, 0xae}, {9, 2, -1, 0xad},
+            {11, 2, -1, 0x41}, {12, 2, -1, 0x41},
+            {13, 2, 90, 0x63}, {13, 1, 270, 0xc3},
+            {16, 3, -1, 0xb0}, {17, 3, -1, 0xb0},
+            {19, 1, -1, 0x72}, {19, 2, -1, 0x71}, {19, 3, -1, 0x70},
+        };
+        for (int[] tc : legacyCases) {
+            ctx.broadcasts.clear();
+            Hook.call("navigationNextTurnCallback", navStatus, "강남대로", tc[1], tc[0], new byte[0], tc[2], 1);
+            Hook.call("navigationNextTurnDistanceCallback", navStatus, 350, 10, 350, 1);
+            check(ctx.broadcasts.size() == 1, "legacy turn emits AA_TBT broadcast");
+            Intent b = ctx.broadcasts.get(0);
+            check("kr.gen5w.action.AA_TBT".equals(b.getAction()) && "kr.gen5w.core".equals(b.pkg), "scoped AA_TBT");
+            check(!b.getBooleanExtra("clear", true), "not clear");
+            check(b.extras.get("distance") instanceof Long && b.getLongExtra("distance", -1L) == 350L,
+                    "distance must be Long 350 for CoreService, got " + b.extras.get("distance"));
+            int icon = b.getIntExtra("icon", 0);
+            if (icon <= 0) {
+                Maneuver m = new Maneuver();
+                m.type = b.getIntExtra("type", 3);
+                m.drivingSide = b.getIntExtra("driving_side", Maneuver.UNKNOWN_DRIVING_SIDE);
+                m.junctionType = b.getIntExtra("junction_type", -1);
+                m.exitAngle = b.getIntExtra("exit_angle", Maneuver.UNKNOWN_ANGLE);
+                m.afterRoad = b.getStringExtra("road");
+                icon = ClusterIcon.of(m);
+            } else {
+                icon = ClusterIcon.refineManeuver(icon, b.getStringExtra("road"), null);
+            }
+            check(icon == tc[3], "legacy event=" + tc[0] + " side=" + tc[1] + " angle=" + tc[2]
+                    + " expected=0x" + Integer.toHexString(tc[3]) + " got=0x" + Integer.toHexString(icon));
+        }
+
+        // GalReceiver.sendNavigationFocusState(NATIVE) and destroy() emit clear=true.
+        GalReceiver gal = new GalReceiver();
+        ctx.broadcasts.clear();
+        Hook.call("sendNavigationFocusState", gal, GalReceiver.NAVIGATION_FOCUS_STATE_PROJECTED);
+        check(ctx.broadcasts.isEmpty() && gal.focusCalls == 1, "projected focus does not clear HUD");
+        Hook.call("sendNavigationFocusState", gal, GalReceiver.NAVIGATION_FOCUS_STATE_NATIVE);
+        check(ctx.broadcasts.size() == 1 && ctx.broadcasts.get(0).getBooleanExtra("clear", false),
+                "native focus clears AA HUD");
+        ctx.broadcasts.clear();
+        Hook.call("galReceiverDestroy", gal);
+        check(gal.destroyCalls == 1 && ctx.broadcasts.size() == 1
+                && ctx.broadcasts.get(0).getBooleanExtra("clear", false),
+                "GalReceiver.destroy clears AA HUD and delegates");
 
         VideoSink sink = new VideoSink();
         Hook.call("sourceVideoConfigCallback", sink, 1);
@@ -306,6 +424,8 @@ def main():
             path.write_text(content, encoding='utf-8')
             sources.append(path)
         for name in (
+            'app/src/kr/gen5w/hud/ClusterIcon.java',
+            'app/src/kr/gen5w/hud/Maneuver.java',
             'tools/portable/adapters/src/kr/gen5w/portable/GpmDisplayCoordinator.java',
             'tools/portable/adapters/src/kr/gen5w/portable/GpmDisplayProbe.java',
             'tools/portable/adapters/src/kr/gen5w/portable/GpmAdapters.java',

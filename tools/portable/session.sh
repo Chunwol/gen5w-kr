@@ -6,6 +6,7 @@ BASE=$(CDPATH= cd -- "$BASE" && pwd) || exit 1
 ROOT=${PORTABLE_TEST_ROOT:-}
 ADAPTER=${PORTABLE_TEST_SESSION_ADAPTER:-}
 STATE=/data/local/gen5w-portable/session
+AA_FW_DIR=/data/local/gen5w-portable/aa-firewall
 NEM=/system/xbin/nemesis
 export PORTABLE_HELPER=$BASE/bin/dex-patch
 safe() { case "$1" in ''|*[!a-zA-Z0-9_./-]*|*/../*|*/./*|*/..|*/.|*//*) return 1;; esac; }
@@ -42,8 +43,9 @@ else
     [ -z "$ADAPTER" ] || fail 'adapter outside fixture'
     case "$BASE" in /data/*) :;; *) fail 'bundle outside data';; esac
 fi
-plain "$BASE" && plain "$ROOT$STATE" || fail 'unsafe path'
+plain "$BASE" && plain "$ROOT$STATE" && plain "$ROOT$AA_FW_DIR" || fail 'unsafe path'
 STATE=$ROOT$STATE
+AA_FW_DIR=$ROOT$AA_FW_DIR
 mkdir -p "$STATE" && chmod 700 "$STATE" || fail 'state unavailable'
 for file in stop owner epoch ready worker-broker.log worker-owner.log workers; do [ ! -L "$STATE/$file" ] || fail 'unsafe state'; done
 process_key() {
@@ -191,6 +193,70 @@ op() {
         IFS= read -r -d '' extra 2>/dev/null < "/proc/$pid/cmdline" || return 1
         case "$extra" in kr.gen5w.wirelesshost*) return 0;; *) return 1;; esac;;
     pause) sleep 1;;
+    aa-firewall-down)
+        local fwd=0
+        while [ "$fwd" -lt 5 ] && /system/bin/iptables -D INPUT -i wlan0 -j GEN5W_AA_IN 2>/dev/null; do fwd=$((fwd + 1)); done
+        /system/bin/iptables -F GEN5W_AA_IN 2>/dev/null || :
+        /system/bin/iptables -X GEN5W_AA_IN 2>/dev/null || :
+        return 0;;
+    aa-firewall-sync)
+        case "$(getprop init.svc.iptrules 2>/dev/null)" in running|restarting) return 0;; esac
+        local line ap_ip= drop=0 chain=0 jump=0 rules=0 match=0 tok oct ipt_rules
+        while IFS= read -r line; do
+            case "$line" in
+                *'inet 192.168.43.'*)
+                    tok=${line#*inet }
+                    tok=${tok%%/*}
+                    tok=${tok%% *}
+                    case "$tok" in
+                        192.168.43.[0-9]*)
+                            oct=${tok#192.168.43.}
+                            case "$oct" in ''|*[!0-9]*) ;; *) [ "$oct" -ge 1 ] && [ "$oct" -le 254 ] && ap_ip=$tok && break;; esac;;
+                    esac;;
+            esac
+        done <<EOF
+$(/system/bin/ip -4 addr show wlan0 2>/dev/null)
+EOF
+        ipt_rules=$(/system/bin/iptables -S 2>/dev/null) || return 0
+        while IFS= read -r line; do
+            case "$line" in
+                '-P INPUT DROP') drop=1;;
+                '-N GEN5W_AA_IN') chain=1;;
+                '-A INPUT '*)
+                    case " $line " in *' -i wlan0 '*) case " $line " in *' -j GEN5W_AA_IN ') jump=1;; esac;; esac;;
+                '-A GEN5W_AA_IN '*)
+                    rules=$((rules + 1))
+                    case " $line " in
+                        *' --syn '*|*' --tcp-flags '*) ;;
+                        *' -s 192.168.43.0/24 '*)
+                            case " $line " in
+                                *' -p tcp '*)
+                                    case " $line " in
+                                        *' --dport 40515 '*)
+                                            case " $line " in
+                                                *' -j ACCEPT ')
+                                                    case " $line " in
+                                                        *" -d $ap_ip "*|*" -d $ap_ip/32 "*) [ -n "$ap_ip" ] && match=$((match + 1));;
+                                                    esac;;
+                                            esac;;
+                                    esac;;
+                            esac;;
+                    esac;;
+            esac
+        done <<EOF
+$ipt_rules
+EOF
+        if [ "$drop" != 1 ] || [ -z "$ap_ip" ]; then
+            if [ "$chain" = 1 ] || [ "$jump" = 1 ]; then op aa-firewall-down; fi
+            return 0
+        fi
+        if [ "$chain" != 1 ]; then /system/bin/iptables -N GEN5W_AA_IN 2>/dev/null || return 0; fi
+        if [ "$rules" != 1 ] || [ "$match" != 1 ]; then
+            /system/bin/iptables -F GEN5W_AA_IN 2>/dev/null
+            /system/bin/iptables -A GEN5W_AA_IN -s 192.168.43.0/24 -d "$ap_ip" -p tcp --dport 40515 -j ACCEPT 2>/dev/null || return 0
+        fi
+        if [ "$jump" != 1 ]; then /system/bin/iptables -I INPUT 1 -i wlan0 -j GEN5W_AA_IN 2>/dev/null || return 0; fi
+        return 0;;
     *) return 1;;
     esac
 }
@@ -272,9 +338,15 @@ run)
     print -r -- "$epoch" > "$STATE/epoch" || fail epoch
     print -r -- "$$" > "$STATE/owner" || fail 'owner journal failed'
     rm -f "$STATE/stop" || fail 'stop marker unavailable'
-    host=0; core=0; wireless_denied=0
+    mkdir -p "$AA_FW_DIR" && chmod 700 "$AA_FW_DIR" || fail 'aa-firewall state unavailable'
+    [ ! -L "$AA_FW_DIR/want" ] && [ ! -L "$AA_FW_DIR/want.tmp" ] || fail 'unsafe aa-firewall state'
+    rm -f "$AA_FW_DIR/want" "$AA_FW_DIR/want.tmp"
+    if [ -z "$ROOT" ]; then chown 1000:1000 "$AA_FW_DIR" || fail 'aa-firewall owner failed'; fi
+    host=0; core=0; wireless_denied=0; aa_fw_active=0
     cleanup() {
         local cleanup_result=0
+        if [ "$aa_fw_active" = 1 ] || [ -z "$ROOT" ]; then op aa-firewall-down >/dev/null 2>&1 || :; fi
+        [ ! -L "$AA_FW_DIR/want" ] && rm -f "$AA_FW_DIR/want" "$AA_FW_DIR/want.tmp" 2>/dev/null || :
         [ "$host" = 0 ] || op stop-host >/dev/null 2>&1 || cleanup_result=1
         [ "$core" = 0 ] || op stop-core >/dev/null 2>&1 || cleanup_result=1
         # Child workers watch their actual parent; no stale PID is signalled.
@@ -400,6 +472,13 @@ run)
         else
             wireless_denied=0; host_miss=0; host_alive_ticks=0
             if [ "$host" = 1 ]; then op stop-host || fail 'host shutdown failed'; host=0; fi
+        fi
+        if [ -f "$AA_FW_DIR/want" ] && [ ! -L "$AA_FW_DIR/want" ] && [ "$(cat "$AA_FW_DIR/want" 2>/dev/null)" = 1 ]; then
+            op aa-firewall-sync >/dev/null 2>&1 || :
+            aa_fw_active=1
+        elif [ "$aa_fw_active" = 1 ]; then
+            op aa-firewall-down >/dev/null 2>&1 || :
+            aa_fw_active=0
         fi
         check_worker broker "$broker"
         check_owner_worker

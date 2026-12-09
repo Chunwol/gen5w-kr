@@ -27,7 +27,7 @@ public final class AaNavigationParser {
   */
  static int roundaboutIcon(int aaType,int angle){
   if(angle==Maneuver.UNKNOWN_ANGLE || angle<=0 || angle>360)return TurnFrame.ICON_STRAIGHT;
-  boolean clockwise=aaType==32 || aaType==33;
+  boolean clockwise=aaType==32 || aaType==33 || aaType==43 || aaType==44;
   int direction=clockwise?(angle+180)%360:((180-angle)%360+360)%360;
   int bucket=((direction+22)/45)%8;
   return ROUNDABOUT_CCW[bucket]+(clockwise?0x60:0);
@@ -60,8 +60,14 @@ public final class AaNavigationParser {
    return ClusterIcon.of(maneuver);
   }
   /** Roundabout entry/exit steps that carry no exit of their own. */
-  public boolean roundaboutContinuation(){return (aaType>=30 && aaType<=31) || (aaType>=43 && aaType<=46);}
-  public boolean roundaboutWithExit(){return aaType>=32 && aaType<=35;}
+  public boolean roundaboutContinuation(){
+   return (aaType>=30 && aaType<=31)
+     || ((aaType>=43 && aaType<=46) && (roundaboutAngle==Maneuver.UNKNOWN_ANGLE || roundaboutAngle<=0 || roundaboutAngle>360));
+  }
+  public boolean roundaboutWithExit(){
+   return (aaType>=32 && aaType<=35)
+     || ((aaType>=43 && aaType<=46) && roundaboutAngle>0 && roundaboutAngle<=360);
+  }
   public byte[] laneFrame(){return LaneFrame.encode(lanes,icon());}
  }
  public static Event parse(int id, byte[] payload){
@@ -103,6 +109,11 @@ public final class AaNavigationParser {
   lane.angles=ints(a);lane.highlights=ints(h);return lane;
  }
  private static int[] ints(List<Integer> x){int[] a=new int[x.size()];for(int i=0;i<a.length;i++)a[i]=x.get(i);return a;}
+ private static int signedRoundaboutExitAngle(boolean cw,int angle){
+  if(angle==Maneuver.UNKNOWN_ANGLE || angle<=0 || angle>360)return Maneuver.UNKNOWN_ANGLE;
+  int dir=cw?(angle+180)%360:((180-angle)%360+360)%360;
+  return dir>180?dir-360:dir;
+ }
  private static void map(Step s){
    Maneuver m=s.maneuver;m.drivingSide=0;m.junctionType=0;m.exitAngle=Maneuver.UNKNOWN_ANGLE;
   switch(s.aaType){
@@ -127,21 +138,20 @@ public final class AaNavigationParser {
    // ROUNDABOUT_ENTER/EXIT without an exit: straight ahead unless a previous exit is kept.
     case 30:case 31:m.type=3;break;
     case 38:case 47:case 48:case 49:case 50:m.type=15;break;
-    case 43:case 44:case 45:case 46:
-     m.type=3;m.junctionType=1;m.drivingSide=(s.aaType==43||s.aaType==44)?1:0;
+    case 43:case 44:case 45:case 46:{
+     boolean cw=s.aaType==43 || s.aaType==44;
+     m.type=3;m.junctionType=1;m.drivingSide=cw?1:0;
      m.roundaboutExit=s.roundaboutExit;
-     m.exitAngle=(s.roundaboutAngle==Maneuver.UNKNOWN_ANGLE||s.roundaboutAngle<=0||s.roundaboutAngle>360)
-       ?Maneuver.UNKNOWN_ANGLE:(m.drivingSide==1?(s.roundaboutAngle+180)%360:((180-s.roundaboutAngle)%360+360)%360);
+     m.exitAngle=signedRoundaboutExitAngle(cw,s.roundaboutAngle);
      break;
+    }
    case 32:case 33:case 34:case 35:{
     boolean cw=s.aaType==32 || s.aaType==33;
     m.type=3;
     m.junctionType=1;
     m.drivingSide=cw?1:0;
     m.roundaboutExit=s.roundaboutExit;
-    m.exitAngle=(s.roundaboutAngle==Maneuver.UNKNOWN_ANGLE || s.roundaboutAngle<=0 || s.roundaboutAngle>360)
-     ? Maneuver.UNKNOWN_ANGLE
-     : (cw ? (s.roundaboutAngle+180)%360 : ((180-s.roundaboutAngle)%360+360)%360);
+    m.exitAngle=signedRoundaboutExitAngle(cw,s.roundaboutAngle);
     break;
    }
    case 37:m.type=15;break;

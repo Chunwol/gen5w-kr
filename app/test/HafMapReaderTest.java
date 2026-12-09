@@ -18,6 +18,29 @@ public class HafMapReaderTest {
         if (!ok) throw new AssertionError(msg);
     }
 
+    private static void intersectionLabel() {
+        byte[] section = new byte[96];
+        ByteBuffer bytes = ByteBuffer.wrap(section).order(ByteOrder.LITTLE_ENDIAN);
+        int rg = 8, guide = 10, strings = 48, text = 60;
+        byte[] name = "시청교차로".getBytes(Charset.forName("UTF-16LE"));
+        bytes.putShort(rg + guide + 2, (short) 0xa000);
+        bytes.putShort(rg + guide + 4, (short) ((text - strings) / 2));
+        section[text] = (byte) name.length;
+        section[text + 1] = 2;
+        System.arraycopy(name, 0, section, text + 2, name.length);
+        check("시청교차로".equals(HafMapReader.decodeRgIntersection(section, rg, guide, strings)),
+                "stock RGFrame name ID resolves from the parcel string table");
+        bytes.putShort(rg + guide + 2, (short) 0x2000);
+        check(HafMapReader.decodeRgIntersection(section, rg, guide, strings).isEmpty(),
+                "bytes at the same offset in RG without names are ignored");
+        bytes.putShort(rg + guide + 2, (short) 0x8000);
+        bytes.putShort(rg + guide + 4, (short) 0xffff);
+        check(HafMapReader.decodeRgIntersection(section, rg, guide, strings).isEmpty(),
+                "out-of-bounds name ID rejected");
+        check(HafMapReader.decodeRgIntersection(section, rg, Integer.MAX_VALUE, strings).isEmpty(),
+                "overflowing guide offset rejected");
+    }
+
     private static byte[] buildSection1(int cx2, int cy2, int normX, int normY, boolean includePedestrian) throws Exception {
         // Construct minimal valid HAF v4 section-1 road parcel at (0,0)..(cx2,cy2)
         // Intersection at center (x=1500, y=1500) -> sNode=10 -> 20 (Center) -> 30 (North), 40 (East), 50 (West)
@@ -319,6 +342,7 @@ public class HafMapReaderTest {
     }
 
     public static void main(String[] args) throws Exception {
+        intersectionLabel();
         File tmp = File.createTempFile("hafv4test", "");
         tmp.delete();
         tmp.mkdirs();
@@ -413,7 +437,7 @@ public class HafMapReaderTest {
             check(diagRes.confident && diagRes.directionType == 9,
                     "skewed 60-deg right turn yields directionType=9 (67.5 deg), got " + diagRes.diagnostic);
 
-            // 5. V039 HAF v4 RGFrame GetLaneInfo decoding (stock rgCode maps lane 0=-90, lanes 1..2=0, lane 3=0/+90, 0x1011 ignored)
+            // 5. V039 HAF v4 RGFrame GetLaneInfo decoding (stock rgCode maps lane 0=-90, lanes 1..2=0, lane 3=0/+90, 0x1011 non-passable)
             File rgDir = new File(tmp, "rg");
             writeRgLaneFixture(rgDir);
             HafMapReader rgHaf = HafMapReader.probeReadOnly(rgDir);
@@ -422,7 +446,7 @@ public class HafMapReaderTest {
             RoadGraphSource.EdgeMatch rgSnap = rgHaf.snap(rgPose, 25.0, 40.0);
             check(rgSnap != null && rgSnap.laneCount == 4 && rgSnap.laneAngles != null
                     && rgSnap.laneAngles.length == 4
-                    && rgSnap.laneAngles[0].length == 2 && rgSnap.laneAngles[0][0] == -90 && rgSnap.laneAngles[0][1] == 45
+                    && rgSnap.laneAngles[0].length == 1 && rgSnap.laneAngles[0][0] == -90
                     && rgSnap.laneAngles[3].length == 2 && rgSnap.laneAngles[3][1] == 90,
                     "HAF RGFrame stock lanes count=" + (rgSnap == null ? -1 : rgSnap.laneCount)
                             + " values=" + (rgSnap == null || rgSnap.laneAngles == null ? "null" : java.util.Arrays.deepToString(rgSnap.laneAngles)));
@@ -482,8 +506,13 @@ public class HafMapReaderTest {
                     && trimmedLanes[2].length == 1 && trimmedLanes[2][0] == -90
                     && trimmedLanes[5].length == 2 && trimmedLanes[5][0] == 90 && trimmedLanes[5][1] == 0,
                     "stock GetLaneInfo preserves bus-only lane position");
+            byte[] busFrame = StockIdleLaneMerger.encodeMulti(trimmedLanes.length, trimmedLanes,
+                    new boolean[]{false, false, false, false, false, true}, 0x43, 90);
+            check(StockIdleLaneMerger.isValidStockIdleFrame(busFrame)
+                    && busFrame[1] == 6 && (busFrame[3 + 0] & 0x03) == 3 && (busFrame[3 + 5] & 0x0f) != 0,
+                    "leading empty bus lane encodes poss=3 without dropping whole 0xF1 bar");
 
-            // (c) Interior empty-lane gap fails closed cleanly
+            // (c) Interior empty-lane gap stays non-passable (poss=3) without dropping bar
             byte[] holeSec = new byte[4 + 6 + 4 + 10 + 10];
             ByteBuffer hb = ByteBuffer.wrap(holeSec).order(ByteOrder.LITTLE_ENDIAN);
             hb.putShort(4 + 2, (short) 0x2000);
@@ -494,6 +523,35 @@ public class HafMapReaderTest {
             int[][] holeLanes = HafMapReader.decodeRgLanes(holeSec, 4, 0, 41100);
             check(holeLanes != null && holeLanes.length == 3 && holeLanes[1].length == 0,
                     "stock GetLaneInfo preserves interior empty-lane position");
+            byte[] holeFrame = StockIdleLaneMerger.encodeMulti(holeLanes.length, holeLanes,
+                    new boolean[]{false, false, true}, 0x43, 90);
+            check(StockIdleLaneMerger.isValidStockIdleFrame(holeFrame)
+                    && holeFrame[1] == 3 && (holeFrame[3 + 1] & 0x03) == 3 && (holeFrame[3 + 2] & 0x03) == 2,
+                    "interior empty lane encodes poss=3 without dropping bar");
+
+            // (d) Extended >11-lane mask (extLaneMask != 0) fails closed cleanly (B8)
+            byte[] extSec = new byte[4 + 6 + 4 + 12];
+            ByteBuffer eb = ByteBuffer.wrap(extSec).order(ByteOrder.LITTLE_ENDIAN);
+            eb.putShort(4 + 2, (short) 0x2000);
+            eb.putShort(4 + 4, (short) 3);
+            eb.putInt(4 + 6, 0x1212); // baseLanes=4, recCnt=1
+            eb.putInt(14, 0x03000000); // hasExtLaneMask=1, baseMask=0
+            eb.putInt(18, 0);
+            eb.putShort(22, (short) 1);
+            eb.putShort(24, (short) 0x0001); // extLaneMask != 0
+            check(HafMapReader.decodeRgLanes(extSec, 4, 0, 41100) == null,
+                    "extended >11-lane extLaneMask fails closed cleanly");
+
+            // (e) Asymmetric ny0 != ny1 parcel-seam snap check (B6)
+            File seamDir = new File(tmp, "seam_ny");
+            writeAsymmetricNyFixture(seamDir);
+            HafMapReader seamHaf = HafMapReader.probeReadOnly(seamDir);
+            check(seamHaf.isAvailable(), "asymmetric ny fixture HAF available");
+            // Pose near top edge of (gx=0, gy=1): dyTopM ~5.5m < BORDER_MARGIN_M -> loads neighbor (0, 2) road.
+            VehiclePose nySeamPose = new VehiclePose(37.49995, 126.95, 0.0f, 12.0f, 3.0f, 1000L);
+            RoadGraphSource.EdgeMatch nySnap = seamHaf.snap(nySeamPose, 25.0, 40.0);
+            check(nySnap != null, "asymmetric ny0 != ny1 parcel seam snaps cleanly");
+            seamHaf.close();
 
             haf.close();
             System.out.println("PASS HafMapReaderTest");
@@ -631,5 +689,72 @@ public class HafMapReaderTest {
             ptsCursor += 12;
         }
         return b.array();
+    }
+
+    private static void writeAsymmetricNyFixture(File dir) throws Exception {
+        int minLon = (int) HafMapReader.toHafUnit(126.90);
+        int minLat = (int) HafMapReader.toHafUnit(37.40);
+        int maxLon = (int) HafMapReader.toHafUnit(127.00);
+        int maxLat = (int) HafMapReader.toHafUnit(37.55);
+
+        byte[] secEmpty = new byte[0x40];
+        ByteBuffer eb = ByteBuffer.wrap(secEmpty).order(ByteOrder.LITTLE_ENDIAN);
+        eb.putInt(0x00, 0x1e00);
+        eb.putInt(0x04, (0x24 >> 1) << 24);
+        eb.putInt(0x14, 0x24 >> 1);
+        eb.putInt(0x24, 0x0000d400);
+        for (int bi = 0; bi < 4; bi++) eb.putInt(0x24 + 4 + bi * 6, -1);
+
+        byte[] mNorth = buildMultiLink(-1, new int[][]{{1, 2, 1, 1, 1500, 0, 1500, 1000}});
+        int rfOff = 0x2c, rfHdrLen = 4 + 5 * 6, b4Off = rfHdrLen;
+        byte[] secRoad = new byte[rfOff + b4Off + 2 + mNorth.length + 16];
+        ByteBuffer rb = ByteBuffer.wrap(secRoad).order(ByteOrder.LITTLE_ENDIAN);
+        rb.putInt(0x00, 0x1e00);
+        rb.putInt(0x04, (rfOff >> 1) << 24);
+        rb.putInt(0x14, (secRoad.length - 8) >> 1);
+        rb.putInt(rfOff, 0x0000d400);
+        for (int bi = 0; bi < 4; bi++) rb.putInt(rfOff + 4 + bi * 6, -1);
+        rb.putInt(rfOff + 4 + 4 * 6, b4Off >> 1);
+        rb.putShort(rfOff + 4 + 4 * 6 + 4, (short) 1);
+        rb.putShort(rfOff + b4Off, (short) 0);
+        rb.position(rfOff + b4Off + 2);
+        rb.put(mNorth);
+
+        int idxOff = 0x400, t0Off = 0x20, t1Off = 0x30, idxLen = 0x50;
+        int t2EmptyOff = 0x500, t2RoadOff = 0x540, secEmptyOff = 0x600;
+        int secRoadOff = (secEmptyOff + secEmpty.length + 15) & ~3;
+        byte[] vol0 = new byte[secRoadOff + secRoad.length + 16];
+        ByteBuffer v0 = ByteBuffer.wrap(vol0).order(ByteOrder.LITTLE_ENDIAN);
+        v0.put("FORMAT_VERSION_04.11.00\0".getBytes("US-ASCII"));
+        v0.position(0x40); v0.put("DATA_VERSION_2026.07.23.00\0".getBytes("US-ASCII"));
+        v0.putInt(0x80, minLon); v0.putInt(0x84, minLat); v0.putInt(0x88, maxLon); v0.putInt(0x8c, maxLat);
+        v0.putShort(0xa2, (short) 0);
+        v0.putInt(0x200, idxOff >> 2);
+        v0.putShort(0x204, (short) (idxLen >> 1));
+        v0.putShort(idxOff + 4, (short) 4); v0.putShort(idxOff + 6, (short) 3); v0.putShort(idxOff + 8, (short) 1);
+        v0.putShort(idxOff + 0x0c, (short) (7 << 11));
+        v0.put(idxOff + 0x0e, (byte) 0); // nx0=1
+        v0.put(idxOff + 0x0f, (byte) 0); // ny0=1
+        v0.put(idxOff + 0x10, (byte) 0); // nx1=1
+        v0.put(idxOff + 0x11, (byte) 2); // ny1=3 (asymmetric vs ny0=1)
+        v0.put(idxOff + 0x12, (byte) 0); // nx2=1
+        v0.put(idxOff + 0x13, (byte) 0); // ny2=1
+        v0.putShort(idxOff + 0x1a, (short) 3000); v0.putShort(idxOff + 0x1c, (short) 3000);
+        v0.putShort(idxOff + 0x1e, (short) (t0Off >> 1));
+        v0.putShort(idxOff + t0Off + 2, (short) (t1Off >> 1)); v0.putShort(idxOff + t0Off + 6, (short) 8);
+        // iy1=0,1 -> empty parcel; iy1=2 -> road parcel
+        v0.putShort(idxOff + t1Off, (short) (t2EmptyOff >> 2)); v0.putShort(idxOff + t1Off + 4, (short) (32 >> 1));
+        v0.putShort(idxOff + t1Off + 6, (short) (t2EmptyOff >> 2)); v0.putShort(idxOff + t1Off + 10, (short) (32 >> 1));
+        v0.putShort(idxOff + t1Off + 12, (short) (t2RoadOff >> 2)); v0.putShort(idxOff + t1Off + 16, (short) (32 >> 1));
+
+        v0.putShort(t2EmptyOff, (short) (1 << 1)); v0.putInt(t2EmptyOff + 4, secEmptyOff >> 2); v0.putInt(t2EmptyOff + 8, secEmpty.length);
+        v0.putShort(t2RoadOff, (short) (1 << 1)); v0.putInt(t2RoadOff + 4, secRoadOff >> 2); v0.putInt(t2RoadOff + 8, secRoad.length);
+        v0.position(secEmptyOff); v0.put(secEmpty);
+        v0.position(secRoadOff); v0.put(secRoad);
+
+        File kor = new File(dir, "DATA/NATION/KOR");
+        kor.mkdirs();
+        writeFile(new File(kor, "MapDataVersion.bin"), "KOR.NY.TEST\n".getBytes("US-ASCII"));
+        writeFile(new File(kor, "VIT_KOR_LE_3D.hafp"), vol0);
     }
 }

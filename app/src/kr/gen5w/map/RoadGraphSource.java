@@ -28,6 +28,7 @@ public interface RoadGraphSource {
         public final int highwayClass;
         public final float confidence;
         public final int linkAttrs;
+        public final String intersectionName;
 
         public EdgeMatch(
                 int edgeId,
@@ -58,6 +59,24 @@ public interface RoadGraphSource {
                 int highwayClass,
                 float confidence,
                 int linkAttrs) {
+            this(edgeId, nodeFrom, nodeTo, roadName, headingDeg, distanceToNodeToM,
+                    crossTrackErrorM, laneCount, laneAngles, highwayClass, confidence, linkAttrs, "");
+        }
+
+        public EdgeMatch(
+                int edgeId,
+                int nodeFrom,
+                int nodeTo,
+                String roadName,
+                float headingDeg,
+                double distanceToNodeToM,
+                double crossTrackErrorM,
+                int laneCount,
+                int[][] laneAngles,
+                int highwayClass,
+                float confidence,
+                int linkAttrs,
+                String intersectionName) {
             this.edgeId = edgeId;
             this.nodeFrom = nodeFrom;
             this.nodeTo = nodeTo;
@@ -70,6 +89,7 @@ public interface RoadGraphSource {
             this.highwayClass = highwayClass;
             this.confidence = confidence;
             this.linkAttrs = linkAttrs;
+            this.intersectionName = intersectionName == null ? "" : intersectionName;
         }
     }
 

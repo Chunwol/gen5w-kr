@@ -82,6 +82,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         final byte[] hwyClass;
         final byte[] linkAttrs;
         final String[] roadNames;
+        final String[] fwdIntersections;
+        final String[] bwdIntersections;
         final double[] lengthM;
         final float[] fwdStartBrg;
         final float[] fwdEndBrg;
@@ -110,6 +112,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 byte[] hwyClass,
                 byte[] linkAttrs,
                 String[] roadNames,
+                String[] fwdIntersections,
+                String[] bwdIntersections,
                 double[] lengthM,
                 float[] fwdStartBrg,
                 float[] fwdEndBrg,
@@ -136,6 +140,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             this.hwyClass = hwyClass;
             this.linkAttrs = linkAttrs;
             this.roadNames = roadNames;
+            this.fwdIntersections = fwdIntersections;
+            this.bwdIntersections = bwdIntersections;
             this.lengthM = lengthM;
             this.fwdStartBrg = fwdStartBrg;
             this.fwdEndBrg = fwdEndBrg;
@@ -472,7 +478,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
         // Also include neighboring parcel if pose is close to a parcel edge.
         int pMinLon = parcelOrigin(gx, cx0, nx1, nx2, cx1, cx2, minLonU);
-        int pMinLat = parcelOrigin(gy, cy0, ny0, ny2, cy1, cy2, minLatU);
+        int pMinLat = parcelOrigin(gy, cy0, ny1, ny2, cy1, cy2, minLatU);
         double dxLeftM = (qLon - pMinLon) * 0.245;
         double dxRightM = ((pMinLon + cx2) - qLon) * 0.245;
         double dyBotM = (qLat - pMinLat) * 0.309;
@@ -634,7 +640,11 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                         junctionNode, jLonU, jLatU, inHeading, walked, approach, outgoing);
                 if (rotarySpokes != null) return rotarySpokes;
             }
+            boolean tunnelEntrance = hasDistanceMatch && outgoing.size() == 1
+                    && (approach.linkAttrs & ATTR_TUNNEL) == 0
+                    && (outgoing.get(0).linkAttrs & ATTR_TUNNEL) != 0;
             if ((hasBranch && (hasDistanceMatch || walked + 15.0 >= targetDistanceM || matchesPreferred))
+                    || tunnelEntrance || (hasDistanceMatch && !approach.intersectionName.isEmpty())
                     || outgoing.isEmpty()) {
                 return buildSpokes(junctionNode >= 0 ? junctionNode : curSub, inHeading, outgoing, false, walked, approach);
             }
@@ -935,7 +945,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 la,
                 dp.hwyClass[si] & 0xff,
                 conf,
-                dp.linkAttrs[si] & 0xff);
+                dp.linkAttrs[si] & 0xff,
+                rev ? dp.bwdIntersections[si] : dp.fwdIntersections[si]);
     }
 
     private static int encodeEdgeId(int seq, int subIdx, boolean rev) {
@@ -1154,6 +1165,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         byte[] hwyClass = new byte[capSubs];
         byte[] linkAttrs = new byte[capSubs];
         String[] roadNames = new String[capSubs];
+        String[] fwdIntersections = new String[capSubs];
+        String[] bwdIntersections = new String[capSubs];
         double[] lengthM = new double[capSubs];
         float[] fwdStartBrg = new float[capSubs];
         float[] fwdEndBrg = new float[capSubs];
@@ -1282,6 +1295,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                                 hwyClass = growByte(hwyClass, newCap);
                                 linkAttrs = growByte(linkAttrs, newCap);
                                 roadNames = growString(roadNames, newCap);
+                                fwdIntersections = growString(fwdIntersections, newCap);
+                                bwdIntersections = growString(bwdIntersections, newCap);
                                 lengthM = growDouble(lengthM, newCap);
                                 fwdStartBrg = growFloat(fwdStartBrg, newCap);
                                 fwdEndBrg = growFloat(fwdEndBrg, newCap);
@@ -1324,9 +1339,11 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                             bwdStartBrg[idx] = revChordBearingStart(ptsLonU, ptsLatU, pBase, npts);
                             bwdEndBrg[idx] = revChordBearingEnd(ptsLonU, ptsLatU, pBase, npts);
                             if (fwdGuideByteOff >= 0) {
+                                fwdIntersections[idx] = decodeRgIntersection(sec, rgBase, fwdGuideByteOff, nameBase);
                                 fwdLaneAngles[idx] = decodeRgLanes(sec, rgBase, fwdGuideByteOff, formatVer);
                             }
                             if (bwdGuideByteOff >= 0) {
+                                bwdIntersections[idx] = decodeRgIntersection(sec, rgBase, bwdGuideByteOff, nameBase);
                                 bwdLaneAngles[idx] = decodeRgLanes(sec, rgBase, bwdGuideByteOff, formatVer);
                             }
                         }
@@ -1353,9 +1370,32 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
         return new DecodedParcel(
                 key, seq, pMinLon, pMinLat, pMaxLon, pMaxLat, subCount,
-                sNode, eNode, oneWay, lanes, hwyClass, linkAttrs, roadNames, lengthM,
+                sNode, eNode, oneWay, lanes, hwyClass, linkAttrs, roadNames,
+                fwdIntersections, bwdIntersections, lengthM,
                 fwdStartBrg, fwdEndBrg, bwdStartBrg, bwdEndBrg,
                 polyOff, polyCnt, ptsLonU, ptsLatU, fwdLaneAngles, bwdLaneAngles, nodeAdj);
+    }
+
+    /** V039 GetIntersectionNameId uses RGFrame bit 15 and a halfword ID in the parcel string table. */
+    public static String decodeRgIntersection(byte[] sec, int rgBase, int guideByteOff, int nameBase) {
+        if (sec == null || rgBase <= 0 || guideByteOff < 0 || nameBase <= 0) return "";
+        long record = (long) rgBase + guideByteOff;
+        if (record + 6 > sec.length) return "";
+        int off = (int) record;
+        if ((u16le(sec, off + 2) & 0x8000) == 0) return "";
+        int id = u16le(sec, off + 4);
+        if (id == 0xffff) return "";
+        long text = (long) nameBase + (id << 1);
+        if (text + 2 > sec.length) return "";
+        int pos = (int) text;
+        int len = sec[pos] & 0xff;
+        if (len < 2 || len > 78 || (len & 1) != 0 || text + 2 + len > sec.length) return "";
+        String label = decodeUtf16Name(sec, pos + 2, len);
+        for (int i = 0; i < label.length(); i++) {
+            char c = label.charAt(i);
+            if (Character.isISOControl(c) || c == '\ufffd') return "";
+        }
+        return label;
     }
 
     /**
@@ -1445,12 +1485,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             // the next record (V039 0x03265ed4..0x03265f24).
 
             if ((w0 & 0x02000000) == 0) continue; // lane info flag bit
-            int laneMask11 = w0 & 0x7ff;
-            // GetLaneInfo combines the extended mask with the base mask;
-            // preserving those bits prevents the physical lane indices from
-            // shifting on 0x1011 bus-only records.
-            if ((w0 & 0x01000000) != 0) laneMask11 |= (extLaneMask & 0xffff) << 11;
-            if (laneMask11 == 0 && extLaneMask == 0) continue;
+            if (rgCode == 0x1011) continue; // bus-only record: keep physical slot empty (non-passable)
+            // Stock CHafkParcel::GetLaneInfo (0x02df355c): (base11 << 16) | ext16.
+            // Extended >11-lane roads cannot fit the 8-lane cluster 0xF1 bar: fail closed.
+            int baseMask11 = w0 & 0x7ff;
+            int ext16 = ((w0 & 0x01000000) != 0) ? (extLaneMask & 0xffff) : 0;
+            if (ext16 != 0) return null;
+            int combinedMask = (baseMask11 << 16) | ext16;
+            if (combinedMask == 0) continue;
 
             int angleDeg360 = ((w0 >>> 12) & 0xff) * 2;
             int signedDeg = (angleDeg360 > 180) ? (angleDeg360 - 360) : angleDeg360;
@@ -1460,18 +1502,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 signedDeg = -45;
             } else if (rgCode >= 0x1206 && rgCode <= 0x120f) {
                 signedDeg = 0;
-            } else if ((rgCode & 0xff00) == 0x1300 || rgCode == 0x1010 || rgCode == 0x1011) {
+            } else if ((rgCode & 0xff00) == 0x1300 || rgCode == 0x1010) {
                 signedDeg = 45;
             }
 
             for (int laneIdx = 0; laneIdx < totalLanes; laneIdx++) {
-                // Base lane slots are the physical 11-bit positions; the
-                // extended mask occupies the following bits in the stock
-                // combined word and is retained above without shifting the
-                // passenger lane indices.
-                int bit = 10 - laneIdx;
+                int bit = 26 - laneIdx;
                 if (bit < 0) break;
-                if ((laneMask11 & (1 << bit)) != 0) {
+                if ((combinedMask & (1 << bit)) != 0) {
                     List<Integer> list = perLane[laneIdx];
                     if (list.size() < 3) {
                         boolean dup = false;

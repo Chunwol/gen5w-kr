@@ -179,12 +179,12 @@ public final class ProjectionConsentAdapters {
     final Object wrapper = initWrapperField.get(owner);
     final AlertDialog dialog = wrapper == null ? null : (AlertDialog)initDialogField.get(wrapper);
     if (dialog == null || !dialog.isShowing()) return;
+    final boolean wireless = Boolean.TRUE.equals(wirelessCarPlayMethod.invoke(null));
+    if (!wireless) return;
     synchronized (scheduled) {
       if (scheduled.containsKey(dialog)) return;
       scheduled.put(dialog, Boolean.TRUE);
     }
-    final boolean wireless = Boolean.TRUE.equals(wirelessCarPlayMethod.invoke(null));
-    if (!wireless) return;
     final int buttonId = wireless ? -2 : -1;
     final WeakReference<Activity> activityRef = new WeakReference<Activity>((Activity)owner);
     final WeakReference<Object> wrapperRef = new WeakReference<Object>(wrapper);

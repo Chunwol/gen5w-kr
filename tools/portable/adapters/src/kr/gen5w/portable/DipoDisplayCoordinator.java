@@ -18,6 +18,7 @@ public final class DipoDisplayCoordinator {
   public interface Presentation {
     int width();
     int height();
+    default boolean layoutFits(int w,int h) { return width() == w && height() == h; }
     void resize(int width,int height);
     void failed();
     void recover();
@@ -102,7 +103,7 @@ public final class DipoDisplayCoordinator {
         // Desired may have changed while the phone still owes the initial area.
         // Commit that pending header first; otherwise the single-flight command
         // can never advance. setLayoutParams itself is NOT a layout ack.
-        if (view.width() != width || view.height() != height) view.resize(width,height);
+        if (!view.layoutFits(width,height)) view.resize(width,height);
         else if (s[2] == 1) nativePort.layout(s.clone(),width,height);
       }
     }
@@ -114,7 +115,7 @@ public final class DipoDisplayCoordinator {
         Float.isNaN(x) || Float.isInfinite(x) || Float.isNaN(y) || Float.isInfinite(y)) return false;
     long[] s = nativePort.snapshot();
     if (!shape(s) || s[0] != generation || !header(s) || s[2] != 2 || s[3] != s[4] ||
-        view.width() != s[12] || view.height() != s[13] ||
+        !view.layoutFits((int)s[12],(int)s[13]) ||
         x < 0 || y < 0 || x >= s[12] || y >= s[13]) return false;
     if (!nativePort.input(service,s[0],s[1],x,y,true)) return false;
     pressed = true; pressGeneration = s[0]; pressSerial = s[1]; pressX = x; pressY = y;

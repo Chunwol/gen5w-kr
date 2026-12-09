@@ -279,3 +279,21 @@ preflight; run enable both
 run disable
 [ "$(cat "$PROPS/wrap.com.google.android.project")" = foreign ]
 echo 'PASS optional GPM prerequisite and foreign wrapper do not affect DiPO'
+
+# Non-pipe or stock-fallback wrappers never leak GEN5W_WRAPPER_PID_FD or drop the fd arg.
+for w in wrap-dipo.sh wrap-gpm.sh wrap-navi.sh wrap-pp.sh; do
+    rm -f "$t/stock-ran"
+    printf '#!/bin/sh\necho "env_fd=${GEN5W_WRAPPER_PID_FD:-unset} args=$*" > "%s"\n' "$t/stock-ran" > "$t/stock-fd"; chmod +x "$t/stock-fd"
+    mksh "tools/portable/$w" "$t/stock-fd" com.android.internal.os.WrapperInit 9 19 9>/dev/null || { echo "FAIL $w fallback"; exit 1; }
+    [ "$(cat "$t/stock-ran")" = 'env_fd=unset args=com.android.internal.os.WrapperInit 9 19' ] || { echo "FAIL $w fd/env leak: $(cat "$t/stock-ran")"; exit 1; }
+done
+echo 'PASS wrapper fallback preserves WrapperInit fd and does not export GEN5W_WRAPPER_PID_FD'
+
+# Boot-time services and bootguard must defer work until sys.boot_completed and load settle (V039 VM 2026-12-08).
+grep -q '^renice 10 \$\$' tools/portable/bootguard.sh && grep -q 'STEP=10;' tools/portable/bootguard.sh || { echo 'FAIL bootguard.sh lacks renice/10s polling'; exit 1; }
+grep -q 'gen5wkr.boot-ready' tools/portable/persistent-start.sh || { echo 'FAIL persistent-start.sh does not publish boot-ready marker'; exit 1; }
+for s in tools/portable/debug.sh tools/portable/ui.sh packages/consent-timer/scripts/timer.sh packages/bluelink-quiet/scripts/quiet.sh tools/portable/drivelog.sh; do
+    grep -q 'gen5wkr.boot-ready' "$s" && grep -q '/proc/loadavg' "$s" || { echo "FAIL $s missing boot-ready/settle gate"; exit 1; }
+done
+grep -q 'RESCUE_TEST_SLEEP:-5' tools/portable/rescue-watch.sh || { echo 'FAIL rescue-watch.sh lacks 5s production interval'; exit 1; }
+echo 'PASS boot services and bootguard enforce single-poller boot-ready and load-settle gates'

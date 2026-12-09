@@ -93,11 +93,20 @@ public final class StockIdleLaneMerger {
             return LaneFrame.clear();
         }
         GuidanceParser.Lanes lanes = new GuidanceParser.Lanes();
+        int populated = 0;
         for (int i = 0; i < count; i++) {
             int[] angles = laneAngles[i];
-            if (angles == null || angles.length == 0) return LaneFrame.clear();
             GuidanceParser.Lane lane = new GuidanceParser.Lane();
             lane.index = i;
+            if (angles == null || angles.length == 0) {
+                // Preserve physical bus-only/non-passable slot as NOT_PASSABLE (poss=3).
+                lane.angles = new int[]{0};
+                lane.status = 0;
+                lane.highlights = new int[0];
+                lanes.lanes.add(lane);
+                continue;
+            }
+            populated++;
             int n = Math.min(angles.length, 3);
             lane.angles = new int[n];
             System.arraycopy(angles, 0, lane.angles, 0, n);
@@ -105,16 +114,17 @@ public final class StockIdleLaneMerger {
             lane.status = rec ? 2 : 1;
             lane.highlights = new int[0];
             if (rec && highlightAngle != Maneuver.UNKNOWN_ANGLE) {
-                int best = angles[0];
+                int best = lane.angles[0];
                 double bestErr = VehiclePose.angularDiffDeg(best, highlightAngle);
-                for (int k = 1; k < angles.length; k++) {
-                    double err = VehiclePose.angularDiffDeg(angles[k], highlightAngle);
-                    if (err < bestErr) { best = angles[k]; bestErr = err; }
+                for (int k = 1; k < n; k++) {
+                    double err = VehiclePose.angularDiffDeg(lane.angles[k], highlightAngle);
+                    if (err < bestErr) { best = lane.angles[k]; bestErr = err; }
                 }
                 lane.highlights = new int[]{best};
             }
             lanes.lanes.add(lane);
         }
+        if (populated == 0) return LaneFrame.clear();
         return LaneFrame.encode(lanes, icon);
     }
 
@@ -125,9 +135,14 @@ public final class StockIdleLaneMerger {
             for (int s = 0; s < 3; s++) {
                 int d = out[0x13 + 3 * i + s] & 0xff;
                 if (d >= 1 && d <= 8) {
-                    int poss = (d == targetDir) ? 2 : 1;
-                    packed |= (poss << (2 * s));
-                    if (d == targetDir) rec = true;
+                    int curPoss = (out[3 + i] >> (2 * s)) & 0x03;
+                    if (curPoss == 3) {
+                        packed |= (3 << (2 * s));
+                    } else {
+                        int poss = (d == targetDir) ? 2 : 1;
+                        packed |= (poss << (2 * s));
+                        if (d == targetDir) rec = true;
+                    }
                 }
             }
             out[3 + i] = (byte) packed;
