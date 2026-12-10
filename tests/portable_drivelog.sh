@@ -46,6 +46,11 @@ echo "11-26 10:00:00.807 D/ModeManagerService( 6666): setMode deviceName=private
 echo "11-26 10:00:00.808 V/ModeManagerService( 6666): ChangeModeAndBroadcast() Mode(1->115)"
 echo "11-26 10:00:00.809 D/ModeManagerService( 6666): task-stack polling"
 echo "11-26 10:00:00.810 D/ModeManagerService( 6666): splitscreen status : true 1"
+# A STOCK trap-frame line is about 480 characters; the wire log must not cut it (it used to stop at 300).
+_long=$(printf 'k%.0s' $(seq 1 450))
+echo "11-26 10:00:00.815 I/Gen5wNavi( 6666): STOCK updateTBTTrapInfoNew idle NaviTbtTrapInfo{$_long,tollGate=7}"
+_huge=$(printf 'z%.0s' $(seq 1 900))
+echo "11-26 10:00:00.816 I/Gen5wNavi( 6666): HUGE $_huge"
 case " $* " in *' libc:F '*) echo '11-26 10:00:00.811 F/libc( 6666): Fatal signal 11 (SIGSEGV) at 0x00000000';; esac
 case " $* " in *' DEBUG:I '*) echo '11-26 10:00:00.812 I/DEBUG( 7777): backtrace: #00 pc 00001234 libgen5whook.so';; esac
 case " $* " in *' ActivityManager:I '*) echo '11-26 10:00:00.813 I/ActivityManager( 8888): Process com.daudio.app.dipo (pid 6666) has died';; esac
@@ -88,7 +93,11 @@ grep -q '00:11:22:33:44:55' "$D/wire-00.log" || fail 'MAC address line kept (no 
 grep -qi 'title=' "$D/wire-00.log" || fail 'media title line kept'
 grep -qi 'ssid' "$D/wire-00.log" || fail 'SSID line kept'
 grep -q 'USB에 주행 로그 기록 중' "$W/toasts" || fail 'start toast shown'
+grep -q 'tollGate=7}' "$D/wire-00.log" || fail 'a 500-character stock trap line is kept whole'
+_hl=$(grep -a 'HUGE' "$D/wire-00.log" | head -1)
+[ "${#_hl}" -eq 700 ] || fail "an oversized wire line is cut at 700 characters, got ${#_hl}"
 ok 'default-on recording: numeric records + unfiltered wire log on the USB'
+
 
 # 2. Restart appends after the stored cursor instead of truncating.
 before=$(wc -l < "$D/drive-00.log")

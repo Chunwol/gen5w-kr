@@ -573,7 +573,7 @@ public final class NaviAdapters {
         lastTrapEmittedCamSig = applyCamera(outCopy, stockCopy, cam);
         rawLog("updateTBTTrapInfoNew", info);
         if (outBar != stockBar) trapLog("OURS trapBar", outBar, stockBar);
-        if (lastTrapEmittedCamSig != 0) trapLog("OURS trapCamera", cam[2], cam[0]);
+        camLog(lastTrapEmittedCamSig, cam);
         originalStarted = true;
         Hook.original(handle, receiver, new Object[] {outCopy});
       }
@@ -622,7 +622,8 @@ public final class NaviAdapters {
         bar.setInt(outCopy, targetBar);
         lastTrapEmittedBar = targetBar;
         lastTrapEmittedCamSig = camSig;
-        trapLog("OURS trapBar", targetBar, lastTrapStockBar);
+        if (targetBar != lastTrapStockBar) trapLog("OURS trapBar", targetBar, lastTrapStockBar);
+        camLog(camSig, cam);
         Hook.original(lastTrapHandle, lastTrapReceiver, new Object[] {outCopy});
       } catch (Throwable ignored) { }
     }
@@ -637,6 +638,24 @@ public final class NaviAdapters {
   private static void trapLog(String prefix, int outBar, int stockBar) {
     try {
       android.util.Log.i("Gen5wNavi", prefix + " outBar=" + outBar + " stockBar=" + stockBar);
+    } catch (Throwable ignored) {}
+  }
+
+  private static int lastCamLoggedSig;
+
+  /** One line each time the camera values we write into the trap frame change (and once when they stop). */
+  private static void camLog(int sig, int[] cam) {
+    try {
+      synchronized (NaviAdapters.class) {
+        if (sig == lastCamLoggedSig) return;
+        lastCamLoggedSig = sig;
+      }
+      if (sig == 0 || cam == null) {
+        android.util.Log.i("Gen5wNavi", "OURS trapCamera none");
+      } else {
+        android.util.Log.i("Gen5wNavi", "OURS trapCamera spd=" + cam[0] + " alert=" + cam[1]
+            + " limit=" + cam[2] + " over=" + cam[3]);
+      }
     } catch (Throwable ignored) {}
   }
 

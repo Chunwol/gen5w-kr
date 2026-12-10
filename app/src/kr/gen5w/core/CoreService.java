@@ -84,6 +84,8 @@ public final class CoreService extends Service {
     private long lastPhoneGuidingSentMs = -PHONE_GUIDING_RENEW_MS; // io thread only
     private int lastPhoneBarLevel; // io thread only; 0 when phone guidance is inactive
     private final NotificationEpoch epoch = new NotificationEpoch();
+    /** Swallowed logNaviDebug failures reported so far (only the first few are logged). */
+    private int logDebugErrors;
     private long outputEpoch = -1; // accessed only on io
     private int routeSourceCode; // worker thread; numeric diagnostics only
     private final GuidanceRequest guidanceRequest = new GuidanceRequest(); // synchronized internally
@@ -222,6 +224,7 @@ public final class CoreService extends Service {
                     writeDebugLog("TBT: 1st=0x" + Integer.toHexString(frame.displayType)
                             + " 2nd=0x" + Integer.toHexString(clearing ? 0 : secondIcon)
                             + " dist=" + (clearing ? -1L : meters) + "m"
+                            + (maneuver != null && !clearing ? " idx=" + maneuver.index + " type=" + maneuver.type : "")
                             + (frame.near ? " near mask=0x" + Integer.toHexString(frame.sideStreet) + " dir=" + frame.directionType : " far"));
                     return true;
                 } catch (RuntimeException e) { return outputError(e); }
@@ -850,7 +853,10 @@ public final class CoreService extends Service {
             if (ticket < 0) return;
             final List<Item> fields;
             try { fields = Convert.of(message); }
-            catch (RuntimeException e) { clear(ticket); return; }
+            catch (RuntimeException e) {
+                Log.w("Gen5wNavi", "NOTIFY_DROP: what=" + what + " convert=" + e.getClass().getSimpleName());
+                clear(ticket); return;
+            }
             deliverCarPlayFields(ticket, what, fields);
         }
     };
@@ -934,7 +940,10 @@ public final class CoreService extends Service {
                                 + " fields=" + fields.size());
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable e) {
+                // Diagnostics must never stop guidance, but a swallowed error hid the MANEUVER lines of 2026-12-10.
+                if (logDebugErrors++ < 5) Log.w("Gen5wNavi", "LOGDBG_ERR: what=" + what + " " + e.getClass().getSimpleName());
+            }
         }
         private void clear(final long ticket) {
             if (!stopping) io.post(new Runnable() {
@@ -1376,7 +1385,7 @@ public final class CoreService extends Service {
             return;
         }
         HafAipCameraReader.Camera c = a.camera;
-        if (c.id == cameraShadowId && cameraShadowLogMs >= 0 && t - cameraShadowLogMs < 2000L) return;
+        if (c.id == cameraShadowId && cameraShadowLogMs >= 0 && t - cameraShadowLogMs < 1000L) return;
         cameraShadowId = c.id;
         cameraShadowLogMs = t;
         writeDebugLog("CAMERA_SHADOW: grp=" + c.grp + " type=" + c.type + " sub=" + c.sub + " id=" + c.id
@@ -1866,7 +1875,10 @@ public final class CoreService extends Service {
     private void deliverCarPlayFields(final long ticket, final int what, final List<Item> fields) {
         io.post(new Runnable() {
             public void run() {
-                if (!epoch.isCurrent(ticket)) return;
+                if (!epoch.isCurrent(ticket)) {
+                    Log.w("Gen5wNavi", "NOTIFY_STALE: what=" + what + " ticket=" + ticket);
+                    return;
+                }
                 logNaviDebug(what, fields);
                 refreshOwnership();
                 if (outputEpoch != ticket) { session.disconnect(); outputEpoch = ticket; }

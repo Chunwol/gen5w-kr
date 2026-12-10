@@ -143,9 +143,29 @@ public interface RoadGraphSource {
 
     EdgeMatch snap(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg);
 
+    /**
+     * The best {@code maxCount} edges the pose could be on, best score first; the first one is what
+     * {@link #snap} returns. A frontage or service road a few metres from the main road can win the snap by
+     * a metre, so callers that cannot accept the first edge look at the next ones.
+     */
+    java.util.List<EdgeMatch> snapCandidates(
+            VehiclePose pose, double maxDistM, double maxHeadingDiffDeg, int maxCount);
+
     NodeSpokes walkToJunction(
             EdgeMatch start,
             double targetDistanceM,
             double toleranceM,
+            String preferredAfterRoad);
+
+    /**
+     * The next branching node strictly beyond {@code afterWalkedM} on the same walk as {@link #walkToJunction}
+     * (same start, same continuation rule), searching no farther than {@code maxWalkedM}. There is no target
+     * window: walkToJunction gives up as soon as a plain stretch runs past its target+tolerance, so asking it
+     * for "the junction after this one" fails whenever the next junction is more than a few metres away.
+     */
+    NodeSpokes walkToNextJunction(
+            EdgeMatch start,
+            double afterWalkedM,
+            double maxWalkedM,
             String preferredAfterRoad);
 }

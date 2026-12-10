@@ -346,6 +346,44 @@ public final class CompactMapPackReader implements RoadGraphSource {
         return null;
     }
 
+    @Override
+    public List<EdgeMatch> snapCandidates(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg, int maxCount) {
+        List<EdgeMatch> out = new ArrayList<EdgeMatch>(1);
+        EdgeMatch best = maxCount < 1 ? null : snap(pose, maxDistM, maxHeadingDiffDeg);
+        if (best != null) out.add(best);
+        return out;
+    }
+
+    @Override
+    public NodeSpokes walkToNextJunction(
+            EdgeMatch start,
+            double afterWalkedM,
+            double maxWalkedM,
+            String preferredAfterRoad) {
+        if (!valid || start == null || start.edgeId < 0 || start.edgeId >= edgeFrom.length) return null;
+
+        int curEdge = start.edgeId;
+        double walked = start.distanceToNodeToM;
+        EdgeMatch approach = start;
+
+        for (int hop = 0; hop < 24; hop++) {
+            int junctionNode = edgeTo[curEdge];
+            float inHeading = edgeHeadingDeg(curEdge);
+            List<Integer> outgoing = outgoingEdges(junctionNode, edgeFrom[curEdge]);
+
+            if (walked > afterWalkedM + 1.0 && (outgoing.size() >= 2 || outgoing.isEmpty())) {
+                return buildNodeSpokes(junctionNode, inHeading, outgoing, walked, approach);
+            }
+            if (walked > maxWalkedM) return null;
+            int nextEdge = pickContinuingEdge(outgoing, curEdge, inHeading);
+            if (nextEdge < 0) return null;
+            curEdge = nextEdge;
+            walked += edgeLengthMeters(nextEdge);
+            approach = buildEdgeMatch(curEdge, edgeHeadingDeg(curEdge), 0.0, start.crossTrackErrorM, start.confidence);
+        }
+        return null;
+    }
+
     private EdgeMatch buildEdgeMatch(int eid, float heading, double distToEndM, double xteM, float conf) {
         int lc = edgeLaneCount[eid] & 0xff;
         int[][] angles = null;

@@ -464,10 +464,41 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
     @Override
     public synchronized EdgeMatch snap(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg) {
-        if (!available || pose == null || !pose.isValidCoordinate()) return null;
+        List<EdgeMatch> hits = snapCandidates(pose, maxDistM, maxHeadingDiffDeg, 1);
+        return hits.isEmpty() ? null : hits.get(0);
+    }
+
+    /** One snapped edge a pose could be on, best score first (cross-track error + 0.4 x heading difference). */
+    private static final class SnapHit {
+        final double score, xte, distToEnd;
+        final float heading;
+        final DecodedParcel parcel;
+        final int sub;
+        final boolean rev;
+        SnapHit(double score, double xte, double distToEnd, float heading, DecodedParcel parcel, int sub, boolean rev) {
+            this.score = score; this.xte = xte; this.distToEnd = distToEnd; this.heading = heading;
+            this.parcel = parcel; this.sub = sub; this.rev = rev;
+        }
+    }
+
+    private static void offerHit(List<SnapHit> hits, int maxCount, SnapHit hit) {
+        int at = hits.size();
+        for (int i = 0; i < hits.size(); i++) {
+            if (hit.score < hits.get(i).score) { at = i; break; }
+        }
+        if (at >= maxCount) return;
+        hits.add(at, hit);
+        if (hits.size() > maxCount) hits.remove(hits.size() - 1);
+    }
+
+    @Override
+    public synchronized List<EdgeMatch> snapCandidates(
+            VehiclePose pose, double maxDistM, double maxHeadingDiffDeg, int maxCount) {
+        List<EdgeMatch> none = new ArrayList<EdgeMatch>(0);
+        if (!available || pose == null || !pose.isValidCoordinate() || maxCount < 1) return none;
         int qLon = (int) toHafUnit(pose.lonDeg);
         int qLat = (int) toHafUnit(pose.latDeg);
-        if (qLon < minLonU || qLon >= maxLonU || qLat < minLatU || qLat >= maxLatU) return null;
+        if (qLon < minLonU || qLon >= maxLonU || qLat < minLatU || qLat >= maxLatU) return none;
 
         int gx = globalCellX(qLon);
         int gy = globalCellY(qLat);
@@ -498,13 +529,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             if (p != null) candidates.add(p);
         }
 
-        DecodedParcel bestParcel = null;
-        int bestSub = -1;
-        boolean bestRev = false;
-        double bestScore = Double.MAX_VALUE;
-        double bestXte = Double.MAX_VALUE;
-        double bestDistToEnd = 0.0;
-        float bestHeading = 0f;
+        List<SnapHit> hits = new ArrayList<SnapHit>(maxCount + 1);
 
         for (int ci = 0; ci < candidates.size(); ci++) {
             DecodedParcel dp = candidates.get(ci);
@@ -570,21 +595,19 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                     double hDiff = pose.hasBearing() ? VehiclePose.angularDiffDeg(pose.bearingDeg, hdg) : 0.0;
                     if (pose.hasBearing() && hDiff > maxHeadingDiffDeg) continue;
                     double score = segBestXte + hDiff * 0.4;
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestParcel = dp;
-                        bestSub = si;
-                        bestRev = rev;
-                        bestXte = segBestXte;
-                        bestDistToEnd = rev ? bestArcFromStart : Math.max(0.0, totalArc - bestArcFromStart);
-                        bestHeading = (float) hdg;
-                    }
+                    offerHit(hits, maxCount, new SnapHit(score, segBestXte,
+                            rev ? bestArcFromStart : Math.max(0.0, totalArc - bestArcFromStart),
+                            (float) hdg, dp, si, rev));
                 }
             }
         }
-        if (bestParcel == null) return null;
-        float conf = (float) Math.max(0.1, Math.min(1.0, 1.0 - (bestXte / Math.max(1.0, maxDistM)) * 0.6));
-        return makeEdgeMatch(bestParcel, bestSub, bestRev, bestHeading, bestDistToEnd, bestXte, conf);
+        List<EdgeMatch> out = new ArrayList<EdgeMatch>(hits.size());
+        for (int i = 0; i < hits.size(); i++) {
+            SnapHit h = hits.get(i);
+            float conf = (float) Math.max(0.1, Math.min(1.0, 1.0 - (h.xte / Math.max(1.0, maxDistM)) * 0.6));
+            out.add(makeEdgeMatch(h.parcel, h.sub, h.rev, h.heading, h.distToEnd, h.xte, conf));
+        }
+        return out;
     }
 
     @Override
@@ -656,6 +679,62 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             if (next == null) {
                 return hasBranch ? buildSpokes(junctionNode >= 0 ? junctionNode : curSub, inHeading, outgoing, false, walked, approach) : null;
             }
+            curParcel = next.parcel;
+            curSub = next.subIdx;
+            curRev = next.rev;
+            walked += curParcel.lengthM[curSub];
+            float stepHdg = curRev ? curParcel.bwdStartBrg[curSub] : curParcel.fwdStartBrg[curSub];
+            approach = makeEdgeMatch(curParcel, curSub, curRev, stepHdg, 0.0, start.crossTrackErrorM, start.confidence);
+        }
+        return null;
+    }
+
+    @Override
+    public synchronized NodeSpokes walkToNextJunction(
+            EdgeMatch start,
+            double afterWalkedM,
+            double maxWalkedM,
+            String preferredAfterRoad) {
+        if (!available || start == null || start.edgeId <= 0) return null;
+        int seq = (start.edgeId >>> 17) & 0x3fff;
+        int subIdx = (start.edgeId >>> 1) & 0xffff;
+        boolean rev = (start.edgeId & 1) != 0;
+
+        DecodedParcel curParcel = parcelBySeq(seq);
+        if (curParcel == null || subIdx < 0 || subIdx >= curParcel.subCount) return null;
+
+        int curSub = subIdx;
+        boolean curRev = rev;
+        double walked = start.distanceToNodeToM;
+        EdgeMatch approach = start;
+
+        for (int hop = 0; hop < MAX_WALK_HOPS; hop++) {
+            int junctionNode = curRev ? curParcel.sNode[curSub] : curParcel.eNode[curSub];
+            int jLonU = curRev ? curParcel.ptsLonU[curParcel.polyOff[curSub]]
+                    : curParcel.ptsLonU[curParcel.polyOff[curSub] + (curParcel.polyCnt[curSub] & 0xffff) - 1];
+            int jLatU = curRev ? curParcel.ptsLatU[curParcel.polyOff[curSub]]
+                    : curParcel.ptsLatU[curParcel.polyOff[curSub] + (curParcel.polyCnt[curSub] & 0xffff) - 1];
+            float inHeading = curRev ? curParcel.bwdEndBrg[curSub] : curParcel.fwdEndBrg[curSub];
+
+            ParcelOutgoing resolved = collectOutgoingWithSeam(curParcel, junctionNode, jLonU, jLatU, curParcel.key, curSub);
+            String curRoadName = curParcel.roadNames[curSub];
+            curParcel = resolved.parcel;
+            List<SpokeCand> outgoing = resolved.spokes;
+
+            if (walked > afterWalkedM + 1.0) {
+                if (hasRotarySpoke(outgoing)) {
+                    NodeSpokes rotarySpokes = buildRotarySpokes(
+                            junctionNode, jLonU, jLatU, inHeading, walked, approach, outgoing);
+                    if (rotarySpokes != null) return rotarySpokes;
+                }
+                if (outgoing.size() >= 2 || outgoing.isEmpty()) {
+                    return buildSpokes(junctionNode >= 0 ? junctionNode : curSub, inHeading, outgoing, false, walked, approach);
+                }
+            }
+            if (walked > maxWalkedM) return null;
+
+            SpokeCand next = pickContinuation(outgoing, curRoadName, inHeading);
+            if (next == null) return null;
             curParcel = next.parcel;
             curSub = next.subIdx;
             curRev = next.rev;

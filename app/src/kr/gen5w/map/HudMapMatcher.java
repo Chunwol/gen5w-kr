@@ -6,6 +6,8 @@ import kr.gen5w.hud.Maneuver;
 import kr.gen5w.hud.StockIdleLaneMerger;
 import kr.gen5w.hud.StockTurn;
 
+import java.util.List;
+
 /**
  * Combines 5 Hz DR/GPS pose with offline RoadGraphSource geometry to populate
  * accurate 15-spoke junction side-street masks and highway turn:lanes 0xF1 frames
@@ -16,6 +18,12 @@ public final class HudMapMatcher {
     public static final double MAX_SNAP_DIST_M = 25.0;
     public static final double MAX_SNAP_HEADING_DIFF_DEG = 40.0;
     public static final long MAX_MATCH_DIST_M = 550L;
+    /** Edges looked at when the nearest one cannot be confirmed (see match). */
+    private static final int MAX_SNAP_CANDIDATES = 3;
+    /** An alternative edge may be at most this much farther from the pose than the nearest one. */
+    private static final double ALT_SNAP_EXTRA_XTE_M = 8.0;
+    /** An alternative edge is accepted only when its junction is this close to the phone distance. */
+    private static final double ALT_SNAP_MAX_DIST_ERR_M = 25.0;
 
     public static final class MatchResult {
         public final boolean confident;
@@ -29,6 +37,8 @@ public final class HudMapMatcher {
         public final String stockLabel;
         public final boolean roundabout;
         public final boolean exitTunnel;
+        /** |map walk - phone distance| in metres for a confident result, NaN otherwise. */
+        final double distanceErrorM;
 
         private MatchResult(
                 boolean confident,
@@ -41,7 +51,8 @@ public final class HudMapMatcher {
                 String exitRoadName,
                 String stockLabel,
                 boolean roundabout,
-                boolean exitTunnel) {
+                boolean exitTunnel,
+                double distanceErrorM) {
             this.confident = confident;
             this.sideStreetMask = sideStreetMask;
             this.mainExitAngleDeg = mainExitAngleDeg;
@@ -53,10 +64,11 @@ public final class HudMapMatcher {
             this.stockLabel = stockLabel;
             this.roundabout = roundabout;
             this.exitTunnel = exitTunnel;
+            this.distanceErrorM = distanceErrorM;
         }
 
         static MatchResult fail(String diag) {
-            return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false);
+            return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false, Double.NaN);
         }
     }
 
@@ -108,11 +120,45 @@ public final class HudMapMatcher {
         }
 
         VehiclePose pose = rawPose.extrapolate(nowMs);
-        RoadGraphSource.EdgeMatch snapped = active.snap(pose, MAX_SNAP_DIST_M, MAX_SNAP_HEADING_DIFF_DEG);
+        List<RoadGraphSource.EdgeMatch> hits = active.snapCandidates(
+                pose, MAX_SNAP_DIST_M, MAX_SNAP_HEADING_DIFF_DEG, MAX_SNAP_CANDIDATES);
+        RoadGraphSource.EdgeMatch snapped = hits == null || hits.isEmpty() ? null : hits.get(0);
         if (snapped == null || snapped.confidence < 0.45f || snapped.crossTrackErrorM > MAX_SNAP_DIST_M) {
             return MatchResult.fail("snap_miss");
         }
 
+        MatchResult res = matchEdge(active, snapped, maneuver, effectiveIcon, distanceMeters, 0);
+        if (res.confident) return res;
+
+        // A frontage or service road a few metres from the main road can win the snap by a metre (car log
+        // 2026-12-10: a 1-lane unnamed road 4 m away beat the 4-lane main road 5 m away, and the Y fork the phone
+        // announced 344 m ahead sits 331 m ahead on the main road).  When the nearest edge cannot be confirmed,
+        // look at the next ones, but only accept an edge that is nearly as close as the first and whose junction
+        // agrees with the phone distance tightly.
+        MatchResult best = null;
+        for (int i = 1; hits != null && i < hits.size(); i++) {
+            RoadGraphSource.EdgeMatch alt = hits.get(i);
+            if (alt == null || alt.edgeId == snapped.edgeId || alt.confidence < 0.45f
+                    || alt.crossTrackErrorM > MAX_SNAP_DIST_M
+                    || alt.crossTrackErrorM > snapped.crossTrackErrorM + ALT_SNAP_EXTRA_XTE_M) {
+                continue;
+            }
+            MatchResult r = matchEdge(active, alt, maneuver, effectiveIcon, distanceMeters, i);
+            if (r.confident && r.distanceErrorM <= ALT_SNAP_MAX_DIST_ERR_M
+                    && (best == null || r.distanceErrorM < best.distanceErrorM)) {
+                best = r;
+            }
+        }
+        return best != null ? best : res;
+    }
+
+    private MatchResult matchEdge(
+            RoadGraphSource active,
+            RoadGraphSource.EdgeMatch snapped,
+            Maneuver maneuver,
+            int effectiveIcon,
+            long distanceMeters,
+            int altIndex) {
         double targetDist = distanceMeters;
         double tolerance = Math.max(45.0, targetDist * 0.25);
         String afterRoad = maneuver != null ? usableRoadName(maneuver.afterRoad) : null;
@@ -141,39 +187,51 @@ public final class HudMapMatcher {
             return MatchResult.fail("stale_no_branch:n=" + n);
         }
 
-        int[] relAngles = relativeAngles(spokes);
-        int chosenIdx = pickExitSpoke(spokes, relAngles, maneuver, effectiveIcon);
-
-        // The first junction on the path can be a small connector or a one-way
-        // inbound link that has no spoke in the phone's turn direction.  The
-        // phone distance still covers the next junction, so look at up to two
-        // more branching nodes before giving up.  The same exit test applies
-        // there, and the distance error limit above bounds how far we look.
-        for (int hop = 0; chosenIdx < 0 && !spokes.roundabout && hop < 2; hop++) {
-            RoadGraphSource.NodeSpokes next = active.walkToJunction(
-                    snapped, spokes.walkedDistanceM + 20.0, 10.0, afterRoad);
-            if (next == null || next.nodeId == spokes.nodeId || next.roundabout
+        // The first branching node inside the window is not always the maneuver's node: a side street a block
+        // earlier, or a small connector or one-way inbound link with no spoke on the phone's turn side, can come
+        // first.  Look at up to two more branching nodes inside the distance error limit and keep the one whose
+        // exit fits the phone's turn and whose distance is closest to the phone's (a later node has to be at
+        // least 10 m closer to replace an earlier one, so equal-looking nodes do not flip).  Car log 2026-12-10:
+        // node 1515 (no right branch) sat 66 m before node 202 (the right turn, 11 m from the phone distance),
+        // and node 495 was accepted 55 m before the node 115 the phone meant.
+        RoadGraphSource.NodeSpokes pick = null;
+        int[] pickRel = null;
+        int chosenIdx = -1;
+        double pickErr = Double.MAX_VALUE;
+        RoadGraphSource.NodeSpokes nearest = spokes;
+        double nearestErr = Double.MAX_VALUE;
+        RoadGraphSource.NodeSpokes cur = spokes;
+        for (int cand = 0; cur != null && cand < 3; cand++) {
+            int[] rel = relativeAngles(cur);
+            int idx = pickExitSpoke(cur, rel, maneuver, effectiveIcon);
+            double err = Math.abs(cur.walkedDistanceM - targetDist);
+            if (err < nearestErr) {
+                nearest = cur;
+                nearestErr = err;
+            }
+            if (idx >= 0 && (pick == null || err + 10.0 < pickErr)) {
+                pick = cur;
+                pickRel = rel;
+                chosenIdx = idx;
+                pickErr = err;
+            }
+            if (cur.roundabout) break;
+            RoadGraphSource.NodeSpokes next = active.walkToNextJunction(
+                    snapped, cur.walkedDistanceM, targetDist + maxDistErr, afterRoad);
+            if (next == null || next.nodeId == cur.nodeId || next.roundabout
                     || next.outgoingBearingsDeg == null || next.outgoingBearingsDeg.length < 2
-                    || next.walkedDistanceM <= spokes.walkedDistanceM + 1.0
+                    || next.walkedDistanceM <= cur.walkedDistanceM + 1.0
                     || Math.abs(next.walkedDistanceM - targetDist) > maxDistErr) {
                 break;
             }
-            int[] nextRel = relativeAngles(next);
-            int nextIdx = pickExitSpoke(next, nextRel, maneuver, effectiveIcon);
-            if (nextIdx < 0) {
-                spokes = next;
-                relAngles = nextRel;
-                n = next.outgoingBearingsDeg.length;
-                continue;
-            }
-            spokes = next;
-            relAngles = nextRel;
-            n = next.outgoingBearingsDeg.length;
-            chosenIdx = nextIdx;
+            cur = next;
         }
         if (chosenIdx < 0) {
-            return MatchResult.fail("exit_contradiction:n=" + spokes.nodeId);
+            return MatchResult.fail("exit_contradiction:n=" + nearest.nodeId);
         }
+        spokes = pick;
+        int[] relAngles = pickRel;
+        n = spokes.outgoingBearingsDeg.length;
 
         int mainRel = relAngles[chosenIdx];
         int mask = StockTurn.maskFromAnglesAndMain(relAngles, mainRel);
@@ -203,12 +261,13 @@ public final class HudMapMatcher {
                 + ",mask=0x" + Integer.toHexString(mask)
                 + (spokes.roundabout ? ",rot=1" : "")
                 + (exitTun ? ",tun=1" : "")
-                + (lanes != null ? ",mapLanes=" + approach.laneCount : "");
+                + (lanes != null ? ",mapLanes=" + approach.laneCount : "")
+                + (altIndex > 0 ? ",alt=" + altIndex : "");
         String exitLabel = exitName.trim();
         String label = exitTun && exitLabel.length() > 2 && exitLabel.endsWith("터널")
                 ? exitLabel : approach.intersectionName;
         return new MatchResult(true, mask, mainRel, dirType, lanes, diag, snappedName, exitName,
-                label, spokes.roundabout, exitTun);
+                label, spokes.roundabout, exitTun, Math.abs(spokes.walkedDistanceM - targetDist));
     }
 
     /** Name shown with a turn. The phone's own signpost text ("신천동, 광명", "OO 방면") is what the driver reads on the

@@ -13,6 +13,7 @@ harness=r'''
 import java.util.*;import kr.gen5w.hud.*;import kr.gen5w.probe.Item;
 public class RouteConfirmationTest {
  static class Dispatch {void post(Runnable r){r.run();}}
+ static class Log {static void w(String t,String s){}}
  Dispatch io=new Dispatch();NotificationEpoch epoch=new NotificationEpoch();
  GuidanceRequest guidanceRequest=new GuidanceRequest();long outputEpoch=-1;
  GuidanceSession session=new GuidanceSession(new GuidanceSession.Sink(){public boolean turns(byte[] b){return true;}});

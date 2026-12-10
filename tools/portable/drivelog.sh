@@ -25,8 +25,11 @@ DF=${DL_DF:-df}
 AM=${DL_AM:-am}
 NEMDIR=${IT_DATA:-/data}/nemesis
 DL_DIR=GEN5W-DRIVELOG
-DL_WIRE_SEGMENTS=16
-DL_WIRE_LINE=300
+# 32 x 1 MB is about 90 minutes of the busiest drive (the 2026-12-10 drive wrote ~1.4 MB per 5 minutes).
+DL_WIRE_SEGMENTS=32
+# A full STOCK updateTBTTrapInfoNew line is about 480 characters; 300 cut off speedLimitType/Unit, warningZone*
+# and tollGate* in the 2026-12-10 logs.
+DL_WIRE_LINE=700
 # Free space is read once per this many written lines (df is a process spawn).
 DL_FREE_EVERY=200
 if [ "${DL_TESTING:-0}" = 1 ]; then
@@ -93,6 +96,25 @@ dl_enabled() {
 dl_seg_name() {
     case "$2" in [0-9]) print -r -- "$DL_DIR/$1-0$2.log";; *) print -r -- "$DL_DIR/$1-$2.log";; esac
 }
+# The same name without a command substitution. $(...) forks, and the writer runs once per logged line;
+# the 2026-12-10 wire log lost about 7% of the app's own lines while the reader (niced, one fork per
+# helper call) lagged behind bursts of the car's debug tags.
+dl_seg_set() {
+    case "$2" in [0-9]) _dl_seg="$DL_DIR/$1-0$2.log";; *) _dl_seg="$DL_DIR/$1-$2.log";; esac
+}
+# dl_uptime_ms for the per-line path: sets _dl_up instead of printing, so no subshell is forked.
+dl_uptime_set() {
+    _dl_uptime_file=${DL_PROC_UPTIME:-/proc/uptime}
+    [ -f "$_dl_uptime_file" ] && [ ! -L "$_dl_uptime_file" ] || return 1
+    IFS=' ' read -r _dl_value _dl_rest < "$_dl_uptime_file" || return 1
+    case "$_dl_value" in *.*) _dl_seconds=${_dl_value%%.*}; _dl_fraction=${_dl_value#*.};;
+        *) _dl_seconds=$_dl_value; _dl_fraction=0;; esac
+    dl_number "$_dl_seconds" || return 1
+    case "$_dl_fraction" in ''|*[!0-9]*) return 1;; esac
+    _dl_fraction=${_dl_fraction}000
+    _dl_fraction=${_dl_fraction%${_dl_fraction#???}}
+    _dl_up=${_dl_seconds}${_dl_fraction}
+}
 # Ring state lives in shell variables; the cursor file only survives restarts.
 dl_ring_open() { # kind segments -> sets _dl_<kind>_cursor/_size
     typeset kind=$1 segs=$2 cursor=0 file size=0 line
@@ -116,12 +138,12 @@ dl_ring_write() { # kind text
     if [ $((size + len)) -gt "$DL_SEGMENT_BYTES" ]; then
         cursor=$(((cursor + 1) % segs))
         print -r -- "$cursor" > "$DL_DIR/.$kind" 2>/dev/null || return 1
-        file=$(dl_seg_name "$kind" "$cursor")
+        dl_seg_set "$kind" "$cursor"; file=$_dl_seg
         [ ! -L "$file" ] || return 1
         : > "$file" 2>/dev/null || return 1
         size=0
     else
-        file=$(dl_seg_name "$kind" "$cursor")
+        dl_seg_set "$kind" "$cursor"; file=$_dl_seg
     fi
     print -r -- "$text" >> "$file" 2>/dev/null || return 1
     size=$((size + len))
@@ -206,11 +228,13 @@ while :; do
         set -f
         # -v time keeps the wall clock on wire lines; Gen5wDrive records carry uptime.
         "$LOGCAT" -v time -b main -b system $DL_FILTER 2>/dev/null | while :; do
-            _dl_wait_start=$(dl_uptime_ms) || exit 5
+            dl_uptime_set || exit 5
+            _dl_wait_start=$_dl_up
             _dl_line=
             if IFS= read -t 2 -r _dl_line; then
                 # Re-verify the mount once per uptime second, not per line.
-                _dl_now_ms=$(dl_uptime_ms) || exit 5
+                dl_uptime_set || exit 5
+                _dl_now_ms=$_dl_up
                 if [ "${_dl_now_ms%???}" != "$_dl_checked" ]; then
                     dl_enabled "$USB" || exit 5
                     _dl_now=$(dl_mount_info "$USB" "$MOUNTS" "$SYS") || exit 5
