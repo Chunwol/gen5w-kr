@@ -148,6 +148,29 @@ public class NaviTrapBarTest {
         Hook.call("updateTBTTrapInfoNew", nc, idle);
         check(nc.lastTrapSpdInfo == 0, "camera lease older than 3 s expires");
 
+        // Stock ends its own camera frame (alert -> idle) while our lease is valid: lease dropped, same values not re-armed.
+        android.os.SystemClock.nowMs = 30000L;
+        cam.tsExtra = 30000L;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        Hook.call("updateTBTTrapInfoNew", nc, stockCam);
+        check(nc.lastTrapSpdInfo == 1, "stock camera frame passes (previous frame state: camera)");
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 0 && nc.lastTrapOver == 3, "stock camera->idle drops our lease at once (no hold after the pass)");
+        android.os.SystemClock.nowMs = 30500L;
+        cam.tsExtra = 30500L;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 0, "same camera values are not re-armed after the pass");
+        camOff.tsExtra = 30600L;
+        c.registeredReceiver.onReceive(c, camOff);
+        cam.tsExtra = 30700L; android.os.SystemClock.nowMs = 30700L;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 5, "after a clear the next camera is applied again");
+
         System.out.println("PASS navi trap bar runtime tests");
     }
 }

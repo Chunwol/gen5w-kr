@@ -8,10 +8,10 @@ FILES={
 'android/content/Context.java':'''package android.content;public class Context {public Object getMainLooper(){return null;}}''',
 'android/os/Handler.java':'''package android.os;public class Handler {public Handler(Object o){}public boolean postDelayed(Runnable r,long t){return true;}}''',
 'android/os/SystemClock.java':'''package android.os;public class SystemClock {public static long elapsedRealtime(){return 100;}}''',
-'kr/gen5w/diag/DebugTrace.java':'''package kr.gen5w.diag;public class DebugTrace {public static boolean enabled(){return false;}public static void event(String s,long...v){}}''',
+'kr/gen5w/diag/DebugTrace.java':'''package kr.gen5w.diag;public class DebugTrace {public static java.util.List<String> modes=new java.util.ArrayList<String>();public static boolean enabled(){return false;}public static void event(String s,long...v){if(s.equals("cp.display.mode"))modes.add(java.util.Arrays.toString(v));}}''',
 'kr/gen5w/portable/DisplayNative.java':'''package kr.gen5w.portable;public class DisplayNative {
- public static int status=1,prepares,legacys,before,after;public static boolean canDelete=true;
- public static int prepare(int area){prepares++;return status;}
+ public static int status=1,prepares,legacys,before,after,lastArea=-1;public static boolean canDelete=true;
+ public static int prepare(int area){prepares++;lastArea=area;return status;}
  public static int prepareLegacy(){legacys++;return 1;}
  public static boolean beforeDelete(){before++;return canDelete;}
  public static void afterDelete(){after++;}
@@ -30,6 +30,7 @@ FILES={
  if(h==2){deletes++;if(probeDelete){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}if(explode)throw new Exception("original delete failure");return "OK";}throw new AssertionError();}}
 ''',
 'kr/gen5w/portable/BindingTest.java':'''package kr.gen5w.portable;
+ import kr.gen5w.diag.DebugTrace;
  enum Screen {VideoStream_1280x720_30fps,VideoStream_1280x720_60fps,VideoStream_1920x720_30fps,VideoStream_1920x720_60fps,VideoStream_CustomResolution;}
  class Config {public int w=1280;public Screen value=Screen.VideoStream_1280x720_60fps;
  public int mU(){return w;}public int mV(){return 720;}public Screen mW(){return value;}}
@@ -48,14 +49,31 @@ FILES={
  for(String m:new String[]{"gen5wkr.ui-cp-display-off","gen5w-hooks-off"}){
   java.io.File f=new java.io.File(controls,m);f.createNewFile();ck(Boolean.FALSE.equals(gate.invoke(null,controls)),"cp_display disabled by "+m);f.delete();
  }
+ // The opt-in stock-split marker is the only thing that keeps an OEM 1280 stream on stock passthrough.
+ java.lang.reflect.Method split=DipoDisplayBindings.class.getDeclaredMethod("stockSplit",java.io.File.class);split.setAccessible(true);
+ java.io.File flag=new java.io.File(controls,"gen5wkr.ui-cp-split-stock");
+ ck(Boolean.FALSE.equals(split.invoke(null,controls)),"absent split-stock marker means dynamic");
+ ck(Boolean.FALSE.equals(split.invoke(null,new java.io.File(controls,"missing-directory"))),"unreachable marker directory means dynamic");
+ flag.createNewFile();ck(Boolean.TRUE.equals(split.invoke(null,controls)),"split-stock marker detected");flag.delete();
+ java.lang.reflect.Field controlField=DipoDisplayBindings.class.getDeclaredField("controlDirectory");controlField.setAccessible(true);controlField.set(null,controls);
+ flag.createNewFile();Owner stockFirst=new Owner();
+ ck(DipoDisplayBindings.create(stockFirst,1)&&Hook.main==Screen.VideoStream_1280x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps
+ &&DisplayNative.prepares==0&&DisplayNative.legacys==0,"marker: 1280 split keeps the stock enum and never calls native prepare (not installed)");
+ ck(DebugTrace.modes.size()==1&&DebugTrace.modes.get(0).equals("[0, 1280, 0, 0]"),"marker passthrough decision traced once (passthrough,mU,installed,site)");
+ flag.delete();DebugTrace.modes.clear();
  Owner o=new Owner();DisplayNative.status=0;
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_60fps,"declined install preserves stock Create");
+ ck(DisplayNative.prepares==1&&DisplayNative.lastArea==1&&DebugTrace.modes.size()==1&&DebugTrace.modes.get(0).equals("[1, 1280, 0, 0]"),
+ "no marker: 1280 split asks native for initial area 1 (declined here, so no screen event)");
  DisplayNative.status=1;
  Hook.probe=true; Hook.lifecycleRan=false; Owner probed=new Owner();
  ck(DipoDisplayBindings.create(probed,1)&&Hook.lifecycleRan,"OEM Create must not hold lifecycle lock");
  Hook.probe=false;
- ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps,
- "split create preserves stock enum for touch compatibility");
+ DebugTrace.modes.clear();
+ ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1920x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps&&DisplayNative.lastArea==1,
+ "split create is dynamic by default: first enum read promoted to 1920 (initial area 1), second read stays stock");
+ ck(DebugTrace.modes.size()==2&&DebugTrace.modes.get(0).equals("[1, 1280, 1, 0]")&&DebugTrace.modes.get(1).equals("[1, 1280, 1, 1]"),
+ "dynamic decision traced once in create and once in screen");
  ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"no global config or enum override outside Create scope");
  Owner nativeOwner=new Owner();nativeOwner.aj.w=1920;nativeOwner.aj.value=Screen.VideoStream_1920x720_60fps;
  ck(DipoDisplayBindings.create(nativeOwner,1),"full-width create installs native lease");
@@ -68,7 +86,7 @@ FILES={
  Hook.probeDelete=false; DisplayNative.before=0;
  ck("OK".equals(DipoDisplayBindings.delete(svc,2))&&Hook.deletes==2,"second Delete keeps stock call ordering");
  o.aj.value=Screen.VideoStream_1280x720_30fps;
- ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_30fps,"split 30fps stock enum is preserved");
+ ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1920x720_30fps&&Hook.legacy==Screen.VideoStream_1280x720_30fps,"split 30fps dynamic keeps the FPS variant on the 1920 enum");
  Hook.explode=true;try{DipoDisplayBindings.create(o,1);throw new AssertionError();}catch(Exception expected){}
  ck(DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"throwing original cannot leak create scope");Hook.explode=false;
  int count=Hook.creates;o.aj.value=Screen.VideoStream_CustomResolution;
@@ -89,10 +107,21 @@ FILES={
  delTicket.setAccessible(true);
  ck(delTicket.getLong(null)==-1L,"throwing original delete must clear deleteInFlightTicket");
  ck("OK".equals(DipoDisplayBindings.delete(svc2,2)),"subsequent delete succeeds after exception");
- DisplayNative.legacys=0;
+ DisplayNative.legacys=0;DisplayNative.prepares=0;DisplayNative.lastArea=-1;
  Owner splitNext=new Owner(); splitNext.aj.w=1280; splitNext.aj.value=Screen.VideoStream_1280x720_60fps;
- ck(DipoDisplayBindings.create(splitNext,1)&&DisplayNative.legacys==1,
-     "1920 -> delete -> 1280 split passthrough resets native dynamic_enabled via prepareLegacy");
+ ck(DipoDisplayBindings.create(splitNext,1)&&DisplayNative.legacys==0&&DisplayNative.prepares==1&&DisplayNative.lastArea==1&&Hook.main==Screen.VideoStream_1920x720_60fps,
+     "1920 -> delete -> 1280 split stays on the managed path (initial area 1, 1920 enum), no legacy reset");
+ // Marker present: the old stock passthrough, including prepareLegacy after an installed session.
+ flag.createNewFile();DisplayNative.prepares=0;DebugTrace.modes.clear();
+ Owner splitStock=new Owner();
+ ck(DipoDisplayBindings.create(splitStock,1)&&DisplayNative.legacys==1&&DisplayNative.prepares==0
+     &&Hook.main==Screen.VideoStream_1280x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps,
+     "marker: 1280 split passthrough resets native dynamic_enabled via prepareLegacy and keeps the stock enum");
+ ck(DebugTrace.modes.size()==1&&DebugTrace.modes.get(0).equals("[0, 1280, 1, 0]"),"marker passthrough traced once with installed=1");
+ Owner fullWithMarker=new Owner(); fullWithMarker.aj.w=1920; fullWithMarker.aj.value=Screen.VideoStream_1920x720_60fps;
+ ck(DipoDisplayBindings.create(fullWithMarker,1)&&DisplayNative.prepares==1&&DisplayNative.lastArea==0&&Hook.main==Screen.VideoStream_1920x720_60fps,
+     "marker only affects the OEM 1280 stream; 1920 stays dynamic (initial area 0)");
+ flag.delete();
  // Early-return Hook.original must not hold LOCK.
  Hook.probe=true; Hook.lifecycleRan=false;
  Owner earlySvc=new Owner(); f.set(earlySvc,null);
@@ -101,7 +130,7 @@ FILES={
  Hook.probeDelete=true; Hook.lifecycleRan=false;
  ck("OK".equals(DipoDisplayBindings.delete(new Service(),2))&&Hook.lifecycleRan,"early delete passthrough must not hold LOCK");
  Hook.probeDelete=false;
- System.out.println("PASS create boundaries: main-only enum/FPS, stock decline, unsafe abort, scoped cleanup, delete order");}}
+ System.out.println("PASS create boundaries: 1280 split dynamic by default (area 1, 1920 enum, FPS kept), marker passthrough, stock decline, unsafe abort, scoped cleanup, delete order");}}
 '''}
 with tempfile.TemporaryDirectory(prefix='gen5w-bindings-') as temp:
  directory=Path(temp);sources=[]

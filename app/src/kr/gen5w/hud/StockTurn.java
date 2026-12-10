@@ -214,6 +214,20 @@ public final class StockTurn {
         return k < 0 ? 0 : (k + 1) * 3;
     }
 
+    /**
+     * A phone keep-left/right fork (shape FORK_Y, direction 36 = left, 12 = right) may be upgraded to a map-derived turn
+     * only when the map's main exit leans to the same side by at least one direction step (12 degrees). Car log
+     * 2026-12-10 09:52: a keep-right fork whose two map branches were both within 12 degrees of straight was replaced
+     * by a straight arrow (direction 0), hiding the side the phone announced.
+     * @param baseDirection direction of the phone-derived fork frame (12 right, 36 left)
+     * @param mainExitAngleDeg map main exit angle relative to the approach, positive = right
+     */
+    public static boolean forkSideAgrees(int baseDirection, int mainExitAngleDeg) {
+        if (baseDirection > 0 && baseDirection < 24) return mainExitAngleDeg >= 12;
+        if (baseDirection > 24 && baseDirection < 48) return mainExitAngleDeg <= -12;
+        return true;
+    }
+
     /** Safe fallback when the phone omitted junction angles. */
     public static int maskForIcon(int icon) {
         switch (icon) {

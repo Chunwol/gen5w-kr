@@ -15,7 +15,6 @@ public final class CameraFrame {
 
     /** Idle (no camera) value of overSpeedAlarm in the stock frame. */
     public static final int OVERSPEED_IDLE = 3;
-    private static final int[] SAFETY_BY_SPDINFO = {1, 1, 2, 2, 3, 3, 4, 4};
 
     /** Fields to place into the trap frame; null from {@link #of} means "not a cluster camera". */
     public static final class Out {
@@ -33,25 +32,19 @@ public final class CameraFrame {
         @Override public int hashCode() { return ((speedInfoType * 31 + cameraSafetyAlert) * 31 + speedLimit) * 31 + overSpeedAlarm; }
     }
 
-    /** Odd speedInfoType (limit known) for the TP (type, sub); 0 when the record is not shown on the cluster. */
-    static int baseSpdInfo(int grp, int type, int sub) {
-        if (grp != 0) return 0;
-        switch (type) {
-            case 3: return 5;               // kind 19, icon 0x8f
-            case 1:
-                switch (sub) {
-                    case 0: return 1;       // kind 1, icon 0x8d
-                    case 1: return 3;       // kind 25, icon 0x88
-                    case 2: case 3: return 1; // section start/end: kind 4/5, icon 0x89/0x8a
-                    default: return 0;
-                }
-            case 14: return 7;              // kind 21, icon 0x87
-            case 20: return 1;              // kind 18, icon 0x8d
-            default: return 0;              // type 0 (kind 30) is dropped by CEHPath::SetCameraData
-        }
+    /** Start distance (m) of TP type 3 cameras. Car logs: the stock engine showed it at about 77-114 m (limit 50) and 65-125 m (limit 30). */
+    public static final int TYPE3_START_M = 100;
+    /** cameraSafetyAlert the stock engine sent for TP type 3 (spdInfo 5) in all 3 logged frames; type 1/20 sent 1. */
+    private static final int TYPE3_ALERT = 6;
+
+    /** Values the stock engine itself was seen sending on the car (2026-12-10 logs). Only these (type, sub) are overlaid:
+     * type 1/sub 0 and type 20 -> speedInfoType 1, alert 1; type 3 -> speedInfoType 5, alert 6.
+     * type 1 sub 1/2/3 and type 14 are not overlaid (no stock frame was observed for them); type 0 is dropped by the stock engine. */
+    private static boolean shown(int grp, int type, int sub) {
+        return grp == 0 && ((type == 1 && sub == 0) || type == 20 || type == 3);
     }
 
-    /** Distance (m) at which the stock item starts, by camera limit (UpdateDynamicGuideDist path A). */
+    /** Distance (m) at which the stock item starts, by camera limit (UpdateDynamicGuideDist path A; confirmed on the car for 41-60 km/h). */
     public static int startDistanceM(int limitKmh) {
         if (limitKmh <= 30) return 210;
         if (limitKmh <= 40) return 280;
@@ -65,6 +58,11 @@ public final class CameraFrame {
         return 830;
     }
 
+    /** Start distance for a given TP record. */
+    public static int startDistanceM(int type, int limitKmh) {
+        return type == 3 ? TYPE3_START_M : startDistanceM(limitKmh);
+    }
+
     /** Largest start distance of any limit: the search range. */
     public static final int MAX_START_DISTANCE_M = 830;
 
@@ -73,11 +71,11 @@ public final class CameraFrame {
      * @return frame values, or null when this camera is not shown or it is farther than the stock start distance
      */
     public static Out of(int grp, int type, int sub, int limitKmh, double distanceM, int speedKmh) {
-        int base = baseSpdInfo(grp, type, sub);
-        if (base == 0 || !(distanceM >= 0.0) || limitKmh < 0 || limitKmh > 255) return null;
-        if (distanceM >= startDistanceM(limitKmh)) return null;
-        int spd = limitKmh != 0 ? base : base + 1;
-        int over = (limitKmh != 0 && speedKmh > limitKmh) ? 1 : 0;
-        return new Out(spd, SAFETY_BY_SPDINFO[spd - 1], limitKmh, over);
+        if (!shown(grp, type, sub) || !(distanceM >= 0.0) || limitKmh <= 0 || limitKmh > 255) return null;
+        if (distanceM >= startDistanceM(type, limitKmh)) return null;
+        int spd = type == 3 ? 5 : 1;
+        int alert = type == 3 ? TYPE3_ALERT : 1;
+        int over = speedKmh > limitKmh ? 1 : 0;
+        return new Out(spd, alert, limitKmh, over);
     }
 }

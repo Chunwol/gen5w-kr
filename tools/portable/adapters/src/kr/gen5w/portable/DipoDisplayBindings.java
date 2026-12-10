@@ -74,24 +74,40 @@ public final class DipoDisplayBindings {
     return name.equals("VideoStream_1280x720_30fps") || name.equals("VideoStream_1280x720_60fps") ||
         name.equals("VideoStream_1920x720_30fps") || name.equals("VideoStream_1920x720_60fps");
   }
+  /** Root-owned marker directory; non-final only so host tests can point it at a fixture. */
+  private static File controlDirectory = new File("/data/nemesis");
   static boolean enabled(File directory) {
     return !new File(directory, "gen5wkr.ui-cp-display-off").exists() &&
         !new File(directory, "gen5w-hooks-off").exists();
+  }
+  /** Opt-in marker: restore the 0.3.117-0.3.124 stock passthrough for an OEM 1280
+   * split stream. One bounded stat; an absent, unreadable or failing marker means the
+   * default managed (dynamic) path, never passthrough.
+   */
+  static boolean stockSplit(File directory) {
+    try { return new File(directory, "gen5wkr.ui-cp-split-stock").exists(); }
+    catch (RuntimeException unreadable) { return false; }
   }
   public static boolean create(Object owner,int handle) throws Throwable {
     long ticket;
     int width = 0,height = 0;
     CreateScope scope;
-    // Split is stock 1280x720 and must not enter the native negotiation path.
+    // An OEM 1280 split stream takes the managed path by default (starts in area 1 on a
+    // 1920 coded stream, so closing the panel can maximise). Only the opt-in marker
+    // keeps the stock passthrough, which must not enter the native negotiation path.
     // Do this observation before taking LOCK so OEM create can re-enter lifecycle code.
     boolean splitPassthrough = false;
+    int splitWidth = 0;
     try {
       Object config = field(owner,"aj").get(owner);
       if (config != null && ((Number)call(config,"mU")).intValue() == 1280
-          && supported(call(config,"mW"))) splitPassthrough = true;
+          && supported(call(config,"mW")) && stockSplit(controlDirectory)) {
+        splitPassthrough = true; splitWidth = 1280;
+      }
     } catch (Exception ignored) { }
     if (splitPassthrough) {
       synchronized (LOCK) {
+        DebugTrace.event("cp.display.mode", 0, splitWidth, installed ? 1 : 0, 0);
         if (unsafe || createScope.get() != null) return false;
         if (installed) {
           UiSession old = current.get();
@@ -122,7 +138,7 @@ public final class DipoDisplayBindings {
     ticket = -1L;
     synchronized (LOCK) {
       if (unsafe || createScope.get() != null) return false;
-      if (!installed && !enabled(new File("/data/nemesis"))) {
+      if (!installed && !enabled(controlDirectory)) {
         logInfo("create dec=3 off=1");
         DebugTrace.event("cp.display.skip", 3);
         passthrough = true;
@@ -156,6 +172,8 @@ public final class DipoDisplayBindings {
             passthrough = true;
           } else {
             int status;
+            logInfo("create mode=dynamic w=" + width + " installed=" + (installed ? 1 : 0));
+            DebugTrace.event("cp.display.mode", 1, width, installed ? 1 : 0, 0);
             try { status = ((Number)nativeCall("prepare",new Class<?>[]{Integer.TYPE},width == 1280 ? 1 : 0)).intValue(); }
             catch (Exception failure) {
               unsafe = true;
@@ -207,12 +225,13 @@ public final class DipoDisplayBindings {
   public static Object screen(Object config,Object stock) {
     CreateScope scope = createScope.get();
     if (scope == null || scope.config != config || scope.reads++ != 0 || !supported(stock)) return stock;
+    // A create scope exists only for a managed (dynamic) create, so a 1280 request is
+    // promoted to the 1920 coded stream like a 1920 one; the opt-in stock-split marker
+    // never opens a scope and therefore keeps the stock enum.
     try {
       int requested = ((Number)call(config,"mU")).intValue();
-      if (requested == 1280) {
-        logInfo("screen stock split enum=" + enumName(stock));
-        return stock;
-      }
+      logInfo("screen mode=dynamic w=" + requested + " stock=" + enumName(stock));
+      DebugTrace.event("cp.display.mode", 1, requested, installed ? 1 : 0, 1);
     } catch (Exception ignored) { return stock; }
     return Enum.valueOf((Class)stock.getClass(),enumName(stock).endsWith("30fps") ?
         "VideoStream_1920x720_30fps" : "VideoStream_1920x720_60fps");

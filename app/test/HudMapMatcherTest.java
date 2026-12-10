@@ -118,10 +118,13 @@ public class HudMapMatcherTest {
                 "rotary exit 2 + 0x60 selects North (0, tunnel): " + rr2.diagnostic);
         check("시청사거리".equals(rr1.stockLabel), "stock intersection is distinct from the exit road");
         check("남산터널".equals(rr2.stockLabel), "tunnel attribute and facility name take precedence");
-        check("시청사거리".equals(HudMapMatcher.displayLabel("광화문 방면", rr1.stockLabel, true)),
-                "confirmed name supersedes phone signpost text");
-        check(HudMapMatcher.displayLabel("광화문 방면", "", true).isEmpty(),
-                "unknown feature never emits a signpost as its name");
+        check("광화문 방면".equals(HudMapMatcher.displayLabel("광화문 방면", rr1.stockLabel, true)),
+                "phone signpost text wins over the map intersection name");
+        check("시청사거리".equals(HudMapMatcher.displayLabel("좌회전", rr1.stockLabel, true))
+                && "시청사거리".equals(HudMapMatcher.displayLabel("", rr1.stockLabel, true)),
+                "bare maneuver word or empty phone text falls back to the confirmed map name");
+        check(HudMapMatcher.displayLabel("직진", null, true).isEmpty(),
+                "bare maneuver word without a map name stays empty");
         check("테헤란로".equals(HudMapMatcher.displayLabel("테헤란로", "", false)),
                 "disabling stock matching preserves phone labels");
         byte[] original = kr.gen5w.hud.TurnFrame.encode(new int[]{0x42, 0x46, 0x41}, "광화문 방면");

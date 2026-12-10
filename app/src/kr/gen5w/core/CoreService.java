@@ -1217,11 +1217,18 @@ public final class CoreService extends Service {
         boolean appliedSide = mapMatchEnabled && res.confident && !phoneHasAngles && res.sideStreetMask != 0;
         boolean appliedDir = mapMatchEnabled && res.confident && !phoneHasExitAngle
                 && res.directionType >= 0 && res.directionType < 48;
+        boolean forkKept = base.displayType == StockTurn.DISPLAY_FORK_Y && res.confident
+                && !StockTurn.forkSideAgrees(base.directionType, res.mainExitAngleDeg);
+        if (forkKept) {
+            appliedSide = false;
+            appliedDir = false;
+            writeDebugLog("MAPMATCH[" + tag + "]: fork_side_kept baseDir=" + base.directionType + " mainRel=" + res.mainExitAngleDeg);
+        }
         int outDisplayType = (base.displayType == StockTurn.DISPLAY_FORK_Y && appliedSide)
                 ? StockTurn.DISPLAY_TURN : base.displayType;
         int outMask = appliedSide ? res.sideStreetMask : base.sideStreet;
         int outDir = appliedDir ? res.directionType : base.directionType;
-        lastMapMatchedLanes = (mapMatchEnabled && hafLaneEnabled && res.confident && res.synthesizedLanes != null)
+        lastMapMatchedLanes = (mapMatchEnabled && hafLaneEnabled && res.confident && !forkKept && res.synthesizedLanes != null)
                 ? res.synthesizedLanes : null;
         if (!res.confident) writeDebugLog("MAPMATCH[" + tag + "]: reject=" + res.diagnostic);
         if (pose != null && (lastMapMatchLogMs < 0L || t - lastMapMatchLogMs >= 1000L)) {
@@ -1234,6 +1241,7 @@ public final class CoreService extends Service {
                     + " matchMask=0x" + Integer.toHexString(res.sideStreetMask)
                     + " baseDir=" + base.directionType
                     + " matchDir=" + res.directionType
+                    + " label=" + res.stockLabel
                     + " " + res.diagnostic);
         }
         if (!appliedSide && !appliedDir) return base;

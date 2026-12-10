@@ -211,9 +211,16 @@ public final class HudMapMatcher {
                 label, spokes.roundabout, exitTun);
     }
 
+    /** Name shown with a turn. The phone's own signpost text ("신천동, 광명", "OO 방면") is what the driver reads on the
+     * road, so it wins; the map's intersection name is only used when the phone gave nothing or only a bare
+     * maneuver word. With stock matching off the phone text is passed through unchanged. */
     public static String displayLabel(String phoneLabel, String stockLabel, boolean stockEnabled) {
-        if (stockEnabled) return stockLabel == null ? "" : stockLabel;
-        return phoneLabel == null ? "" : phoneLabel;
+        if (!stockEnabled) return phoneLabel == null ? "" : phoneLabel;
+        String phone = phoneLabel == null ? "" : phoneLabel.trim();
+        boolean bare = phone.isEmpty() || phone.equals("직진") || phone.equals("좌회전")
+                || phone.equals("우회전") || phone.equals("유턴");
+        if (!bare) return phoneLabel;
+        return stockLabel == null ? "" : stockLabel;
     }
 
     private static String usableRoadName(String text) {

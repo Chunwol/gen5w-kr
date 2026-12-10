@@ -126,6 +126,13 @@ public final class StockTurnTest {
         StockTurn.Frame srFrame = StockTurn.build(slightR, 0x90, 250, false);
         check("type 50 is ordinary turn not rotary", StockTurn.DISPLAY_TURN, srFrame.displayType);
 
+        // Keep-right/left fork keeps its side unless the map main exit leans the same way by >= 12 degrees.
+        check("right fork, map main exit +8 keeps the fork", !StockTurn.forkSideAgrees(12, 8));
+        check("right fork, map main exit -6 keeps the fork", !StockTurn.forkSideAgrees(12, -6));
+        check("right fork, map main exit +30 may upgrade", StockTurn.forkSideAgrees(12, 30));
+        check("left fork, map main exit -6 keeps the fork", !StockTurn.forkSideAgrees(36, -6));
+        check("left fork, map main exit +8 keeps the fork", !StockTurn.forkSideAgrees(36, 8));
+        check("left fork, map main exit -87 may upgrade", StockTurn.forkSideAgrees(36, -87));
         // Tunnel text never becomes the underpass glyph 0x5b (stock: 0x5b -> 0x2e underpass); the tunnel glyph is 0xb0.
         Maneuver tunnel = new Maneuver(); tunnel.type = 3; tunnel.drivingSide = 0; tunnel.junctionType = 0; tunnel.afterRoad = "남산1호터널";
         int tunnelIcon = ClusterIcon.of(tunnel);

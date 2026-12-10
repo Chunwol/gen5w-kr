@@ -45,6 +45,11 @@ public final class NaviAdapters {
   // Safety-camera lease from the core (see CameraFrame): speedInfoType, cameraSafetyAlert, speedLimit, overSpeed.
   private static long cameraAtMs;
   private static int[] cameraValues;
+  // The stock engine ended its own camera frame (alert -> idle) while our lease was still valid: the car has passed
+  // the camera (car log: stock clears at 0-15 m, no hold). The lease is dropped and the same values are not re-armed
+  // until the core clears or sends different values.
+  private static int[] cameraSuppressed;
+  private static boolean lastStockHadCamera;
   private static int lastTrapEmittedCamSig;
   private static Object lastTrapStockCopy;
   private static int lastTrapStockBar = Integer.MIN_VALUE;
@@ -203,6 +208,9 @@ public final class NaviAdapters {
       if (cameraAtMs > 0L && sentAtMs < cameraAtMs) return;
       int[] next = !active || spd < 1 || spd > 8 || alert < 0 || limit < 0 || limit > 255 || over < 0 || over > 1
           ? null : new int[] {spd, alert, limit, over};
+      if (next == null) cameraSuppressed = null;
+      else if (cameraSuppressed != null && java.util.Arrays.equals(next, cameraSuppressed)) next = null;
+      else cameraSuppressed = null;
       changed = !java.util.Arrays.equals(next, cameraValues);
       cameraValues = next;
       cameraAtMs = sentAtMs;
@@ -553,7 +561,15 @@ public final class NaviAdapters {
         bar.setInt(outCopy, outBar);
         lastTrapEmittedBar = outBar;
         int[] cam;
-        synchronized (STATE_LOCK) { cam = freshCameraLocked(); }
+        boolean stockHasCamera = trapInt(info, "cameraSafetyAlert") != 0 || trapInt(info, "speedInfoType") != 0;
+        synchronized (STATE_LOCK) {
+          if (lastStockHadCamera && !stockHasCamera && cameraValues != null) {
+            cameraSuppressed = cameraValues;
+            cameraValues = null;
+          }
+          lastStockHadCamera = stockHasCamera;
+          cam = freshCameraLocked();
+        }
         lastTrapEmittedCamSig = applyCamera(outCopy, stockCopy, cam);
         rawLog("updateTBTTrapInfoNew", info);
         if (outBar != stockBar) trapLog("OURS trapBar", outBar, stockBar);
