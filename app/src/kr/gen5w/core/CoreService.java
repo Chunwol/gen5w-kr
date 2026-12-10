@@ -1201,24 +1201,12 @@ public final class CoreService extends Service {
         if (nameEligible && res.confident) matchedStockLabel = res.stockLabel;
         if (!geometryEligible) { lastMapMatchedLanes = null; return base; }
         if (underpassType) {
-            if (mapMatchEnabled && res.confident && res.exitTunnel) {
-                writeDebugLog("MAPMATCH[" + tag + "]: tunnel_upgrade " + res.diagnostic);
-                lastMapMatchedLanes = null;
-                return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.TUNNEL), 0, 0, StockTurn.COMBI_NONE, true);
-            }
+            // The map may say the exit is a tunnel, but no stock evidence names a tunnel glyph: 0xb0, which
+            // 0.3.123-0.3.126 drew here and for straight tunnel mouths, is the FERRY glyph (the car showed a
+            // boat, 2026-12-10). The phone's own underpass icon stays.
             lastMapMatchedLanes = null;
             if (!res.confident) writeDebugLog("MAPMATCH[" + tag + "]: reject=" + res.diagnostic);
             return base;
-        }
-        // A straight instruction whose point is the mouth of a tunnel on the map: draw the stock
-        // tunnel icon (0xb0, SetCaseTunnelToll keeps the far icon) just as the underpass branch
-        // above does. The phone apps often announce a tunnel entrance as a plain "straight".
-        if (mapMatchEnabled && res.confident && res.exitTunnel && junctionType
-                && (displayIcon == 0x41 || displayIcon == 0xac)
-                && Math.abs(res.mainExitAngleDeg) <= 25) {
-            writeDebugLog("MAPMATCH[" + tag + "]: tunnel_entrance " + res.diagnostic);
-            lastMapMatchedLanes = null;
-            return new StockTurn.Frame(TurnFrame.tbtDisplayType(ClusterIcon.TUNNEL), 0, 0, StockTurn.COMBI_NONE, true);
         }
         boolean phoneHasAngles = maneuver != null && maneuver.hasJunctionElementAngles
                 && maneuver.junctionElementAngles != null && maneuver.junctionElementAngles.length > 0;

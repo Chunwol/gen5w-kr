@@ -12,7 +12,9 @@ public final class ClusterIcon {
     public static final int UNDERPASS_SIDE_L = 0x55, UNDERPASS_SIDE_R = 0x54;
     public static final int IC_ENTER_C = 0xa0, IC_ENTER_R = 0xa1, IC_ENTER_L = 0xa2;
     public static final int IC_EXIT_C = 0xa3, IC_EXIT_R = 0xa4, IC_EXIT_L = 0xa5;
-    public static final int TOLL = 0xb2, REST_AREA = 0xb7, TUNNEL = 0xb0;
+    /** 0xb0 is the stock FERRY glyph (iAP2 maneuver 15). The 0.3.123-0.3.126 builds called it TUNNEL and drew it
+     * for tunnel mouths; the car showed a boat there (2026-12-10). No stock evidence names a tunnel glyph. */
+    public static final int TOLL = 0xb2, REST_AREA = 0xb7, FERRY = 0xb0;
 
     private ClusterIcon() {}
 
@@ -192,15 +194,16 @@ public final class ClusterIcon {
         return hasAny(text, "터널", "tunnel");
     }
 
-    /** Icons that may announce a tunnel mouth: straight, slight, keep and the phone's own tunnel icon (0xb0).
-     * A highway exit/entry, turn, fork, rotary or U-turn whose sign text names a tunnel ("OO터널·OO IC 방면")
-     * is a direction sign, not a tunnel entrance; stock never reads text (SetCaseTunnelToll keys on the
-     * route engine's tunnel guidance id only). */
+    /** Icons that may announce a tunnel mouth: straight, slight and keep. A highway exit/entry, turn, fork,
+     * rotary, U-turn or ferry whose sign text names a tunnel ("OO터널·OO IC 방면") is a direction sign, not a
+     * tunnel entrance; stock never reads text (SetCaseTunnelToll keys on the route engine's tunnel guidance
+     * id only). */
     public static boolean tunnelEntranceIcon(int icon) {
-        return icon == 0x41 || icon == 0xac || icon == 0x42 || icon == 0x47 || icon == 0x90 || icon == 0x91 || icon == TUNNEL;
+        return icon == 0x41 || icon == 0xac || icon == 0x42 || icon == 0x47 || icon == 0x90 || icon == 0x91;
     }
 
-    /** Tunnel-ahead request (separate tunnel indicator and tunnel frame): text names a tunnel AND the maneuver can be one. */
+    /** Tunnel-ahead request for the separate tunnel indicator (PE_00) only; it never changes the turn icon.
+     * Text names a tunnel AND the maneuver can be one. */
     public static boolean tunnelAhead(int icon, String road, String desc) {
         return tunnelEntranceIcon(icon) && isTunnelText(road, desc);
     }

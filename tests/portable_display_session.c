@@ -182,6 +182,39 @@ int main(void) {
     assert(!dp_session_label(&owner,0x7777,&first,215000));
     assert(owner.state.phase==DP_FAILED);
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* SETUP before /info with a bound Surface: frames are skipped only until the transition deadline, so a
+     * display UUID that never arrives ends in stock frames, not in a black screen for ever. */
+    assert(dp_session_created(&owner,&a)==8);
+    assert(dp_session_surface(&owner,0x9005,8,300000,&old_window) && old_window==0x9004);
+    assert(dp_session_begin(&owner,&a,1,300100));
+    assert(owner.suspended && !owner.uuid && owner.window==0x9005);
+    pthread_mutex_lock(&owner.mutex);
+    assert(dp_session_uuid_wait_ok_locked(&owner,304999));     /* inside 300100 + 5000 */
+    assert(owner.state.phase==DP_WAITING);
+    assert(!dp_session_uuid_wait_ok_locked(&owner,305100));    /* deadline reached: render stock frames */
+    assert(owner.state.phase==DP_FAILED);
+    assert(!dp_session_uuid_wait_ok_locked(&owner,305200));    /* and it stays given up */
+    pthread_mutex_unlock(&owner.mutex);
+    assert(dp_session_before_delete(&owner) && a.references==1);
+    /* The UUID arrives in time: the session resumes with a fresh deadline and nothing times out meanwhile. */
+    assert(dp_session_created(&owner,&b)==9);
+    assert(dp_session_surface(&owner,0x9006,9,310000,&old_window) && old_window==0x9005);
+    assert(dp_session_begin(&owner,&b,1,310100) && owner.suspended);
+    assert(dp_session_uuid(&owner,&uuid,313000) && !owner.suspended && uuid.references==2);
+    pthread_mutex_lock(&owner.mutex);
+    assert(dp_session_uuid_wait_ok_locked(&owner,317999));     /* no longer suspended: not this gate's business */
+    assert(owner.state.deadline==318000 && owner.state.phase==DP_WAITING);
+    pthread_mutex_unlock(&owner.mutex);
+    assert(dp_session_before_delete(&owner) && b.references==1 && uuid.references==1);
+    /* A hidden Activity (no Surface) is a lifecycle pause: it never times out, however long it lasts. */
+    assert(dp_session_created(&owner,&a)==10);
+    assert(dp_session_surface(&owner,0,10,320000,&old_window) && old_window==0x9006);
+    assert(dp_session_begin(&owner,&a,1,320100) && owner.suspended && !owner.window);
+    pthread_mutex_lock(&owner.mutex);
+    assert(dp_session_uuid_wait_ok_locked(&owner,900000));
+    assert(owner.state.phase==DP_WAITING);
+    pthread_mutex_unlock(&owner.mutex);
+    assert(dp_session_before_delete(&owner) && a.references==1);
     assert(releases>=8);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
     return 0;

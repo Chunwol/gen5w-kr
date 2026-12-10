@@ -59,6 +59,13 @@ int dp_session_uuid(DPSession *s,DPRef uuid,uint64_t now) {
     return 1;
 }
 
+int dp_session_uuid_wait_ok_locked(DPSession *s,uint64_t now) {
+    /* A hidden Activity (no bound Surface) is a lifecycle pause, not a failed phone: it never times out here. */
+    if (!s->negotiated || !s->suspended || !s->window || s->uuid) return 1;
+    if (s->state.phase!=DP_WAITING && s->state.phase!=DP_COMMITTED) return 0;
+    return now!=UINT64_MAX && dp_tick(&s->state,s->generation,now);
+}
+
 int dp_session_begin(DPSession *s,DPRef session,int area,uint64_t now) {
     int ok=0;
     if (!s || !s->initialized || !session || (area!=0 && area!=1)) return 0;

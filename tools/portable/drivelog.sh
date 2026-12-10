@@ -3,7 +3,8 @@
 # While a verified removable USB is mounted at /storage/usb0 this records, on
 # that USB only, under GEN5W-DRIVELOG/:
 #   drive-NN.log  numeric Gen5wDrive records (HUD, ownership, connection events)
-#   wire-NN.log   a short, unfiltered log of the wireless/projection/navigation tags
+#   wire-NN.log   the wireless/projection/navigation tags, minus periodic bookkeeping (see DL_WIRE_SEGMENTS)
+#   pin-NN.log    CarPlay display/negotiation and connection lines, kept apart so they outlive the wire ring
 # Nothing is written to internal storage. A USB with GEN5W-LOG-OFF (or the older
 # GEN5W-DEBUG-OFF) in its root is never written. The detailed full log is the
 # separate debug switch in the in-car UI (debug.sh).
@@ -25,8 +26,16 @@ DF=${DL_DF:-df}
 AM=${DL_AM:-am}
 NEMDIR=${IT_DATA:-/data}/nemesis
 DL_DIR=GEN5W-DRIVELOG
-# 32 x 1 MB is about 90 minutes of the busiest drive (the 2026-12-10 drive wrote ~1.4 MB per 5 minutes).
+# The 2026-12-10 18:42-19:16 drive wrote 278,495 lines / 33.3 MB, so 32 x 1 MB held only 33 minutes
+# (the 0.3.126 note that said "about 90 minutes" was wrong). Iap2SendNotiThread bookkeeping (33 %),
+# SplitScreenViewConnectivity/isSSOsdShowig polling (20 %), Bluetooth debug twins (12 %) and Iap2Service
+# transportSendData / audio-thread lines filled the ring. The drops below keep 11.1 MB of those 33.3 MB
+# (same drive replayed through the same rules), i.e. about 100 minutes for 32 segments.
 DL_WIRE_SEGMENTS=32
+# Session-start and display evidence goes to its own small ring (pin-NN.log) so the CarPlay/SETUP lines
+# written once per connection are not rotated out of the wire ring minutes later. The same 2026-12-10 drive
+# would have put about 150 KB per 33 minutes there, so 2 segments hold several hours of driving.
+DL_PIN_SEGMENTS=2
 # A full STOCK updateTBTTrapInfoNew line is about 480 characters; 300 cut off speedLimitType/Unit, warningZone*
 # and tollGate* in the 2026-12-10 logs.
 DL_WIRE_LINE=700
@@ -219,10 +228,16 @@ while :; do
         dl_snapshot "$DL_DIR/aa-diag-latest.txt" || dl_note 'snapshot skipped (non-fatal)'
         dl_ring_open drive "$DL_SEGMENTS" || exit 2
         dl_ring_open wire "$DL_WIRE_SEGMENTS" || exit 2
+        dl_ring_open pin "$DL_PIN_SEGMENTS" || exit 2
         _dl_free=$(DL_DF="$DF" dl_free_kb "$_dl_path" "$_dl_source") || exit 3
         [ "$_dl_free" -ge "$DL_MIN_FREE_KB" ] || exit 3
         print -r -- 'drive-log: recording'
         dl_toast 'USB에 주행 로그 기록 중 (끄기: USB에 GEN5W-LOG-OFF 파일)'
+        # Marks where one recording starts, in both rings, so a reader can tell which lines belong to which boot.
+        _dl_marker="-- drive-log start uptime_ms=$_dl_start_uptime $(date '+%m-%d %H:%M:%S' 2>/dev/null)"
+        dl_ring_write pin "$_dl_marker" || exit 4
+        dl_ring_write wire "$_dl_marker" || exit 4
+        _dl_pin_last=
         _dl_lines=0 _dl_checked=${_dl_start_uptime%???}
         # DL_FILTER is split into arguments; never glob-expand its '*:S'.
         set -f
@@ -254,6 +269,30 @@ while :; do
                             *'/ModeManagerService('*split_screen_status*|*'/ModeManagerService('*'splitscreen status'*|*'/ModeManagerService('*changeMode*|*'/ModeManagerService('*ChangeMode*|*'/ModeManagerService('*notifyModeChanged*|*'/ModeManagerService('*'mode change'*|*'/ModeManagerService('*setMode*|*'W/ModeManagerService('*|*'E/ModeManagerService('*) ;;
                             *'/ModeManagerService('*getTopPackageName*|*'/ModeManagerService('*getCurrentMode*|*'/ModeManagerService('*getTopActivity*) continue;;
                             *'/ModeManagerService('*) continue;;
+                        esac
+                        # Bookkeeping that filled the ring in 33 minutes (see DL_WIRE_SEGMENTS). Every pattern
+                        # below was counted in the 2026-12-10 drive; nothing in it carried a decision.
+                        case "$_dl_line" in
+                            *'/Iap2SendNotiThread('*) case "$_dl_line" in *notiType*) ;; *) continue;; esac;;
+                            *'/SplitScreen('*) case "$_dl_line" in *SplitScreenViewConnectivity*|*isSSOsdShowig*) continue;; esac;;
+                            *'/Iap2Service('*) case "$_dl_line" in *transportSendData*) continue;; esac;;
+                            *'/TccCarPlay('*) case "$_dl_line" in *AudioTinyALSA*) continue;; esac;;
+                            *' D/BTCMStateMachine('*|*' V/BTCMStateMachine('*|*' D/BTCMService('*|*' V/BTCMService('*) continue;;
+                            *' D/HfDeviceService('*|*' V/HfDeviceService('*|*' D/BluetoothHfDevice('*|*' V/BluetoothHfDevice('*) continue;;
+                            *' D/BluetoothA2dp('*|*' V/BluetoothA2dp('*) continue;;
+                        esac
+                        # Session-start evidence also goes to the small pin ring, which the wire ring's churn
+                        # cannot rotate away (the 2026-12-10 ring began 4 minutes after the CarPlay session did).
+                        case "$_dl_line" in
+                            *'Gen5wTrace code=cp.display.state '*)
+                                # One line per second while nothing changes: keep only the changes.
+                                _dl_pin_vals=${_dl_line##*values=}
+                                if [ "$_dl_pin_vals" != "$_dl_pin_last" ]; then
+                                    _dl_pin_last=$_dl_pin_vals
+                                    dl_ring_write pin "${_dl_line:0:$DL_WIRE_LINE}" || exit 4
+                                fi;;
+                            *'/Gen5wDisplay('*|*'Gen5wTrace code=cp.'*|*'/Gen5wWireless('*|*'/CarPlayService('*|*'/AAProjection('*|*'/Gen5wPortable('*|*'/Gen5wCore('*)
+                                dl_ring_write pin "${_dl_line:0:$DL_WIRE_LINE}" || exit 4;;
                         esac
                         dl_ring_write wire "${_dl_line:0:$DL_WIRE_LINE}" || exit 4;;
                 esac

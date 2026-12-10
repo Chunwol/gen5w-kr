@@ -1,6 +1,7 @@
 import kr.gen5w.hud.ClusterIcon;
 import kr.gen5w.hud.Maneuver;
 import kr.gen5w.hud.StockTurn;
+import kr.gen5w.hud.TurnFrame;
 
 public final class StockTurnTest {
     private static void check(String n, int e, int a) {
@@ -133,14 +134,24 @@ public final class StockTurnTest {
         check("left fork, map main exit -6 keeps the fork", !StockTurn.forkSideAgrees(36, -6));
         check("left fork, map main exit +8 keeps the fork", !StockTurn.forkSideAgrees(36, 8));
         check("left fork, map main exit -87 may upgrade", StockTurn.forkSideAgrees(36, -87));
-        // Tunnel text never becomes the underpass glyph 0x5b (stock: 0x5b -> 0x2e underpass); the tunnel glyph is 0xb0.
+        // Tunnel text never becomes the underpass glyph 0x5b (stock: 0x5b -> 0x2e underpass) and never a synthesized
+        // 0xb0: 0xb0 is the stock FERRY glyph (0.3.123-0.3.126 drew it for tunnels and the car showed a boat).
         Maneuver tunnel = new Maneuver(); tunnel.type = 3; tunnel.drivingSide = 0; tunnel.junctionType = 0; tunnel.afterRoad = "남산1호터널";
         int tunnelIcon = ClusterIcon.of(tunnel);
         check("tunnel text keeps the plain icon, not 0x5b", tunnelIcon != ClusterIcon.UNDERPASS_ENTRY_LC);
+        check("tunnel text keeps the plain icon, not the ferry glyph", tunnelIcon != ClusterIcon.FERRY);
+        StockTurn.Frame tunnelFar = StockTurn.build(tunnel, tunnelIcon, 700, false);
         StockTurn.Frame tunnelNear = StockTurn.build(tunnel, tunnelIcon, 150, false);
-        check("tunnel near uses tunnel glyph 0xb0", ClusterIcon.TUNNEL, tunnelNear.displayType);
-        check("tunnel near sideStreet 0", 0, tunnelNear.sideStreet);
-        check("tunnel near dir 0", 0, tunnelNear.directionType);
+        check("tunnel far frame is the phone's own icon", TurnFrame.tbtDisplayType(tunnelIcon), tunnelFar.displayType);
+        check("tunnel near frame is never the ferry glyph", tunnelNear.displayType != TurnFrame.tbtDisplayType(ClusterIcon.FERRY));
+        Maneuver plainStraight = new Maneuver(); plainStraight.type = 3; plainStraight.drivingSide = 0; plainStraight.junctionType = 0;
+        check("tunnel near frame equals the same turn without tunnel text",
+                StockTurn.build(plainStraight, tunnelIcon, 150, false).displayType, tunnelNear.displayType);
+        check("a phone ferry maneuver (iAP2 15) still draws the ferry glyph, as stock does",
+                ClusterIcon.FERRY, StockTurn.build(null, ClusterIcon.FERRY, 150, false).displayType);
+        check("the separate tunnel indicator still follows the text on a straight icon",
+                ClusterIcon.tunnelAhead(0x41, "남산1호터널", null));
+        check("the ferry icon never raises the tunnel indicator", !ClusterIcon.tunnelAhead(ClusterIcon.FERRY, "남산1호터널", null));
         check("toll keeps 0xb2", ClusterIcon.TOLL, StockTurn.build(null, ClusterIcon.TOLL, 150, false).displayType);
         check("dest keeps 0x70", 0x70, StockTurn.build(null, 0x70, 50, false).displayType);
 

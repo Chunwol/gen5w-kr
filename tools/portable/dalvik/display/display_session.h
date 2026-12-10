@@ -49,6 +49,11 @@ uint64_t dp_session_created(DPSession *,DPRef valid_callback_session);
 /* SETUP may precede the display /info query. Accept the feature first, but
  * keep presentation suspended until the verified UUID is advertised. */
 int dp_session_uuid(DPSession *,DPRef uuid,uint64_t now);
+/* Caller holds the session mutex. A negotiated session that is suspended only for want of the display UUID
+ * (its Surface is bound) is waiting for /info, and that wait is bounded by the transition deadline: returns 0
+ * once it ran out (the state is then FAILED and frames must be rendered stock), 1 while frames are still
+ * skipped for it, and 1 for every other suspension (no Surface is a lifecycle pause, never a failure). */
+int dp_session_uuid_wait_ok_locked(DPSession *,uint64_t now);
 int dp_session_begin(DPSession *,DPRef session,int initial_area,uint64_t now);
 /* Partial native teardown does not call detach. Full teardown may detach while
  * SendCommand owns a lease: it must NOT wait on the sender/Java coordinator. */

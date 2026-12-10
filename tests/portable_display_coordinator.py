@@ -80,6 +80,23 @@ public final class CoordinatorTest {
   heal.s[0]=heal.s[6]=5;heal.s[2]=2;
   ck(!f.touch(10,20,true),"new session cannot inherit cached presentation before its managed observation");
   f.update(1280,720,12);ck(back.recoveries==1&&f.isDynamicManaged(),"a genuinely new session can restore dynamic management");
+  // Negotiated, usable header, phase stays "waiting" (native suspended without a UUID, or no frames to tick
+  // the 5 s deadline): press events must not be consumed for ever.
+  Native stuck=new Native();View stuckView=new View();stuck.s[2]=1;
+  DipoDisplayCoordinator g=new DipoDisplayCoordinator(stuck,stuckView,service);g.surface(new Object());
+  g.update(1280,720,1000);ck(g.isDynamicManaged()&&stuckView.errors==0,"a fresh waiting header starts managed");
+  g.update(1280,720,1000+DipoDisplayCoordinator.WAIT_LIMIT_MS-1);
+  ck(g.isDynamicManaged()&&stuckView.errors==0,"waiting inside the limit keeps managed control");
+  g.update(1280,720,1000+DipoDisplayCoordinator.WAIT_LIMIT_MS);
+  ck(!g.isDynamicManaged()&&stuckView.errors==1,"a header that never commits stops managed control and reports failure");
+  Native fresh=new Native();View freshView=new View();fresh.s[2]=1;
+  DipoDisplayCoordinator h=new DipoDisplayCoordinator(fresh,freshView,service);h.surface(new Object());
+  h.update(1280,720,1000);fresh.s[1]=fresh.s[7]=2;h.update(1280,720,1000+DipoDisplayCoordinator.WAIT_LIMIT_MS);
+  ck(h.isDynamicManaged()&&freshView.errors==0,"a new transition serial restarts the wait");
+  Native idle=new Native();View idleView=new View();idle.s[2]=1;
+  DipoDisplayCoordinator k=new DipoDisplayCoordinator(idle,idleView,service);k.surface(new Object());
+  k.update(1280,720,1000);k.pause();k.update(1280,720,1000+3*DipoDisplayCoordinator.WAIT_LIMIT_MS);
+  ck(idleView.errors==0,"a hidden presentation is a lifecycle pause, not a failed wait");
   System.out.println("PASS managed INFO: pending header layout, measured ack, touch gate, lift/retry, Surface epoch, pause, failure");
  }
 }

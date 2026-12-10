@@ -75,7 +75,10 @@ def test_drive_log_captures_projection_tags_without_sed_or_fatal_snapshot():
         assert tag in source
     for command in ('iptables -S', 'ip addr', 'dumpsys wifi'):
         assert command in source
-    assert 'sed ' not in source and '| sed' not in source, 'V039 toolbox lacks sed'
+    # The command, not the substring: "gen5w_elapsed " ends in "sed " and failed this check from 0.3.119 on.
+    import re
+    code = '\n'.join(line for line in source.splitlines() if not line.lstrip().startswith('#'))
+    assert not re.search(r'(^|[\s|;&(`])sed(\s|$)', code), 'V039 toolbox lacks sed'
     assert 'dl_snapshot' in source and 'exit 2' not in source.split('dl_snapshot "$DL_DIR', 1)[1].splitlines()[0]
 
 

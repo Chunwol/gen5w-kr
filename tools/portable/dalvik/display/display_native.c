@@ -16,6 +16,11 @@ static pthread_mutex_t records_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t log_mutex=PTHREAD_MUTEX_INITIALIZER;
 static unsigned log_srv_count,log_setup_count,log_video_count,log_render_count,log_cmd_count;
 static unsigned log_mismatch_logged;
+/* Negotiation evidence. The 2026-12-10 car drive spent the per-process caps (16 / 32) on stream SETUPs and
+ * /info replays, so the SETUP that decides viewAreas never reached the log. Each CarPlay session now gets
+ * its own budgets (log_new_session), and one hard per-process ceiling bounds the total. */
+static unsigned log_neg_count,log_info_count,log_total;
+#define DP_LOG_TOTAL_CAP 768u
 static int last_video_valid,last_video_parsed,last_video_accepted;
 static DPGeometry last_video_g;
 static int last_render_mode=-1;
@@ -29,6 +34,19 @@ static __attribute__((format(printf,1,2))) void dp_log_info(const char *fmt,...)
     va_list args;va_start(args,fmt);
     ((LogV)(uintptr_t)native->system_exports[2])(4,"Gen5wDisplay",fmt,args);
     va_end(args);
+}
+/* One line from a per-session budget and from the per-process ceiling. */
+static int log_take(unsigned *counter,unsigned cap) {
+    int ok=0;
+    pthread_mutex_lock(&log_mutex);
+    if (*counter<cap && log_total<DP_LOG_TOTAL_CAP) {(*counter)++;log_total++;ok=1;}
+    pthread_mutex_unlock(&log_mutex);
+    return ok;
+}
+static void log_new_session(void) {
+    pthread_mutex_lock(&log_mutex);
+    log_srv_count=log_setup_count=log_neg_count=log_info_count=log_video_count=log_render_count=0;
+    pthread_mutex_unlock(&log_mutex);
 }
 static int records_empty(void) {
     int empty=1;
@@ -87,6 +105,19 @@ static int equal_key(DPRef key,const char *name) {
     DPRef expected=c->string_create(0,name,0x08000100);
     if (expected) {equal=c->equal(key,expected);c->release(expected);}return equal;
 }
+/* 1 when the array holds the string, 0 when it does not, -1 when it is not an array (or on failure). */
+static int array_has(DPRef array,const char *name) {
+    const DPCF *c=&native->cf;int found=0;
+    if (!array || c->type_id(array)!=c->array_type) return -1;
+    DPRef needle=c->string_create(0,name,0x08000100);
+    if (!needle) return -1;
+    int32_t n=c->array_count(array);
+    for (int32_t i=0;i<n && i<64;i++) {
+        DPRef value=c->array_get(array,i);
+        if (value && c->type_id(value)==c->string_type && c->equal(value,needle)) {found=1;break;}
+    }
+    c->release(needle);return found;
+}
 static THUMB DPRef server_copy(void *server,DPRef key,DPRef qualifier,int *error,void *context) {
     typedef DPRef (*Copy)(void *,DPRef,DPRef,int *,void *);
     Copy fn=(Copy)record_get(servers,4,(uintptr_t)server,3);
@@ -101,15 +132,14 @@ static THUMB DPRef server_copy(void *server,DPRef key,DPRef qualifier,int *error
     uint32_t res_type=result?c->type_id(result):0;
     int32_t cnt=(res_type==c->array_type)?c->array_count(result):-1;
     if (is_ext) {
-        int do_log=0;
-        pthread_mutex_lock(&log_mutex);
-        if (log_srv_count<16) {log_srv_count++;do_log=1;}
-        pthread_mutex_unlock(&log_mutex);
-        if (do_log) dp_log_info("srv_copy key=extendedFeatures err=%d type=%u cnt=%d",err,res_type,(int)cnt);
+        if (log_take(&log_info_count,24))
+            dp_log_info("srv_copy key=extendedFeatures err=%d type=%u cnt=%d va=%d dyn=%d",err,res_type,(int)cnt,
+                        array_has(result,"viewAreas"),dyn);
         return result;
     }
     long long w=-1,h=-1;
-    int uuid_ok=0,inj=0;
+    /* exp: dp_cf_views built the expanded display; us: the display UUID was stored for the session. */
+    int uuid_ok=0,inj=0,exp=0,us=0;
     DPRef final_res=result;
     if (!err && cnt==1) {
         DPRef display=c->array_get(result,0);
@@ -124,9 +154,10 @@ static THUMB DPRef server_copy(void *server,DPRef key,DPRef qualifier,int *error
         if (dyn && result) {
             DPRef expanded=dp_cf_views(c,display,initial_area);
             if (expanded) {
+                exp=1;
                 DPRef uuid=get_key(expanded,"uuid");
                 DPRef array=c->array_create(0,0,c->array_values);
-                if (array && uuid && dp_session_uuid(&owner,uuid,now_ms())) {
+                if (array && uuid && (us=dp_session_uuid(&owner,uuid,now_ms()))) {
                     c->array_append(array,expanded);c->release(expanded);c->release(result);
                     final_res=array;inj=1;
                 } else {
@@ -136,12 +167,9 @@ static THUMB DPRef server_copy(void *server,DPRef key,DPRef qualifier,int *error
             }
         }
     }
-    int do_log=0;
-    pthread_mutex_lock(&log_mutex);
-    if (log_srv_count<16) {log_srv_count++;do_log=1;}
-    pthread_mutex_unlock(&log_mutex);
-    if (do_log) dp_log_info("srv_copy key=displays err=%d type=%u cnt=%d w=%lld h=%lld uuid_ok=%d inj=%d area=%d dyn=%d",
-                            err,res_type,(int)cnt,w,h,uuid_ok,inj,initial_area,dyn);
+    if (log_take(&log_info_count,24))
+        dp_log_info("srv_copy key=displays err=%d type=%u cnt=%d w=%lld h=%lld uuid_ok=%d exp=%d us=%d inj=%d area=%d dyn=%d",
+                    err,res_type,(int)cnt,w,h,uuid_ok,exp,us,inj,initial_area,dyn);
     return final_res;
 }
 static THUMB void server_failed(void *server,int error,void *context) {
@@ -165,11 +193,7 @@ static THUMB void set_server(void *server,const uintptr_t *delegate) {
     uintptr_t copy[8];Set fn=(Set)original(DP_SERVER_DELEGATE);
     int dyn=dynamic_mode();
     int ok=(dyn && delegate && server && record_set(servers,4,(uintptr_t)server,delegate,8))?1:0;
-    int do_log=0;
-    pthread_mutex_lock(&log_mutex);
-    if (log_srv_count<16) {log_srv_count++;do_log=1;}
-    pthread_mutex_unlock(&log_mutex);
-    if (do_log) dp_log_info("set_server ok=%d dyn=%d",ok,dyn);
+    if (log_take(&log_srv_count,16)) dp_log_info("set_server ok=%d dyn=%d",ok,dyn);
     if (!ok) {
         fn(server,delegate);return;
     }
@@ -182,21 +206,15 @@ static THUMB void set_session(void *session,const uintptr_t *delegate) {
     int dyn=dynamic_mode();
     int ok=(dyn && delegate && session && record_set(sessions,16,(uintptr_t)session,delegate,15))?1:0;
     if (!ok) {
-        int do_log=0;
-        pthread_mutex_lock(&log_mutex);
-        if (log_srv_count<16) {log_srv_count++;do_log=1;}
-        pthread_mutex_unlock(&log_mutex);
-        if (do_log) dp_log_info("set_session gen=0 dyn=%d",dyn);
+        if (log_take(&log_srv_count,16)) dp_log_info("set_session gen=0 dyn=%d",dyn);
         fn(session,delegate);return;
     }
     memcpy(copy,delegate,sizeof(copy));copy[2]=(uintptr_t)session_finalize;
     fn(session,copy);
     uint64_t gen=dp_session_created(&owner,session);
-    int do_log=0;
-    pthread_mutex_lock(&log_mutex);
-    if (log_srv_count<16) {log_srv_count++;do_log=1;}
-    pthread_mutex_unlock(&log_mutex);
-    if (do_log) dp_log_info("set_session gen=%llu dyn=%d",(unsigned long long)gen,dyn);
+    /* A new CarPlay session starts with fresh log budgets; the process-wide ceiling still applies. */
+    log_new_session();
+    if (log_take(&log_srv_count,16)) dp_log_info("set_session gen=%llu dyn=%d",(unsigned long long)gen,dyn);
 }
 static THUMB int setup(void *session,DPRef request,DPRef *response) {
     typedef int (*Setup)(void *,DPRef,DPRef *);
@@ -220,7 +238,14 @@ static THUMB int setup(void *session,DPRef request,DPRef *response) {
     gen=owner.generation;
     pthread_mutex_unlock(&owner.mutex);
     int changed_ok=0,beg_ok=0;
-    if (dyn && !rc && resp_ok && views==1 && has_uuid) {
+    /* The offer is accepted whether or not the display UUID is known yet: SETUP may precede /info (the session
+     * core and its test are built for that order, and 0.3.115 negotiated on the car this way). The 0.3.117
+     * "&& has_uuid" gate refused every such SETUP and is the only change on this path since; 0.3.125/126 never
+     * negotiated (setup lines of the later stream SETUPs show uuid=1, so the UUID arrived after the first
+     * SETUP). Until /info supplies the UUID the session is suspended: frames are skipped and no command is
+     * sent. dp_session_uuid resumes it; the wait ends at the transition deadline (classify_render) and the
+     * managed controller drops input capture after DipoDisplayCoordinator.WAIT_LIMIT_MS. */
+    if (dyn && !rc && resp_ok && views==1) {
         DPRef changed=dp_cf_setup(c,request,*response);
         if (changed) {
             changed_ok=1;
@@ -234,11 +259,10 @@ static THUMB int setup(void *session,DPRef request,DPRef *response) {
             } else c->release(changed);
         }
     }
-    int do_log=0;
-    pthread_mutex_lock(&log_mutex);
-    if (log_setup_count<32) {log_setup_count++;do_log=1;}
-    pthread_mutex_unlock(&log_mutex);
-    if (do_log)
+    /* A SETUP that carries features (the negotiation decision) has its own budget; stream SETUPs repeat
+     * with every audio prompt and must not use it up. */
+    int offers=(ft!=0 || views!=0 || changed_ok || beg_ok);
+    if (offers ? log_take(&log_neg_count,24) : log_take(&log_setup_count,12))
         dp_log_info("setup gen=%llu rc=%d dyn=%d root=%d uuid=%d ft=%u fc=%d views=%d st=%u sc=%d resp=%d chg=%d beg=%d",
                     (unsigned long long)gen,rc,dyn,root_match,has_uuid,ft,fc,views,st,sc,resp_ok,changed_ok,beg_ok);
     return rc;
@@ -401,7 +425,10 @@ static int classify_render(const Local *l,const void *renderer,uint64_t now,
     if (owner.root && owner.negotiated &&
         (owner.state.phase==DP_WAITING || owner.state.phase==DP_COMMITTED)) {
         if (owner.suspended) {
-            mode=DP_RENDER_SKIP;
+            /* SETUP may precede /info: frames are skipped until the display UUID arrives, but that wait ends at the
+             * transition deadline (stock frames, then Java drops managed control) instead of a black screen. */
+            if (dp_session_uuid_wait_ok_locked(&owner,now)) mode=DP_RENDER_SKIP;
+            else {*out_ph=owner.state.phase;mode=DP_RENDER_BASELINE;}
         } else if (now==UINT64_MAX || !dp_tick(&owner.state,owner.generation,now)) {
             *out_ph=owner.state.phase;
             mode=DP_RENDER_BASELINE;

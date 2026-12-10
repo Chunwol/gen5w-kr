@@ -68,20 +68,14 @@ public final class StockTurn {
         if (!isNear) {
             return new Frame(farDisplayType, 0, 0, COMBI_NONE, false);
         }
-        // Tunnel/Toll keep far icon with empty sideStreet/direction/combi (SetCaseTunnelToll).
-        String after = m != null ? m.afterRoad : null;
-        String desc = m != null ? m.desc : null;
-        // Only the straight/slight and grade-separated icons can be a tunnel entrance. A
-        // highway exit (0xa0..0xa5, 0xb0), turn, fork, rotary or U-turn whose text happens
-        // to name a tunnel ("OO터널·OO IC 방면") keeps its own shape below.
+        // Toll keeps its far icon with empty sideStreet/direction/combi (SetCaseTunnelToll).
         if (icon == ClusterIcon.TOLL) {
             return new Frame(farDisplayType, 0, 0, COMBI_NONE, true);
         }
-        // Straight/slight/keep whose text names a tunnel: the tunnel glyph is 0xb0 (RG 0x56/0x57 far icon,
-        // kept by SetCaseTunnelToll). 0x5b is an underpass glyph (near -> 0x2e), never a tunnel.
-        if (icon != ClusterIcon.TUNNEL && ClusterIcon.tunnelAhead(icon, after, desc)) {
-            return new Frame(TurnFrame.tbtDisplayType(ClusterIcon.TUNNEL), 0, 0, COMBI_NONE, true);
-        }
+        // A phone turn whose text names a tunnel keeps the phone's own icon. 0.3.123-0.3.126 replaced it with
+        // 0xb0 here, which is the stock FERRY glyph (the car drew a boat 400 m before a tunnel), and no stock
+        // evidence names a tunnel glyph. The separate tunnel indicator (PE_00, GuidanceSession) still follows
+        // ClusterIcon.tunnelAhead.
         // Grade-separated overpasses/underpasses (SetCaseOverPass 0x02d7c362 / SetCaseUnderPass 0x02d7c3ca):
         // 0x2b/0x2d = overpass/underpass on the right (entry R dir=12, side L dir=36);
         // 0x2c/0x2e = overpass/underpass on the left (entry LC dir=36, side R dir=12).

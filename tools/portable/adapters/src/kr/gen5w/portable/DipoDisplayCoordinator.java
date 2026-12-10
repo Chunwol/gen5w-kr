@@ -27,8 +27,13 @@ public final class DipoDisplayCoordinator {
   private final NativePort nativePort;
   private final Presentation view;
   private final Object service;
+  /** Native fails an unanswered transition after 5 s, but only while frames tick it; a session that is
+   * negotiated yet suspended (no display UUID) or silent never ticks. Without a bound, press events
+   * would be consumed and dropped for as long as the phase stays "waiting". Native deadline + margin. */
+  static final long WAIT_LIMIT_MS = 7000;
   private boolean visible, intentKnown, negotiated, failed, reported, pressed, liftRequired;
   private long generation, pressGeneration, pressSerial, lastNow = -1;
+  private long waitingSince = -1, waitingGeneration, waitingSerial;
   private long inputEpoch;
   private float pressX,pressY;
 
@@ -88,6 +93,13 @@ public final class DipoDisplayCoordinator {
       if (lastNow >= 0 && now < lastNow) reject();
       lastNow = now;
       if (s[2] == 3) reject();
+      // A usable header that never commits (native suspended, or no frames to tick its deadline)
+      // must not keep the session "managed" for ever: fall back to the stock geometry and input.
+      if (visible && negotiated && s[2] == 1 && header(s)) {
+        if (waitingSince < 0 || waitingGeneration != s[0] || waitingSerial != s[1]) {
+          waitingSince = now; waitingGeneration = s[0]; waitingSerial = s[1];
+        } else if (now - waitingSince >= WAIT_LIMIT_MS) reject();
+      } else waitingSince = -1;
       int desired = area(parentWidth,parentHeight);
       intentKnown = visible && desired >= 0 && !failed;
       if (!intentKnown) cancel();

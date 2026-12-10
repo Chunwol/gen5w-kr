@@ -41,6 +41,7 @@ python3 tests/portable_display_modules.py || exit 1
 python3 tests/portable_display_prepare.py || exit 1
 python3 tests/portable_display_native_prepare.py || exit 1
 python3 tests/portable_display_session.py || exit 1
+python3 tests/portable_display_setup_order.py || exit 1
 python3 tests/portable_lane.py || exit 1
 bash tests/portable_label.sh || exit 1
 bash tests/portable_projection_stock.sh || exit 1

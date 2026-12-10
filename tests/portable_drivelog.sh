@@ -51,6 +51,28 @@ _long=$(printf 'k%.0s' $(seq 1 450))
 echo "11-26 10:00:00.815 I/Gen5wNavi( 6666): STOCK updateTBTTrapInfoNew idle NaviTbtTrapInfo{$_long,tollGate=7}"
 _huge=$(printf 'z%.0s' $(seq 1 900))
 echo "11-26 10:00:00.816 I/Gen5wNavi( 6666): HUGE $_huge"
+# Periodic bookkeeping the wire ring drops (2026-12-10: these filled 32 MiB in 33 minutes).
+echo "11-26 10:00:00.820 D/Iap2SendNotiThread( 1111): run() waiting for a message"
+echo "11-26 10:00:00.821 D/Iap2SendNotiThread( 1111): notiType=3 payload=1"
+echo "11-26 10:00:00.822 D/SplitScreen( 2222): [ SplitScreenViewConnectivity[APP] ] onConnectivityStatusUpdate album length :226139"
+echo "11-26 10:00:00.823 D/SplitScreen( 2222): [ [APP]SplitScreenService ] isSSOsdShowig type = -1, ret = false"
+echo "11-26 10:00:00.824 D/SplitScreen( 2222): [ SplitScreenManager ] panel opened"
+echo "11-26 10:00:00.825 D/Iap2Service( 3333): transportSendData len=12"
+echo "11-26 10:00:00.826 D/Iap2Service( 3333): link up"
+echo "11-26 10:00:00.827 I/TccCarPlay( 4444): AudioTinyALSA write 1920"
+echo "11-26 10:00:00.828 I/TccCarPlay( 4444): video config 1920x720"
+echo "11-26 10:00:00.829 D/BTCMStateMachine( 5555): state check"
+echo "11-26 10:00:00.830 I/BTCMStateMachine( 5555): state change"
+echo "11-26 10:00:00.831 D/BluetoothHfDevice( 5555): hf poll"
+echo "11-26 10:00:00.832 D/BluetoothA2dp( 5555): a2dp poll"
+echo "11-26 10:00:00.833 D/BTCMService( 5555): service poll"
+echo "11-26 10:00:00.834 D/HfDeviceService( 5555): hf service poll"
+# Session-start evidence: pinned in pin-00.log (and still in the wire log).
+echo "11-26 10:00:00.840 I/Gen5wDisplay( 915): setup gen=1 rc=0 dyn=1 root=1 uuid=1 ft=18 fc=1 views=1 st=18 sc=1 resp=1 chg=1 beg=1"
+echo "11-26 10:00:00.841 W/System.err( 915): Gen5wTrace code=cp.display.state monotonicMs=100 values=3,1,0,1,0,0,1,0"
+echo "11-26 10:00:00.842 W/System.err( 915): Gen5wTrace code=cp.display.state monotonicMs=1100 values=3,1,0,1,0,0,1,0"
+echo "11-26 10:00:00.843 W/System.err( 915): Gen5wTrace code=cp.display.state monotonicMs=2100 values=3,1,0,1,1,1,1,1"
+echo "11-26 10:00:00.844 W/System.err( 915): Gen5wTrace code=cp.audio.start monotonicMs=2200 values=1"
 case " $* " in *' libc:F '*) echo '11-26 10:00:00.811 F/libc( 6666): Fatal signal 11 (SIGSEGV) at 0x00000000';; esac
 case " $* " in *' DEBUG:I '*) echo '11-26 10:00:00.812 I/DEBUG( 7777): backtrace: #00 pc 00001234 libgen5whook.so';; esac
 case " $* " in *' ActivityManager:I '*) echo '11-26 10:00:00.813 I/ActivityManager( 8888): Process com.daudio.app.dipo (pid 6666) has died';; esac
@@ -96,7 +118,33 @@ grep -q 'USB에 주행 로그 기록 중' "$W/toasts" || fail 'start toast shown
 grep -q 'tollGate=7}' "$D/wire-00.log" || fail 'a 500-character stock trap line is kept whole'
 _hl=$(grep -a 'HUGE' "$D/wire-00.log" | head -1)
 [ "${#_hl}" -eq 700 ] || fail "an oversized wire line is cut at 700 characters, got ${#_hl}"
-ok 'default-on recording: numeric records + unfiltered wire log on the USB'
+ok 'default-on recording: numeric records + wire log on the USB'
+
+# 1b. Periodic bookkeeping is dropped from the wire ring; the same tags' real events stay.
+for _noise in 'run() waiting for a message' 'SplitScreenViewConnectivity' 'isSSOsdShowig' 'transportSendData' \
+    'AudioTinyALSA' 'D/BTCMStateMachine' 'D/BluetoothHfDevice' 'D/BluetoothA2dp' 'D/BTCMService' 'D/HfDeviceService'; do
+    ! grep -qF "$_noise" "$D/wire-00.log" || fail "wire log drops: $_noise"
+done
+grep -q 'notiType=3 payload=1' "$D/wire-00.log" || fail 'Iap2SendNotiThread notiType line kept'
+grep -q 'SplitScreenManager \] panel opened' "$D/wire-00.log" || fail 'other SplitScreen lines kept'
+grep -q 'transportSendData' "$W/logcat" || fail 'fixture sanity: noise lines exist'
+grep -q 'D/Iap2Service( 3333): link up' "$D/wire-00.log" || fail 'other Iap2Service lines kept'
+grep -q 'TccCarPlay( 4444): video config 1920x720' "$D/wire-00.log" || fail 'other TccCarPlay lines kept'
+grep -q 'I/BTCMStateMachine( 5555): state change' "$D/wire-00.log" || fail 'info-level BT lines kept'
+ok 'wire ring drops periodic bookkeeping only'
+
+# 1c. The pin ring holds session-start/display evidence, written once per change.
+grep -q -- '-- drive-log start uptime_ms=' "$D/pin-00.log" || fail 'pin ring start marker'
+grep -q -- '-- drive-log start uptime_ms=' "$D/wire-00.log" || fail 'wire ring start marker'
+grep -q 'setup gen=1 rc=0 dyn=1 root=1 uuid=1 ft=18 fc=1 views=1' "$D/pin-00.log" || fail 'setup line pinned'
+grep -q 'event=iap2-connected' "$D/pin-00.log" || fail 'wireless event pinned'
+grep -q 'onSessionFinalized' "$D/pin-00.log" || fail 'CarPlayService lifecycle pinned'
+grep -q 'code=cp.audio.start' "$D/pin-00.log" || fail 'cp.* trace pinned'
+[ "$(grep -c 'code=cp.display.state' "$D/pin-00.log")" = 2 ] || fail 'cp.display.state pinned once per change (3 lines, 2 distinct values)'
+[ "$(grep -c 'code=cp.display.state' "$D/wire-00.log")" = 3 ] || fail 'wire ring keeps every cp.display.state line'
+! grep -q 'tollGate=7' "$D/pin-00.log" || fail 'navigation lines are not pinned'
+! grep -q 'FATAL EXCEPTION' "$D/pin-00.log" || fail 'crashes are not pinned'
+ok 'pin ring keeps session-start evidence'
 
 
 # 2. Restart appends after the stored cursor instead of truncating.
@@ -111,6 +159,8 @@ rm -rf "$D"
 run env DL_TESTING=1 DL_SEGMENT_BYTES_OVERRIDE=120 DL_WIRE_SEGMENTS_OVERRIDE=2 timeout 6 mksh "$PKG/service.sh" > "$W/service.log" 2>&1 || true
 [ -f "$D/wire-01.log" ] || fail 'wire ring rotated'
 [ ! -e "$D/wire-02.log" ] || fail 'wire ring bounded to its segment count'
+[ -f "$D/pin-01.log" ] || fail 'pin ring rotated'
+[ ! -e "$D/pin-02.log" ] || fail 'pin ring bounded to its segment count'
 ok 'rings rotate and stay bounded'
 
 # 4. GEN5W-LOG-OFF on the USB: nothing written, no toast.
