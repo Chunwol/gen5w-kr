@@ -35,6 +35,7 @@ def method(signature):
 
 methods = '\n'.join(method(sig) for sig in [
     'private boolean sendSubInfo()', 'private boolean isAaGuidanceActive()', 'private void resetAaState()',
+    'public boolean tbt(Maneuver maneuver, int icon, int secondIcon, long meters)', 'public boolean turns(byte[] frame)',
     'private static NavigationCluster.CrossroadName crossroadName(',
     'private boolean sendTunnelPe00(', 'private boolean syncAaTunnel(',
     'private boolean applyTunnelPe00()', 'private boolean syncCarPlayTunnel(',
@@ -52,11 +53,14 @@ maneuver_src = (root/'app/src/kr/gen5w/hud/Maneuver.java').read_text(encoding='u
 maneuver_src = maneuver_src[maneuver_src.index('public final class Maneuver'):].replace('public final class', 'static final class', 1)
 stockturn_src = (root/'app/src/kr/gen5w/hud/StockTurn.java').read_text(encoding='utf-8')
 stockturn_src = stockturn_src[stockturn_src.index('public final class StockTurn'):].replace('public final class', 'static final class', 1)
+turnframe_src = (root/'app/src/kr/gen5w/hud/TurnFrame.java').read_text(encoding='utf-8')
+turnframe_src = turnframe_src[turnframe_src.index('public final class TurnFrame'):].replace('public final class', 'static final class', 1)
 harness = r'''
 import java.util.*;
 public class CoreLifecycleTest {
     static class Handler { void post(Runnable r) { r.run(); } }
     static class ClusterIcon {
+        static final int NONE=-1;
         static final int OVERPASS_ENTRY_LC=0x58, OVERPASS_ENTRY_R=0x57, OVERPASS_SIDE_L=0x52, OVERPASS_SIDE_R=0x51;
         static final int UNDERPASS_ENTRY_LC=0x5b, UNDERPASS_ENTRY_R=0x5a, UNDERPASS_SIDE_L=0x55, UNDERPASS_SIDE_R=0x54;
         static final int IC_ENTER_C=0xa0, IC_ENTER_R=0xa1, IC_ENTER_L=0xa2, IC_EXIT_C=0xa3, IC_EXIT_R=0xa4, IC_EXIT_L=0xa5;
@@ -86,13 +90,13 @@ public class CoreLifecycleTest {
     }
     static class NavigationCluster {
         static class CrossroadName { String name; }
-        static int subWrites, subError; static float subDistance;
+        static int subWrites, subError, lastListIcon, lastListSecond; static float subDistance;
         void updateTBTSubInfo(float d,int err,int unit,int h,int m,int type,int format,float compass,int compassErr) {
             subWrites++; subDistance=d; subError=err;
         }
         // Static: production code replaces a failed binding with a new instance.
         static int clears, turns, laneWrites, failTbt, failLanes, lastIcon, lastSideStreet, lastCombi, lastDistErr, lastBarLevel, lastBarErr, pe00Writes, pe00Exist, failPe00, pe00Background, laneClears, trapWrites; static long lastDist, pe00Dist; static float lastDirection;
-        static void reset() { clears=turns=laneWrites=failTbt=failLanes=lastIcon=lastSideStreet=lastCombi=lastDistErr=lastBarLevel=lastBarErr=pe00Writes=pe00Exist=failPe00=pe00Background=laneClears=trapWrites=0; lastDist=0; pe00Dist=-1; lastDirection=0f; }
+        static void reset() { clears=turns=laneWrites=failTbt=failLanes=lastIcon=lastSideStreet=lastCombi=lastDistErr=lastBarLevel=lastBarErr=pe00Writes=pe00Exist=failPe00=pe00Background=laneClears=trapWrites=lastListIcon=lastListSecond=0; lastDist=0; pe00Dist=-1; lastDirection=0f; }
         NavigationCluster(Object ctx) {}
         void updateTPCrossroadName(CrossroadName name) {}
         void updateTBTInfo(int i,int side,float a,float b,int c,int d,int e,int f,int g) {
@@ -101,7 +105,10 @@ public class CoreLifecycleTest {
             lastSideStreet = side; lastDirection = a; lastCombi = d; lastDistErr = c; lastBarLevel = f; lastBarErr = g;
             if (i == TurnFrame.TBT_DISPLAY_IDLE) clears++; else { turns++; lastIcon = i; lastDist = (long) b; }
         }
-        void updateTPTurnListNew(byte[] frame) {}
+        void updateTPTurnListNew(byte[] frame) {
+            lastListIcon = frame != null && frame.length > 2 ? frame[2] & 255 : 0;
+            lastListSecond = frame != null && frame.length > 3 ? frame[3] & 255 : 0;
+        }
         void updateLaneInfo(byte[] frame) {
             if (failLanes > 0) { failLanes--; throw new IllegalStateException("cluster binder died"); }
             if (frame != null && frame.length == 1 && frame[0] == 0) laneClears++; else if (frame != null) laneWrites++;
@@ -125,28 +132,12 @@ public class CoreLifecycleTest {
     long now() { return clock; }
     static class TimeFrame { static int[] arrival(long at,long seconds,java.util.TimeZone zone) { return new int[]{12,30}; } }
     static class LaneFrame { static byte[] clear() { return new byte[]{0}; } }
-    static class TurnFrame {
-        static final int ICON_STRAIGHT = 0x41, TBT_DISPLAY_IDLE = 8, DIST_ERR_OK = 0, DIST_ERR_UNKNOWN = -3, SCALE_METER = 0, BAR_ERR_OK = 0, BAR_ERR_INVALID = -1;
-        static final long FAR_STRAIGHT_THRESHOLD_M = Long.MAX_VALUE;
-        static long farStraightThresholdMeters() { return FAR_STRAIGHT_THRESHOLD_M; }
-        static byte[] clear() { return null; }
-        static byte[] encode(int[] icons, String road) { return null; }
-        static int effectiveIcon(int icon, long d) { return icon > 0 && d > FAR_STRAIGHT_THRESHOLD_M ? ICON_STRAIGHT : icon; }
-        static float tbtDistanceValue(long d) { return d; }
-        static int tbtDistanceError(long d) { return d < 0 ? DIST_ERR_UNKNOWN : DIST_ERR_OK; }
-        static int tbtDistanceScale(long d) { return 0; }
-        static int tbtDisplayType(int icon) { return icon > 0 ? icon : TBT_DISPLAY_IDLE; }
-        static int tbtBarGraphLevel(int icon, long d, boolean near, long guide) {
-            if (icon <= 0 || !near || d < 0) return 0;
-            int r = StockTurn.remainRatio(d, near, guide);
-            return (r >= 1 && r <= 10) ? r * 10 : 0;
-        }
-        static int tbtBarGraphError(int icon, long d, boolean near) { return (icon <= 0 || !near || d < 0) ? BAR_ERR_INVALID : BAR_ERR_OK; }
-    }
     static class Session {
         static final long STOCK_IDLE_LANE_FALLBACK_DELAY_MS = 8000L;
-        boolean active; int retries;
+        boolean active; int retries, turnListInvalidations;
         boolean hasPhoneRoute() { return active; }
+        String currentRoad() { return ""; }
+        void invalidateTurnList() { turnListInvalidations++; }
         void invalidateOutput() {}
         void retryOutput() { retries++; }
         int disconnects; void disconnect() { disconnects++; }
@@ -195,9 +186,13 @@ public class CoreLifecycleTest {
     boolean mapMatchEnabled = true, stockIdleLaneEnabled = true, hafLaneEnabled = true;
     byte[] lastMapMatchedLanes, stubMapMatchedLanes, lastStockIdleLane;
     String matchedStockLabel = "", cpStockLabel = "", aaStockLabel = "", stubStockLabel = "";
+    int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
+    int stubRoadFeatureIcon;
     StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
         if (stubMapMatchedLanes != null) lastMapMatchedLanes = stubMapMatchedLanes;
         matchedStockLabel = stubStockLabel;
+        if (stubRoadFeatureIcon > 0) return StockTurn.build(maneuver, stubRoadFeatureIcon, dist, base.near)
+                .withRoadFeatureIcon(stubRoadFeatureIcon);
         return base;
     }
     boolean pe00Missing, phoneTunnelSent;
@@ -245,7 +240,7 @@ public class CoreLifecycleTest {
         r.session.active=false; r.allowed=false; r.renderAaTbt(68,0,400,"road");
         check(r.shared.turns==1, "no AA write while stock owns display");
         r.allowed=true; r.renderAaTbt(66,65,6000,"far");
-        check(r.shared.lastIcon==66 && r.shared.lastSideStreet==0 && r.shared.lastDist==6000 && r.shared.lastDistErr==0 && r.shared.lastBarErr==-1 && r.shared.lastBarLevel==0, "AA far maneuver keeps its real icon, sideStreet=0, barErr=-1");
+        check(r.shared.lastIcon==66 && r.shared.lastSideStreet==0 && r.shared.lastDist==6 && r.shared.lastDistErr==0 && r.shared.lastBarErr==-1 && r.shared.lastBarLevel==0, "AA far maneuver keeps its real icon, 6 km, sideStreet=0, barErr=-1");
         r.renderAaTbt(66,65,400,"near-road");
         check(r.shared.lastIcon==StockTurn.DISPLAY_TURN && r.shared.lastSideStreet==0x0005 && r.shared.lastDirection==45f && r.shared.lastCombi==0 && r.shared.lastDistErr==0 && r.shared.lastBarErr==0 && r.shared.lastBarLevel==100, "AA near maneuver switches to StockTurn 0x0d with bar 100");
         r.renderAaTbt(66,65,200,"near-road");
@@ -308,9 +303,10 @@ public class CoreLifecycleTest {
         int sw=NavigationCluster.subWrites;
         check(!totals.sendSubInfo() && NavigationCluster.subWrites==sw, "unknown distance defers time-only packet");
         totals.subMeters=5000;
-        check(totals.sendSubInfo() && NavigationCluster.subDistance==5000, "known distance and clock sent together");
+        check(totals.sendSubInfo() && NavigationCluster.subDistance==5, "known distance in km and clock sent together");
         totals.session.active=false; totals.subMeters=-1; totals.subSeconds=-1; totals.subArrivalMs=-1;
-        check(totals.sendSubInfo() && NavigationCluster.subDistance==-1, "explicit route end still clears totals");
+        check(totals.sendSubInfo() && NavigationCluster.subDistance==0 && NavigationCluster.subError==-3,
+                "explicit route end still clears totals with the unknown distance code");
         // Successful PE_00 packets never repeat, including shutdown clears.
         CoreLifecycleTest q=new CoreLifecycleTest(); q.clock=10000;
         q.maintainTunnelPe00(); check(NavigationCluster.pe00Writes==0, "idle maintenance never touches PE_00");
@@ -410,6 +406,29 @@ public class CoreLifecycleTest {
         check(NavigationCluster.laneClears == clearsBefore && java.util.Arrays.equals(b5.aaRoute.lanes(), slnLanes),
                 "1Hz 0x8007 update must not wipe SLN1 merged lanes");
 
+        CoreLifecycleTest feature = new CoreLifecycleTest();
+        feature.stubRoadFeatureIcon = 0x5a;
+        feature.renderAaTbt(0x42,0x46,250,"ramp");
+        check(NavigationCluster.lastIcon == 0x2d && NavigationCluster.lastListIcon == 0x5a
+                && NavigationCluster.lastListSecond == 0x46,
+                "AA sends stock near underpass frame and matching graphic ID in F2, preserving the next turn");
+        feature.stubRoadFeatureIcon = 0;
+        feature.renderAaTbt(0x42,0x43,230,"different turn");
+        check(NavigationCluster.lastListIcon == 0x42 && NavigationCluster.lastListSecond == 0x43,
+                "next AA maneuver cannot inherit a previous map icon");
+
+        CoreLifecycleTest carplay = new CoreLifecycleTest();
+        byte[] originalList = TurnFrame.encode(new int[]{0x42, 0x46}, "");
+        carplay.stubRoadFeatureIcon = 0x57;
+        check(carplay.tbt(null, 0x42, 0x46, 250) && carplay.turns(originalList)
+                && NavigationCluster.lastIcon == 0x2b && NavigationCluster.lastListIcon == 0x57
+                && NavigationCluster.lastListSecond == 0x46 && carplay.session.turnListInvalidations == 1,
+                "CarPlay sends stock near overpass and invalidates a previously cached F2 list");
+        carplay.stubRoadFeatureIcon = 0;
+        check(carplay.tbt(null, 0x42, 0x46, 230) && carplay.turns(originalList)
+                && NavigationCluster.lastListIcon == 0x42 && carplay.session.turnListInvalidations == 2,
+                "CarPlay restores the unmodified F2 icon when the match no longer supplies a feature");
+
         System.out.println("PASS Core lifecycle: stock ownership, deferred AA clear, CarPlay preservation, AA retry, expiry, and PE_00");
     }
 '''
@@ -418,6 +437,6 @@ with tempfile.TemporaryDirectory(prefix='gen5w-core-lifecycle-') as tmp:
     matcher = (Path(__file__).resolve().parents[1] / 'app/src/kr/gen5w/map/HudMapMatcher.java').read_text(encoding='utf-8')
     label_body = matcher.split('    public static String displayLabel(', 1)[1].split('\n    }', 1)[0]
     label_stub = '\nclass HudMapMatcher { public static String displayLabel(' + label_body + '\n    } }\n'
-    path.write_bytes((harness+'\n'+maneuver_src+'\n'+stockturn_src+'\n'+cache+'\n'+methods+'\n}\n'+label_stub).encode('utf-8'))
+    path.write_bytes((harness+'\n'+maneuver_src+'\n'+stockturn_src+'\n'+turnframe_src+'\n'+cache+'\n'+methods+'\n}\n'+label_stub).encode('utf-8'))
     subprocess.run(['javac','--release','8','-d',tmp,str(path)], check=True)
     subprocess.run(['java','-cp',tmp,'CoreLifecycleTest'], check=True)

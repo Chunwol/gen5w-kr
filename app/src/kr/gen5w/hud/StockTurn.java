@@ -32,14 +32,26 @@ public final class StockTurn {
         public final float directionDegrees;
         public final int combiSideStreet;
         public final boolean near;
+        /** Dedicated F2 icon for a road feature confirmed by the map. */
+        public final int roadFeatureIcon;
 
         public Frame(int displayType, int sideStreet, int directionType, int combiSideStreet, boolean near) {
+            this(displayType, sideStreet, directionType, combiSideStreet, near, ClusterIcon.NONE);
+        }
+
+        private Frame(int displayType, int sideStreet, int directionType, int combiSideStreet, boolean near,
+                      int roadFeatureIcon) {
             this.displayType = displayType;
             this.sideStreet = sideStreet;
             this.directionType = directionType;
             this.directionDegrees = directionType * 7.5f;
             this.combiSideStreet = combiSideStreet;
             this.near = near;
+            this.roadFeatureIcon = roadFeatureIcon;
+        }
+
+        public Frame withRoadFeatureIcon(int icon) {
+            return new Frame(displayType, sideStreet, directionType, combiSideStreet, near, icon);
         }
     }
 
@@ -103,16 +115,28 @@ public final class StockTurn {
         if (icon == ClusterIcon.UNDERPASS_SIDE_R) {
             return new Frame(DISPLAY_UNDERPASS_LEFT, 0, 12, COMBI_NONE, true);
         }
-        // Highway exits (SetCaseExpExit). Entries (0xa0..0xa2), 0xa3, 0xb0 keep icon.
+        // Highway exits use SetCaseExpExit. The unspecified centre exit can represent
+        // more than one stock RG item, so retain its explicit projection icon.
         if (icon == ClusterIcon.IC_EXIT_R || (m != null && m.type == 23)) {
             return new Frame(DISPLAY_EXP_EXIT_RIGHT, 0, 12, COMBI_NONE, true);
         }
         if (icon == ClusterIcon.IC_EXIT_L || (m != null && m.type == 22)) {
             return new Frame(DISPLAY_EXP_EXIT_LEFT, 0, 36, COMBI_NONE, true);
         }
-        if (icon == ClusterIcon.IC_ENTER_C || icon == ClusterIcon.IC_ENTER_R || icon == ClusterIcon.IC_ENTER_L
-                || icon == ClusterIcon.IC_EXIT_C || icon == 0xb0) {
+        if (icon == ClusterIcon.IC_EXIT_C || icon == ClusterIcon.FERRY) {
             return new Frame(farDisplayType, 0, 0, COMBI_NONE, true);
+        }
+        // Stock RG items 0x17..0x19 enter SetCaseTurnPoint when near.
+        if (icon == ClusterIcon.IC_ENTER_C || icon == ClusterIcon.IC_ENTER_R || icon == ClusterIcon.IC_ENTER_L) {
+            int angle = m == null ? Maneuver.UNKNOWN_ANGLE : m.exitAngle;
+            if (angle == Maneuver.UNKNOWN_ANGLE || normalize(angle) == 0) {
+                if (icon == ClusterIcon.IC_ENTER_R) angle = 45;
+                else if (icon == ClusterIcon.IC_ENTER_L) angle = -45;
+                else angle = 0;
+            }
+            int[] spokes = m != null && m.hasJunctionElementAngles ? m.junctionElementAngles : null;
+            return new Frame(DISPLAY_TURN, maskFromAnglesAndMain(spokes, angle),
+                    directionFromAngle(angle), COMBI_NONE, true);
         }
         // Service/rest area (SetCaseServiceArea): stock draws turn+mask only when geometry is known.
         if (icon == ClusterIcon.REST_AREA) {

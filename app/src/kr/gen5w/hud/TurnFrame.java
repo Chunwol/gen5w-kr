@@ -142,6 +142,17 @@ public final class TurnFrame {
         return result;
     }
 
+    /** F2 keeps the feature's icon ID even when the main view uses a near display type. */
+    public static byte[] withFirstIcon(byte[] frame, int icon) {
+        if (frame == null || frame.length != 87 || frame[0] != (byte) 0xf2
+                || frame[1] != 3 || frame[2] == 0 || icon <= 0 || icon > 0xee
+                || icon == ICON_NO_DIRECTION
+                || frame[2] == (byte) icon) return frame;
+        byte[] result = frame.clone();
+        result[2] = (byte) icon;
+        return result;
+    }
+
     private static void writeRoadName(byte[] out, String name) {
         if (name == null) return;
         int n = Math.min(39, name.length());

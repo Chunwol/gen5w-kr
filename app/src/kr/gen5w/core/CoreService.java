@@ -119,6 +119,7 @@ public final class CoreService extends Service {
     private byte[] lastMapMatchedLanes;
     private String matchedStockLabel = ""; // last applyMapMatch call, io thread only
     private String cpStockLabel = "", aaStockLabel = "";
+    private int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
     private volatile String mapMatchInitSummary = "";
     private long lastMapMatchLogMs = -1L;
     private int stockLaneUid = -1;
@@ -165,6 +166,8 @@ public final class CoreService extends Service {
             }
             public boolean tbt(Maneuver maneuver, int icon, int secondIcon, long meters) {
                 if (!refreshOwnership()) return false;
+                int previousStockIcon = cpStockIcon;
+                cpStockIcon = ClusterIcon.NONE;
                 try {
                     if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
                     boolean clearing = icon <= 0;
@@ -216,6 +219,7 @@ public final class CoreService extends Service {
                             barLevel,
                             barErr);
                     if (!sendHudDistance2C(clearing ? -1L : meters)) return false;
+                    cpStockIcon = frame.roadFeatureIcon;
                     if (clearing && !session.hasPhoneRoute() && !isAaGuidanceActive()) notifyNaviPhoneGuiding(false);
                     DriveLog.core(24, icon, secondIcon, meters, 1, 0, 0);
                     kr.gen5w.diag.DebugTrace.event("hud.output.tbt", icon, secondIcon, meters);
@@ -229,6 +233,9 @@ public final class CoreService extends Service {
                     return true;
                 } catch (RuntimeException e) { return outputError(e); }
                   catch (LinkageError e) { return outputError(e); }
+                  finally {
+                      if (previousStockIcon != cpStockIcon && session != null) session.invalidateTurnList();
+                  }
             }
             public boolean remaining(long meters) {
                 subMeters = meters;
@@ -279,7 +286,8 @@ public final class CoreService extends Service {
                     String phoneLabel = session == null || frame.length <= 5 ? "" : session.currentRoad();
                     String stockLabel = frame.length <= 5 ? "" : cpStockLabel;
                     String road = HudMapMatcher.displayLabel(phoneLabel, stockLabel, mapMatchEnabled);
-                    byte[] output = mapMatchEnabled ? TurnFrame.withRoadName(frame, road) : frame;
+                    byte[] output = mapMatchEnabled
+                            ? TurnFrame.withRoadName(TurnFrame.withFirstIcon(frame, cpStockIcon), road) : frame;
                     cluster.updateTPTurnListNew(output);
                     writeDebugLog("OURS updateTPTurnListNew " + hex(output));
                     if (!road.equals(lastCrossroadSent)) {
@@ -289,10 +297,10 @@ public final class CoreService extends Service {
                             lastCrossroadSent = road;
                         } catch (NoSuchMethodError ignored) { }
                     }
-                    DriveLog.core(26, frame.length > 1 ? frame[1] & 255 : -1,
-                            frame.length > 2 ? frame[2] & 255 : -1,
-                            frame.length > 3 ? frame[3] & 255 : -1, 1, frame.length,
-                            frame.length > 4 ? frame[4] & 255 : -1);
+                    DriveLog.core(26, output.length > 1 ? output[1] & 255 : -1,
+                            output.length > 2 ? output[2] & 255 : -1,
+                            output.length > 3 ? output[3] & 255 : -1, 1, output.length,
+                            output.length > 4 ? output[4] & 255 : -1);
                     return true;
                 } catch (RuntimeException e) { return outputError(e); }
                   catch (LinkageError e) { return outputError(e); }
@@ -454,9 +462,11 @@ public final class CoreService extends Service {
             cpStockNear = false;
             cpNearManeuverKey = null;
             cpNearGuideDist = 0L;
+            cpStockIcon = ClusterIcon.NONE;
             aaStockNear = false;
             aaNearManeuverKey = null;
             aaNearGuideDist = 0L;
+            aaStockIcon = ClusterIcon.NONE;
             // Stock guidance owns PE_00 now; never clear over it later.
             phoneTunnelSent = false;
             lastPe00Bucket = Long.MIN_VALUE;
@@ -1015,6 +1025,7 @@ public final class CoreService extends Service {
         aaNearGuideDist = 0L;
         aaRoute.clear();
         aaStockLabel = "";
+        aaStockIcon = ClusterIcon.NONE;
         aaTunnelWant = false;
         aaTunnelDist = -1L;
         aaPhoneLaneAtMs = -1L;
@@ -1090,7 +1101,8 @@ public final class CoreService extends Service {
                     session.retryOutput();
                 } else if (isAaGuidanceActive()) {
                     String cross = HudMapMatcher.displayLabel(aaRoute.road(), aaStockLabel, mapMatchEnabled);
-                    int aaIcon = TurnFrame.effectiveIcon(aaRoute.icon(), aaRoute.distance());
+                    int aaIcon = mapMatchEnabled && aaStockIcon > 0 ? aaStockIcon
+                            : TurnFrame.effectiveIcon(aaRoute.icon(), aaRoute.distance());
                     int aaSecond = aaRoute.distance() > TurnFrame.farStraightThresholdMeters() ? 0 : aaRoute.secondIcon();
                     cluster.updateTPTurnListNew(TurnFrame.encode(new int[]{aaIcon, aaSecond}, cross));
                     cluster.updateTPCrossroadName(crossroadName(cross));
@@ -1213,7 +1225,7 @@ public final class CoreService extends Service {
             StockTurn.Frame feature = StockTurn.build(maneuver, res.roadFeatureIcon, dist, base.near);
             writeDebugLog("MAPMATCH[" + tag + "]: roadFeature=0x" + Integer.toHexString(res.roadFeatureIcon)
                     + " display=0x" + Integer.toHexString(feature.displayType) + " " + res.diagnostic);
-            return feature;
+            return feature.withRoadFeatureIcon(res.roadFeatureIcon);
         }
         boolean phoneHasAngles = maneuver != null && maneuver.hasJunctionElementAngles
                 && maneuver.junctionElementAngles != null && maneuver.junctionElementAngles.length > 0;
@@ -1223,16 +1235,19 @@ public final class CoreService extends Service {
                 && res.directionType >= 0 && res.directionType < 48;
         boolean forkKept = base.displayType == StockTurn.DISPLAY_FORK_Y && res.confident
                 && !StockTurn.forkSideAgrees(base.directionType, res.mainExitAngleDeg);
-        if (forkKept) {
+        boolean rampKept = res.confident && ((displayIcon == ClusterIcon.IC_ENTER_R && res.mainExitAngleDeg < 12)
+                || (displayIcon == ClusterIcon.IC_ENTER_L && res.mainExitAngleDeg > -12));
+        if (forkKept || rampKept) {
             appliedSide = false;
             appliedDir = false;
-            writeDebugLog("MAPMATCH[" + tag + "]: fork_side_kept baseDir=" + base.directionType + " mainRel=" + res.mainExitAngleDeg);
+            writeDebugLog("MAPMATCH[" + tag + "]: " + (forkKept ? "fork_side_kept" : "ramp_side_kept")
+                    + " baseDir=" + base.directionType + " mainRel=" + res.mainExitAngleDeg);
         }
         int outDisplayType = (base.displayType == StockTurn.DISPLAY_FORK_Y && appliedSide)
                 ? StockTurn.DISPLAY_TURN : base.displayType;
         int outMask = appliedSide ? res.sideStreetMask : base.sideStreet;
         int outDir = appliedDir ? res.directionType : base.directionType;
-        lastMapMatchedLanes = (mapMatchEnabled && hafLaneEnabled && res.confident && !forkKept && res.synthesizedLanes != null)
+        lastMapMatchedLanes = (mapMatchEnabled && hafLaneEnabled && res.confident && !forkKept && !rampKept)
                 ? res.synthesizedLanes : null;
         if (!res.confident) writeDebugLog("MAPMATCH[" + tag + "]: reject=" + res.diagnostic);
         if (pose != null && (lastMapMatchLogMs < 0L || t - lastMapMatchLogMs >= 1000L)) {
@@ -1267,6 +1282,7 @@ public final class CoreService extends Service {
             aaStockNear = false;
             aaNearManeuverKey = key;
             aaNearGuideDist = 0L;
+            aaStockIcon = ClusterIcon.NONE;
             lastMapMatchedLanes = null;
         }
         boolean wasNear = aaStockNear;
@@ -1299,9 +1315,11 @@ public final class CoreService extends Service {
                     barLevel,
                     barErr);
             if (!sendHudDistance2C(dist)) return;
+            aaStockIcon = frame.roadFeatureIcon;
             if (!mediaOsdActive) {
                 String cross = HudMapMatcher.displayLabel(road, aaStockLabel, mapMatchEnabled);
-                cluster.updateTPTurnListNew(TurnFrame.encode(new int[]{displayIcon, displaySecond}, cross));
+                int listIcon = aaStockIcon > 0 ? aaStockIcon : displayIcon;
+                cluster.updateTPTurnListNew(TurnFrame.encode(new int[]{listIcon, displaySecond}, cross));
                 cluster.updateTPCrossroadName(crossroadName(cross));
                 lastCrossroadSent = cross;
             }
@@ -1479,6 +1497,7 @@ public final class CoreService extends Service {
                 }
                 cpStockLabel = "";
                 aaStockLabel = "";
+                cpStockIcon = aaStockIcon = ClusterIcon.NONE;
                 cluster.updateLaneInfo(LaneFrame.clear());
                 aaTunnelWant = false;
                 aaTunnelDist = -1L;

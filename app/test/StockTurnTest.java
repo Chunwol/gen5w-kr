@@ -84,6 +84,34 @@ public final class StockTurnTest {
         check("exit right 0x11", StockTurn.DISPLAY_EXP_EXIT_RIGHT, erFrame.displayType);
         check("exit right dir 12", 12, erFrame.directionType);
 
+        Maneuver enter = new Maneuver();
+        enter.type = 9;
+        enter.drivingSide = 0;
+        enter.exitAngle = 45;
+        enter.hasJunctionElementAngles = true;
+        enter.junctionElementAngles = new int[]{0, 45, -90};
+        int ramp = ClusterIcon.of(enter);
+        check("right ramp remains the far icon above 400 m", ClusterIcon.IC_ENTER_R,
+                StockTurn.build(enter, ramp, 401, false).displayType);
+        StockTurn.Frame nearRamp = StockTurn.build(enter, ramp, 400, false);
+        check("V039 SetCaseTurnPoint switches the near ramp to a junction", StockTurn.DISPLAY_TURN, nearRamp.displayType);
+        check("near ramp keeps measured exit angle", 6, nearRamp.directionType);
+        check("near ramp keeps approach geometry and other exits", 0x0805, nearRamp.sideStreet);
+        byte[] list = TurnFrame.encode(new int[]{ramp, 0x46, 0xb2}, "고속도로 방면");
+        check("F2 retains the ramp icon ID at the near threshold", ramp, list[2] & 255);
+        byte[] withUnderpass = TurnFrame.withFirstIcon(list, ClusterIcon.UNDERPASS_ENTRY_R);
+        check("F2 override selects the stock underpass glyph", ClusterIcon.UNDERPASS_ENTRY_R, withUnderpass[2] & 255);
+        check("F2 override leaves the original buffer unchanged", ramp, list[2] & 255);
+        withUnderpass[2] = list[2];
+        check("F2 preserves every other icon and road-name byte", java.util.Arrays.equals(list, withUnderpass));
+        byte[] clearList = TurnFrame.clear();
+        check("F2 clear stays clear", TurnFrame.withFirstIcon(clearList, ClusterIcon.UNDERPASS_ENTRY_R) == clearList);
+        check("F2 keeps spinner codes out", TurnFrame.withFirstIcon(list, TurnFrame.ICON_NO_DIRECTION) == list);
+        check("left ramp without measured geometry keeps its side", 42,
+                StockTurn.build(null, ClusterIcon.IC_ENTER_L, 300, false).directionType);
+        check("unspecified centre exit retains its projection icon", ClusterIcon.IC_EXIT_C,
+                StockTurn.build(null, ClusterIcon.IC_EXIT_C, 300, false).displayType);
+
         StockTurn.Frame overR = StockTurn.build(null, ClusterIcon.OVERPASS_ENTRY_R, 200, false);
         check("overpass entry right 0x2b", StockTurn.DISPLAY_OVERPASS_RIGHT, overR.displayType);
         check("overpass entry right dir 12", 12, overR.directionType);
