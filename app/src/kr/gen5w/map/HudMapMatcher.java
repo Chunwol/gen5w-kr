@@ -1,5 +1,6 @@
 package kr.gen5w.map;
 
+import kr.gen5w.hud.AaNavigationParser;
 import kr.gen5w.hud.ClusterIcon;
 import kr.gen5w.hud.LaneFrame;
 import kr.gen5w.hud.Maneuver;
@@ -37,6 +38,7 @@ public final class HudMapMatcher {
         public final String stockLabel;
         public final boolean roundabout;
         public final boolean exitTunnel;
+        public final int roadFeatureIcon;
         /** |map walk - phone distance| in metres for a confident result, NaN otherwise. */
         final double distanceErrorM;
 
@@ -52,6 +54,7 @@ public final class HudMapMatcher {
                 String stockLabel,
                 boolean roundabout,
                 boolean exitTunnel,
+                int roadFeatureIcon,
                 double distanceErrorM) {
             this.confident = confident;
             this.sideStreetMask = sideStreetMask;
@@ -64,11 +67,13 @@ public final class HudMapMatcher {
             this.stockLabel = stockLabel;
             this.roundabout = roundabout;
             this.exitTunnel = exitTunnel;
+            this.roadFeatureIcon = roadFeatureIcon;
             this.distanceErrorM = distanceErrorM;
         }
 
         static MatchResult fail(String diag) {
-            return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false, Double.NaN);
+            return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false,
+                    ClusterIcon.NONE, Double.NaN);
         }
     }
 
@@ -252,6 +257,7 @@ public final class HudMapMatcher {
         boolean exitTun = spokes.outgoingLinkAttrs != null
                 && chosenIdx < spokes.outgoingLinkAttrs.length
                 && (spokes.outgoingLinkAttrs[chosenIdx] & RoadGraphSource.ATTR_TUNNEL) != 0;
+        int roadFeature = pickGradeIcon(spokes, effectiveIcon, chosenIdx, relAngles, pickErr);
 
         String diag = "node=" + spokes.nodeId
                 + ",walk=" + Math.round(spokes.walkedDistanceM)
@@ -261,13 +267,57 @@ public final class HudMapMatcher {
                 + ",mask=0x" + Integer.toHexString(mask)
                 + (spokes.roundabout ? ",rot=1" : "")
                 + (exitTun ? ",tun=1" : "")
+                + (roadFeature != ClusterIcon.NONE ? ",roadIcon=0x" + Integer.toHexString(roadFeature) : "")
                 + (lanes != null ? ",mapLanes=" + approach.laneCount : "")
                 + (altIndex > 0 ? ",alt=" + altIndex : "");
         String exitLabel = exitName.trim();
         String label = exitTun && exitLabel.length() > 2 && exitLabel.endsWith("터널")
                 ? exitLabel : approach.intersectionName;
         return new MatchResult(true, mask, mainRel, dirType, lanes, diag, snappedName, exitName,
-                label, spokes.roundabout, exitTun, Math.abs(spokes.walkedDistanceM - targetDist));
+                label, spokes.roundabout, exitTun, roadFeature, pickErr);
+    }
+
+    private static int pickGradeIcon(RoadGraphSource.NodeSpokes spokes, int icon, int chosen,
+                                     int[] angles, double distanceError) {
+        int[] attrs = spokes.outgoingLinkAttrs;
+        if (spokes.roundabout || attrs == null || attrs.length != angles.length || spokes.approachEdge == null
+                || distanceError > 25.0 || spokes.approachEdge.crossTrackErrorM > 12.0) return ClusterIcon.NONE;
+        // Only generic straight/slight/fork guidance can acquire a map road feature.
+        int expected = expectedTurnAngle(null, icon);
+        if (!(ClusterIcon.tunnelEntranceIcon(icon) || icon == AaNavigationParser.FORK_LEFT
+                || icon == AaNavigationParser.FORK_RIGHT)
+                || expected == Maneuver.UNKNOWN_ANGLE) return ClusterIcon.NONE;
+        int main = angles[chosen];
+        double angleError = VehiclePose.angularDiffDeg(main, expected);
+        if (Math.abs(main) > 65 || angleError > 30.0
+                || (expected > 0 && main < 12) || (expected < 0 && main > -12)) return ClusterIcon.NONE;
+        for (int i = 0; i < angles.length; i++) {
+            if (i != chosen && VehiclePose.angularDiffDeg(angles[i], expected) < angleError + 12) {
+                return ClusterIcon.NONE;
+            }
+        }
+        final int gradeMask = RoadGraphSource.ATTR_OVERPASS | RoadGraphSource.ATTR_UNDERPASS;
+        final int featureMask = gradeMask | RoadGraphSource.ATTR_TUNNEL;
+        if ((spokes.approachEdge.linkAttrs & featureMask) != 0) return ClusterIcon.NONE;
+        int feature = attrs[chosen] & featureMask;
+        if (feature == RoadGraphSource.ATTR_UNDERPASS) {
+            return main >= 12 ? ClusterIcon.UNDERPASS_ENTRY_R : ClusterIcon.UNDERPASS_ENTRY_LC;
+        }
+        if (feature == RoadGraphSource.ATTR_OVERPASS) {
+            return main >= 12 ? ClusterIcon.OVERPASS_ENTRY_R : ClusterIcon.OVERPASS_ENTRY_LC;
+        }
+        if (feature != 0 || angles.length != 2) return ClusterIcon.NONE;
+        int other = 1 - chosen;
+        int separation = angles[other] - main;
+        if (Math.abs(angles[other]) > 65 || Math.abs(separation) < 12) return ClusterIcon.NONE;
+        int beside = attrs[other] & featureMask;
+        if (beside == RoadGraphSource.ATTR_UNDERPASS) {
+            return separation > 0 ? ClusterIcon.UNDERPASS_SIDE_L : ClusterIcon.UNDERPASS_SIDE_R;
+        }
+        if (beside == RoadGraphSource.ATTR_OVERPASS) {
+            return separation > 0 ? ClusterIcon.OVERPASS_SIDE_L : ClusterIcon.OVERPASS_SIDE_R;
+        }
+        return ClusterIcon.NONE;
     }
 
     /** Name shown with a turn. The phone's own signpost text ("신천동, 광명", "OO 방면") is what the driver reads on the
@@ -418,13 +468,14 @@ public final class HudMapMatcher {
             return d <= 24 ? (int) Math.round(d * 7.5) : (int) Math.round((d - 48) * 7.5);
         }
         switch (icon) {
-            case 0x41: case ClusterIcon.IC_ENTER_C: case ClusterIcon.IC_EXIT_C:
+            case 0x41: case 0xac: case ClusterIcon.IC_ENTER_C: case ClusterIcon.IC_EXIT_C:
             case ClusterIcon.OVERPASS_ENTRY_R: case ClusterIcon.OVERPASS_ENTRY_LC:
             case ClusterIcon.UNDERPASS_ENTRY_R: case ClusterIcon.UNDERPASS_ENTRY_LC:
             case ClusterIcon.OVERPASS_SIDE_L: case ClusterIcon.OVERPASS_SIDE_R:
             case ClusterIcon.UNDERPASS_SIDE_L: case ClusterIcon.UNDERPASS_SIDE_R:
                 return 0;
-            case 0x42: case 0x90: case ClusterIcon.IC_ENTER_R: case ClusterIcon.IC_EXIT_R:
+            case 0x42: case 0x90: case AaNavigationParser.FORK_RIGHT:
+            case ClusterIcon.IC_ENTER_R: case ClusterIcon.IC_EXIT_R:
                 return 45;
             case 0x43:
                 return 90;
@@ -434,7 +485,8 @@ public final class HudMapMatcher {
                 return -135;
             case 0x46: case ClusterIcon.UNPROTECTED_LEFT:
                 return -90;
-            case 0x47: case 0x91: case ClusterIcon.IC_ENTER_L: case ClusterIcon.IC_EXIT_L:
+            case 0x47: case 0x91: case AaNavigationParser.FORK_LEFT:
+            case ClusterIcon.IC_ENTER_L: case ClusterIcon.IC_EXIT_L:
                 return -45;
             case 0x48: case 0x49:
                 return 180;

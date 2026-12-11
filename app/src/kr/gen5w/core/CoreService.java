@@ -1208,6 +1208,13 @@ public final class CoreService extends Service {
             if (!res.confident) writeDebugLog("MAPMATCH[" + tag + "]: reject=" + res.diagnostic);
             return base;
         }
+        if (mapMatchEnabled && res.roadFeatureIcon != ClusterIcon.NONE) {
+            lastMapMatchedLanes = null;
+            StockTurn.Frame feature = StockTurn.build(maneuver, res.roadFeatureIcon, dist, base.near);
+            writeDebugLog("MAPMATCH[" + tag + "]: roadFeature=0x" + Integer.toHexString(res.roadFeatureIcon)
+                    + " display=0x" + Integer.toHexString(feature.displayType) + " " + res.diagnostic);
+            return feature;
+        }
         boolean phoneHasAngles = maneuver != null && maneuver.hasJunctionElementAngles
                 && maneuver.junctionElementAngles != null && maneuver.junctionElementAngles.length > 0;
         boolean phoneHasExitAngle = maneuver != null && maneuver.exitAngle != Maneuver.UNKNOWN_ANGLE;

@@ -13,6 +13,7 @@ typedef struct DPSession {
     int initialized,negotiated,desired,suspended;
     int feature_offered,offer_area,header_armed;
     uintptr_t stream;
+    int stream_rebind;
     uintptr_t window;
     uint64_t surface_epoch;
     DPFrameLabel header;
@@ -38,6 +39,7 @@ typedef struct {
 typedef struct {
     uint64_t generation,serial;
     int phase,desired,pending,negotiated;
+    uintptr_t stream;
     DPFrameLabel header;
 } DPSnapshot;
 

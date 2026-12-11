@@ -80,6 +80,40 @@ public class HudMapMatcherTest {
         HudMapMatcher.MatchResult mismatch = matcher.match(pose, impossible, 0x44, 100L, 1200L);
         check(!mismatch.confident, "missing road angle fails closed");
 
+        final int[] attrs = {RoadGraphSource.ATTR_UNDERPASS, 0};
+        final float[] angles = {45, 0};
+        RoadGraphSource gradeMock = new RoadGraphSource() {
+            public boolean isAvailable() { return true; }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
+                return new EdgeMatch(1, 1, 2, "Main", 0f, 50.0, 2.0, 2, null, HWY_LOCAL, 1.0f);
+            }
+            public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) {
+                return java.util.Collections.singletonList(snap(p, maxD, maxH));
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double dist, double tol, String road) {
+                return new NodeSpokes(2, 0f, angles, new String[]{"A", "B"},
+                        new int[]{10, 11}, false, 50.0, start, attrs);
+            }
+            public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String road) {
+                return null;
+            }
+        };
+        HudMapMatcher gradeMatcher = new HudMapMatcher(gradeMock);
+        check(gradeMatcher.match(pose, null, 0x42, 50L, 1100L).diagnostic.contains("roadIcon=0x5a"),
+                "right underpass exit with no phone road text selects the stock entry icon");
+        check(gradeMatcher.match(pose, null, 0x41, 50L, 1100L).diagnostic.contains("roadIcon=0x55"),
+                "following the confirmed adjacent road shows the underpass on its right");
+        attrs[0] = RoadGraphSource.ATTR_OVERPASS;
+        check(gradeMatcher.match(pose, null, 0x42, 50L, 1100L).diagnostic.contains("roadIcon=0x57"),
+                "right flyover exit selects the stock entry icon");
+        angles[1] = 37;
+        check(!gradeMatcher.match(pose, null, 0x42, 50L, 1100L).diagnostic.contains("roadIcon="),
+                "ambiguous parallel exit does not select a feature icon");
+        angles[1] = 0;
+        attrs[0] = RoadGraphSource.ATTR_UNDERPASS | RoadGraphSource.ATTR_TUNNEL;
+        check(!gradeMatcher.match(pose, null, 0x42, 50L, 1100L).diagnostic.contains("roadIcon="),
+                "tunnel overlap does not synthesize a grade icon");
+
         // Roundabout exit ordering + icon expectedTurnAngle + snappedRoadName / exitRoadName
         RoadGraphSource rotaryMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }

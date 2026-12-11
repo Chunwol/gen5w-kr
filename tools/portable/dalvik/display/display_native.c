@@ -21,7 +21,7 @@ static unsigned log_mismatch_logged;
  * its own budgets (log_new_session), and one hard per-process ceiling bounds the total. */
 static unsigned log_neg_count,log_info_count,log_total;
 #define DP_LOG_TOTAL_CAP 768u
-static int last_video_valid,last_video_parsed,last_video_accepted;
+static int last_video_valid,last_video_parsed,last_video_accepted,last_video_stream_changed;
 static DPGeometry last_video_g;
 static int last_render_mode=-1;
 static uint64_t last_ack_gen,last_ack_ser;
@@ -288,22 +288,26 @@ int dp_width_height_body(void *stream,int width,int height,void *screen,uintptr_
     if (dyn && caller_ok && dp_memory_range((uintptr_t)screen+0x38,128,1)) {
         DPGeometry g;memset(&g,0,sizeof(g));
         int parsed=dp_parse_config((const unsigned char *)screen+0x38,128,&g);
+        DPSnapshot before;dp_session_snapshot(&owner,&before);
+        int stream_changed=before.stream && before.stream!=(uintptr_t)stream;
         int accepted=dp_session_header(&owner,(uintptr_t)stream,(const unsigned char *)screen+0x38,128,now_ms());
         int changed=0,do_log=0;
         pthread_mutex_lock(&log_mutex);
         if (!last_video_valid || parsed!=last_video_parsed || accepted!=last_video_accepted ||
+            stream_changed!=last_video_stream_changed ||
             memcmp(&g,&last_video_g,sizeof(g))) {
             last_video_valid=1;last_video_parsed=parsed;last_video_accepted=accepted;last_video_g=g;
+            last_video_stream_changed=stream_changed;
             changed=1;
         }
         if (changed && log_video_count<32) {log_video_count++;do_log=1;}
         pthread_mutex_unlock(&log_mutex);
         if (do_log) {
             DPSnapshot snap;dp_session_snapshot(&owner,&snap);
-            dp_log_info("video gen=%llu ser=%llu parsed=%d acc=%d neg=%d ph=%d pend=%d coded=%ux%u rect=%u,%u,%u,%u",
+            dp_log_info("video gen=%llu ser=%llu parsed=%d acc=%d neg=%d ph=%d pend=%d coded=%ux%u rect=%u,%u,%u,%u stream_changed=%d",
                         (unsigned long long)snap.generation,(unsigned long long)snap.serial,
                         parsed,accepted,snap.negotiated,snap.phase,snap.pending,
-                        g.coded_w,g.coded_h,g.x,g.y,g.w,g.h);
+                        g.coded_w,g.coded_h,g.x,g.y,g.w,g.h,stream_changed);
         }
     } else if (dyn && !caller_ok) {
         int do_log=0;

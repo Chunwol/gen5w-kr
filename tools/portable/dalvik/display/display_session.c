@@ -16,7 +16,7 @@ static int live_locked(DPSession *s,uint64_t now) {
 static void clear_locked(DPSession *s) {
     if (s->state.generation) dp_stop(&s->state,s->state.generation);
     s->negotiated=0;s->feature_offered=0;s->offer_area=0;s->header_armed=0;
-    s->stream=0;memset(&s->header,0,sizeof(s->header));
+    s->stream=0;s->stream_rebind=0;memset(&s->header,0,sizeof(s->header));
     s->input_down=0;s->input_generation=s->input_serial=0;
     dp_provenance_reset(&s->provenance);
 }
@@ -116,6 +116,7 @@ int dp_session_surface(DPSession *s,uintptr_t window,uint64_t epoch,uint64_t now
     pthread_mutex_lock(&s->mutex);
     if (epoch<=s->surface_epoch) {pthread_mutex_unlock(&s->mutex);return 0;}
     int suspended=s->suspended;
+    if (!window && s->window && s->stream) s->stream_rebind=1;
     *old_window=s->window;s->window=window;s->surface_epoch=epoch;s->suspended=!window || !s->uuid;
     if (s->negotiated && s->root) {
         uint64_t previous=s->state.serial;
@@ -138,11 +139,19 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
     pthread_mutex_lock(&s->mutex);
     /* Invalidate first: an old/malformed config must not keep labeling new
      * packets using the previous header. Unknown never means latest serial. */
-    if (!s->stream || s->stream==stream) {
-        memset(&s->header,0,sizeof(s->header));
-        if (s->root && s->negotiated && live_locked(s,now) && parsed==1 &&
-            (g.coded_w==1280 || g.coded_w==1920) && g.coded_h==720 &&
-            !g.x && !g.y && g.h==720 && g.w==(s->state.pending?1280u:1920u)) {
+    int replacement=s->stream && s->stream!=stream;
+    int geometry_ok=parsed==1 && (g.coded_w==1280 || g.coded_w==1920) && g.coded_h==720 &&
+        !g.x && !g.y && g.h==720 && g.w==(s->state.pending?1280u:1920u);
+    if (!replacement) memset(&s->header,0,sizeof(s->header));
+    /* OEM can replace the video stream without replacing its control session.
+     * After a Surface removal, one matching replacement may take ownership.
+     * Its serial must differ from callbacks that are already in flight. */
+    if ((!replacement || s->stream_rebind) && s->root && s->negotiated && live_locked(s,now)) {
+        if (geometry_ok && (!replacement || dp_rebind(&s->state,s->generation,now))) {
+            if (replacement) {
+                s->stream_rebind=0;
+                dp_provenance_reset(&s->provenance);
+            }
             s->stream=stream;s->header.generation=s->generation;s->header.serial=s->state.serial;
             s->header.geometry=g;ok=1;
             /* The initial area is offered, not commanded: time spent waiting for
@@ -219,6 +228,7 @@ void dp_session_snapshot(DPSession *s,DPSnapshot *out) {
     pthread_mutex_lock(&s->mutex);
     out->generation=s->generation;out->serial=s->state.serial;out->phase=s->state.phase;
     out->desired=s->desired;out->pending=s->state.pending;out->negotiated=s->negotiated;
+    out->stream=s->stream;
     out->header=s->header;
     pthread_mutex_unlock(&s->mutex);
 }

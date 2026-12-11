@@ -27,6 +27,9 @@ public final class V039DipoIconTest {
         icon("keep left", 0x47, m(13, 0, 0, U));
         icon("keep right", 0x42, m(14, 0, 0, U));
         icon("off ramp without side uses the centre exit", ClusterIcon.IC_EXIT_C, m(8, 0, 0, U));
+        icon("explicit highway exit angle selects right ramp", ClusterIcon.IC_EXIT_R, m(8, 0, 0, 35));
+        icon("explicit highway entry angle selects left ramp", ClusterIcon.IC_ENTER_L, m(9, 0, 0, -45));
+        icon("nearly straight highway entry uses centre ramp", ClusterIcon.IC_ENTER_C, m(9, 0, 0, 8));
         icon("arrive end of navigation (type 10) maps to destination", 0x70, m(10, 0, 0, 0));
         icon("left-hand traffic stays empty", ClusterIcon.NONE, m(13, 1, 0, U));
         Maneuver rest = m(3, 0, 0, 0); rest.afterRoad = "안성휴게소";

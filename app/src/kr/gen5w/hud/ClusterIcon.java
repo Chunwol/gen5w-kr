@@ -76,8 +76,7 @@ public final class ClusterIcon {
                 return j == 0 && a != 0 && a != Maneuver.UNKNOWN_ANGLE ? roundaboutByAngle(a) : NONE;
             case 7:
                 return d == 0 && j == 1 ? roundaboutByAngle(a) : NONE;
-            case 8: return noAngle(d, j, a) ? IC_EXIT_C : NONE;
-            case 9: return noAngle(d, j, a) ? onRampIcon(m.afterRoad, m.desc) : NONE;
+            case 8: case 9: return d == 0 && j == 0 ? rampIcon(m) : NONE;
             case 10: case 12: return d == 0 && j == 0 ? 0x70 : NONE;
             case 15: return noAngle(d, j, a) ? 0xb0 : NONE;
             case 19: return d == 0 && j == 1 && (a == -180 || a == 180) ? 0x66 : NONE;
@@ -116,6 +115,19 @@ public final class ClusterIcon {
             case 53: return noAngle(d, j, a) ? 0xad : NONE;
             default: return NONE;
         }
+    }
+
+    private static int rampIcon(Maneuver maneuver) {
+        boolean entry = maneuver.type == 9;
+        int angle = maneuver.exitAngle;
+        if (angle == Maneuver.UNKNOWN_ANGLE || angle == 0 || angle == 360) {
+            return entry ? onRampIcon(maneuver.afterRoad, maneuver.desc) : IC_EXIT_C;
+        }
+        if (angle > 180 && angle < 360) angle -= 360;
+        if (angle < -90 || angle > 90) return NONE;
+        if (angle >= 12) return entry ? IC_ENTER_R : IC_EXIT_R;
+        if (angle <= -12) return entry ? IC_ENTER_L : IC_EXIT_L;
+        return entry ? IC_ENTER_C : IC_EXIT_C;
     }
 
     private static int onRampIcon(String road, String desc) {
