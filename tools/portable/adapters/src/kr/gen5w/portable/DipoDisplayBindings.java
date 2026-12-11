@@ -640,7 +640,7 @@ public final class DipoDisplayBindings {
       errorShown = true;
       restoreLayouts();
       long[] s = NATIVE.snapshot();
-      if (s != null && s.length == 14) {
+      if (s != null && s.length == DipoDisplayCoordinator.SNAPSHOT_LENGTH) {
         logInfo("ui.degraded gen=" + s[0] + " ser=" + s[1] + " ph=" + s[2] +
             " des=" + s[3] + " pend=" + s[4] + " neg=" + s[5] +
             " w=" + width() + " h=" + height());

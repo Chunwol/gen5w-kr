@@ -112,10 +112,10 @@ JNIEXPORT jlongArray JNICALL Java_kr_gen5w_portable_DisplayNative_snapshot(JNIEn
     (void)type;DPSnapshot s;
     if (!active || !dp_display_snapshot(&s)) return 0;
     const DPGeometry *g=&s.header.geometry;
-    jlong values[14]={(jlong)s.generation,(jlong)s.serial,s.phase,s.desired,s.pending,s.negotiated,
-        (jlong)s.header.generation,(jlong)s.header.serial,g->coded_w,g->coded_h,g->x,g->y,g->w,g->h};
-    jlongArray out=(*env)->NewLongArray(env,14);
-    if (out) (*env)->SetLongArrayRegion(env,out,0,14,values);return out;
+    jlong values[15]={(jlong)s.generation,(jlong)s.serial,s.phase,s.desired,s.pending,s.negotiated,
+        (jlong)s.header.generation,(jlong)s.header.serial,g->coded_w,g->coded_h,g->x,g->y,g->w,g->h,s.frame_ready};
+    jlongArray out=(*env)->NewLongArray(env,15);
+    if (out) (*env)->SetLongArrayRegion(env,out,0,15,values);return out;
 }
 JNIEXPORT jint JNICALL Java_kr_gen5w_portable_DisplayNative_prepareLegacy(JNIEnv *env,jclass type) {
     (void)env;(void)type;int result=0;
@@ -143,7 +143,7 @@ JNIEXPORT jboolean JNICALL Java_kr_gen5w_portable_DisplayNative_bindSurface(
 JNIEXPORT jboolean JNICALL Java_kr_gen5w_portable_DisplayNative_layout(
     JNIEnv *env,jclass type,jlongArray snapshot,jint width,jint height) {
     (void)type;jlong v[14];DPFrameLabel label;
-    if (!active || !snapshot || (*env)->GetArrayLength(env,snapshot)!=14) return JNI_FALSE;
+    if (!active || !snapshot || (*env)->GetArrayLength(env,snapshot)!=15) return JNI_FALSE;
     (*env)->GetLongArrayRegion(env,snapshot,0,14,v);
     if ((*env)->ExceptionCheck(env) || v[6]<=0 || v[7]<=0) return JNI_FALSE;
     for (unsigned n=8;n<14;n++) if (v[n]<0 || v[n]>16384) return JNI_FALSE;

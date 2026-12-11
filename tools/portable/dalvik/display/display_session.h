@@ -38,7 +38,7 @@ typedef struct {
 } DPInputLease;
 typedef struct {
     uint64_t generation,serial;
-    int phase,desired,pending,negotiated;
+    int phase,desired,pending,negotiated,frame_ready;
     uintptr_t stream;
     DPFrameLabel header;
 } DPSnapshot;

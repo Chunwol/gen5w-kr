@@ -31,6 +31,8 @@ public final class DipoDisplayCoordinator {
    * negotiated yet suspended (no display UUID) or silent never ticks. Without a bound, press events
    * would be consumed and dropped for as long as the phase stays "waiting". Native deadline + margin. */
   static final long WAIT_LIMIT_MS = 7000;
+  static final int SNAPSHOT_LENGTH = 15;
+  private static final int FRAME_READY = 14;
   private boolean visible, intentKnown, negotiated, failed, reported, pressed, liftRequired;
   private long generation, pressGeneration, pressSerial, lastNow = -1;
   private long waitingSince = -1, waitingGeneration, waitingSerial;
@@ -41,7 +43,7 @@ public final class DipoDisplayCoordinator {
     if (nativePort == null || view == null || service == null) throw new NullPointerException();
     this.nativePort = nativePort; this.view = view; this.service = service;
   }
-  private static boolean shape(long[] s) { return s != null && s.length == 14; }
+  private static boolean shape(long[] s) { return s != null && s.length == SNAPSHOT_LENGTH; }
   private static int area(int width,int height) {
     return height == 720 ? (width == 1920 ? 0 : width == 1280 ? 1 : -1) : -1;
   }
@@ -115,8 +117,10 @@ public final class DipoDisplayCoordinator {
         // Desired may have changed while the phone still owes the initial area.
         // Commit that pending header first; otherwise the single-flight command
         // can never advance. setLayoutParams itself is NOT a layout ack.
-        if (!view.layoutFits(width,height)) view.resize(width,height);
-        else if (s[2] == 1) nativePort.layout(s.clone(),width,height);
+        if (!view.layoutFits(width,height)) {
+          // Wait for a frame with the new crop before changing the dimensions of the visible Surface.
+          if (s[FRAME_READY] == 1) view.resize(width,height);
+        } else if (s[2] == 1) nativePort.layout(s.clone(),width,height);
       }
     }
     reportFailure();

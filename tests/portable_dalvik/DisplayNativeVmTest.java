@@ -19,12 +19,12 @@ public final class DisplayNativeVmTest {
             Class.forName("com.daudio.app.dipo.telechips.CarPlayService");
             check(DisplayNative.prepare(1)==1,"verified native transaction ready");
             long[] state=DisplayNative.snapshot();
-            check(state!=null && state.length==14 && state[0]==0 && state[2]==0 && state[5]==0,
+            check(state!=null && state.length==15 && state[0]==0 && state[2]==0 && state[5]==0 && state[14]==0,
                 "pre-create JNI snapshot uses full generation/serial/geometry schema");
             check(!DisplayNative.bindSurface(new Object(),1),"wrong Surface cannot mutate active state");
             check(DisplayNative.bindSurface(null,1),"null Surface lifecycle event accepted");
             check(!DisplayNative.bindSurface(null,1),"old Surface ticket rejected");
-            check(!DisplayNative.layout(new long[14],1920,720),"uncommitted layout never opens input");
+            check(!DisplayNative.layout(new long[15],1920,720),"uncommitted layout never opens input");
             check(!DisplayNative.input(new Object(),1,1,10,10,true),"wrong service type rejected");
             check(DisplayNative.poll()==0,"no root session means no command");
             check(DisplayNative.beforeDelete(),"pre-create teardown is safe");

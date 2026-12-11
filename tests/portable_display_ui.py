@@ -99,7 +99,7 @@ FILES['kr/gen5w/portable/GestureTest.java']='''package kr.gen5w.portable;
  static void event(UiTest.Screen s,int action){s.kL.info.mOnTouchListener.onTouch(s.kL,new MotionEvent(action));}
  public static void main(String[] ignored)throws Throwable {
  final Owner owner=new Owner();DipoDisplayBindings.create(owner,1);
- DisplayNative.state=new long[]{4,1,2,1,1,1,4,1,1920,720,0,0,1280,720};
+ DisplayNative.state=new long[]{4,1,2,1,1,1,4,1,1920,720,0,0,1280,720,1};
  UiTest.Screen s=new UiTest.Screen();s.kL.setOnTouchListener(new View.OnTouchListener(){
  public boolean onTouch(View v,MotionEvent e){DipoDisplayBindings.touch(owner,10,20,e.getAction()!=1);return true;}});
  DipoDisplayBindings.resumed(s);event(s,0);ck(DisplayNative.presses==1,"first DOWN accepted");
@@ -119,7 +119,7 @@ FILES['kr/gen5w/portable/NonDestructiveTest.java']='''package kr.gen5w.portable;
  static void ck(boolean b,String m){if(!b)throw new AssertionError(m);}
  public static void main(String[] args)throws Throwable {
  Owner owner=new Owner();DipoDisplayBindings.create(owner,1);
- DisplayNative.state=new long[]{4,0,0,1,1,0,0,0,0,0,0,0,0,0};
+ DisplayNative.state=new long[]{4,0,0,1,1,0,0,0,0,0,0,0,0,0,0};
  UiTest.Screen screen=new UiTest.Screen();DipoDisplayBindings.resumed(screen);
  String mode=args.length>0?args[0]:"unnegotiated";
  if(mode.equals("unnegotiated")) {
@@ -130,7 +130,7 @@ FILES['kr/gen5w/portable/NonDestructiveTest.java']='''package kr.gen5w.portable;
   screen.window.decor.w=1920;Handler.tick();
   ck(screen.kL.params.width==1280,"unnegotiated Surface must retain original width despite full decor");
  } else {
-  DisplayNative.state=new long[]{4,1,2,1,1,1,4,1,1920,720,0,0,1280,720};
+  DisplayNative.state=new long[]{4,1,2,1,1,1,4,1,1920,720,0,0,1280,720,1};
   Handler.tick();
   ck(DipoDisplayBindings.touch(owner,10,20,true),"negotiated committed touch uses dynamic coordinator");
   DisplayNative.state[2]=3;Handler.tick();
@@ -157,7 +157,7 @@ FILES['kr/gen5w/portable/PanelRoundTripTest.java']='''package kr.gen5w.portable;
  static void ck(boolean b,String m){if(!b)throw new AssertionError(m);}
  public static void main(String[] args)throws Throwable {
  Owner owner=new Owner();DipoDisplayBindings.create(owner,1);
- DisplayNative.state=new long[]{4,1,2,0,0,1,4,1,1920,720,0,0,1920,720};
+ DisplayNative.state=new long[]{4,1,2,0,0,1,4,1,1920,720,0,0,1920,720,1};
  UiTest.Screen s=new UiTest.Screen();s.window.decor.w=1920;s.kL.w=1920;
  DipoDisplayBindings.resumed(s);int binds=DisplayNative.binds;
  s.iO.on=true;DipoDisplayBindings.changed();Handler.tick();
@@ -166,8 +166,12 @@ FILES['kr/gen5w/portable/PanelRoundTripTest.java']='''package kr.gen5w.portable;
   boolean split=(round%2)==0;int w=split?1280:1920;int area=split?1:0;
   s.iO.on=split;DipoDisplayBindings.changed();Handler.tick();
   DisplayNative.state[1]=DisplayNative.state[7]=round+2;DisplayNative.state[2]=1;
-  DisplayNative.state[4]=area;DisplayNative.state[12]=w;
-  DipoDisplayBindings.changed();Handler.tick();ck(s.kL.params.width==w,"new verified header drives Surface size");
+  DisplayNative.state[4]=area;DisplayNative.state[12]=w;DisplayNative.state[14]=0;
+  int oldWidth=s.kL.params.width;
+  DipoDisplayBindings.changed();Handler.tick();
+  ck(s.kL.params.width==oldWidth,"header alone must not resize the Surface");
+  DisplayNative.state[14]=1;Handler.tick();
+  ck(s.kL.params.width==w,"queued frame and crop drive Surface size");
   s.kL.w=w;s.kR.w=w;s.kL.holder.callbacks.get(0).surfaceChanged(s.kL.holder,0,w,720);
   ck(DisplayNative.binds==binds,"size-only surfaceChanged must not create a new native presentation serial");
   DisplayNative.state[2]=2;Handler.tick();

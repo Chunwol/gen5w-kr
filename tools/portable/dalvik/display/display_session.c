@@ -10,8 +10,9 @@ int dp_session_init(DPSession *s,const DPCF *cf,int area) {
 static int live_locked(DPSession *s,uint64_t now) {
     if (!s->suspended) return dp_tick(&s->state,s->generation,now);
     if (s->state.phase!=DP_WAITING && s->state.phase!=DP_COMMITTED) return 0;
-    if (now<s->state.last_now) {s->state.phase=DP_FAILED;s->state.ready=0;return 0;}
-    s->state.last_now=now;return 1;
+    if (now==UINT64_MAX) {s->state.phase=DP_FAILED;s->state.ready=0;return 0;}
+    if (now>s->state.last_now) s->state.last_now=now;
+    return 1;
 }
 static void clear_locked(DPSession *s) {
     if (s->state.generation) dp_stop(&s->state,s->state.generation);
@@ -120,11 +121,12 @@ int dp_session_surface(DPSession *s,uintptr_t window,uint64_t epoch,uint64_t now
     *old_window=s->window;s->window=window;s->surface_epoch=epoch;s->suspended=!window || !s->uuid;
     if (s->negotiated && s->root) {
         uint64_t previous=s->state.serial;
+        if (now<s->state.last_now) now=s->state.last_now;
         /* Hidden/removed Surface is an explicit lifecycle suspension, not a
          * five-second phone failure. Resume a fresh presentation epoch, but
          * never resurrect an already failed transition or regress the clock. */
         if (suspended && (s->state.phase==DP_WAITING || s->state.phase==DP_COMMITTED) &&
-            now>=s->state.last_now && now<=UINT64_MAX-DP_TIMEOUT_MS)
+            now<=UINT64_MAX-DP_TIMEOUT_MS)
             s->state.deadline=now+DP_TIMEOUT_MS;
         if (dp_rebind(&s->state,s->generation,now) && s->header.generation==s->generation &&
             s->header.serial==previous && s->header.geometry.w==(s->state.pending?1280u:1920u))
@@ -159,6 +161,7 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
              * first usable header one full window (never shorten a later one). */
             if (!s->header_armed && !s->suspended && s->state.phase==DP_WAITING) {
                 s->header_armed=1;
+                now=s->state.last_now;
                 if (now<=UINT64_MAX-DP_TIMEOUT_MS && now+DP_TIMEOUT_MS>s->state.deadline)
                     s->state.deadline=now+DP_TIMEOUT_MS;
             }
@@ -228,6 +231,9 @@ void dp_session_snapshot(DPSession *s,DPSnapshot *out) {
     pthread_mutex_lock(&s->mutex);
     out->generation=s->generation;out->serial=s->state.serial;out->phase=s->state.phase;
     out->desired=s->desired;out->pending=s->state.pending;out->negotiated=s->negotiated;
+    out->frame_ready=(s->state.ready & (DP_FRAME | DP_CROP))==(DP_FRAME | DP_CROP) &&
+        s->header.generation==s->generation && s->header.serial==s->state.serial &&
+        !memcmp(&s->state.candidate,&s->header.geometry,sizeof(s->header.geometry));
     out->stream=s->stream;
     out->header=s->header;
     pthread_mutex_unlock(&s->mutex);

@@ -42,7 +42,10 @@ static int target_geometry(const DPGeometry *r, int area) {
 int dp_tick(DPState *s, uint64_t generation, uint64_t now) {
     if (!s || !generation || generation != s->generation ||
         (s->phase != DP_WAITING && s->phase != DP_COMMITTED)) return 0;
-    if (now < s->last_now || (s->phase == DP_WAITING && now >= s->deadline)) {
+    /* Independent render, packet and UI threads can sample CLOCK_MONOTONIC
+     * in one order and acquire the session mutex in another. */
+    if (now < s->last_now) now = s->last_now;
+    if (now == UINT64_MAX || (s->phase == DP_WAITING && now >= s->deadline)) {
         s->phase = DP_FAILED;
         s->ready = 0;
         return 0;
@@ -75,6 +78,7 @@ int dp_next_command(DPState *s, uint64_t generation, uint64_t now,
                     int *area, uint64_t *serial) {
     if (!area || !serial || !dp_tick(s, generation, now) ||
         s->phase != DP_COMMITTED || s->desired == s->committed) return 0;
+    now = s->last_now;
     if (s->serial == UINT64_MAX || now > UINT64_MAX - DP_TIMEOUT_MS) {
         s->phase = DP_FAILED;
         return 0;
@@ -117,6 +121,7 @@ int dp_stop(DPState *s, uint64_t generation) {
 
 int dp_rebind(DPState *s,uint64_t generation,uint64_t now) {
     if (!dp_tick(s,generation,now)) return 0;
+    now=s->last_now;
     if (s->serial==UINT64_MAX || now>UINT64_MAX-DP_TIMEOUT_MS) {
         s->phase=DP_FAILED;s->ready=0;return 0;
     }

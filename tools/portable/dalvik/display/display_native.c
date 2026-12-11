@@ -15,6 +15,7 @@ static int dynamic_enabled;
 static pthread_mutex_t records_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t log_mutex=PTHREAD_MUTEX_INITIALIZER;
 static unsigned log_srv_count,log_setup_count,log_video_count,log_render_count,log_cmd_count;
+static unsigned log_video_rejected_count;
 static unsigned log_mismatch_logged;
 /* Negotiation evidence. The 2026-12-10 car drive spent the per-process caps (16 / 32) on stream SETUPs and
  * /info replays, so the SETUP that decides viewAreas never reached the log. Each CarPlay session now gets
@@ -46,6 +47,7 @@ static int log_take(unsigned *counter,unsigned cap) {
 static void log_new_session(void) {
     pthread_mutex_lock(&log_mutex);
     log_srv_count=log_setup_count=log_neg_count=log_info_count=log_video_count=log_render_count=0;
+    log_video_rejected_count=log_mismatch_logged=0;
     pthread_mutex_unlock(&log_mutex);
 }
 static int records_empty(void) {
@@ -300,7 +302,9 @@ int dp_width_height_body(void *stream,int width,int height,void *screen,uintptr_
             last_video_stream_changed=stream_changed;
             changed=1;
         }
-        if (changed && log_video_count<32) {log_video_count++;do_log=1;}
+        unsigned *budget=accepted?&log_video_count:&log_video_rejected_count;
+        /* Animated intermediate widths exhausted the log before the target header arrived. */
+        if (changed && *budget<32 && log_total<DP_LOG_TOTAL_CAP) {(*budget)++;log_total++;do_log=1;}
         pthread_mutex_unlock(&log_mutex);
         if (do_log) {
             DPSnapshot snap;dp_session_snapshot(&owner,&snap);
@@ -312,7 +316,7 @@ int dp_width_height_body(void *stream,int width,int height,void *screen,uintptr_
     } else if (dyn && !caller_ok) {
         int do_log=0;
         pthread_mutex_lock(&log_mutex);
-        if (!log_mismatch_logged && log_video_count<32) {log_mismatch_logged=1;log_video_count++;do_log=1;}
+        if (!log_mismatch_logged && log_total<DP_LOG_TOTAL_CAP) {log_mismatch_logged=1;log_total++;do_log=1;}
         pthread_mutex_unlock(&log_mutex);
         if (do_log) dp_log_info("video caller_mismatch off=0x%x",(unsigned int)caller_off);
     }

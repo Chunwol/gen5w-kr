@@ -12,7 +12,7 @@ import java.util.*;
 public final class CoordinatorTest {
  static void ck(boolean b,String m){if(!b)throw new AssertionError(m);}
  static class Native implements DipoDisplayCoordinator.NativePort {
-  long[] s={4,1,1,1,1,1,4,1,1920,720,0,0,1280,720};
+  long[] s={4,1,1,1,1,1,4,1,1920,720,0,0,1280,720,0};
   List<String> calls=new ArrayList<String>();boolean failLift;long epoch;
   public long[] snapshot(){return s.clone();}
   public boolean desire(int area){calls.add("desire"+area);s[3]=area;return true;}
@@ -42,7 +42,9 @@ public final class CoordinatorTest {
   ck(v.requestedWidth==0&&n.calls.contains("layout1280"),"pending split header, not desired full, drives layout");
   ck(!c.touch(20,20,true),"layout alone cannot enable input");
   n.s[1]=n.s[7]=2;n.s[2]=1;n.s[4]=0;n.s[12]=1920;
-  c.update(1920,720,20);ck(v.requestedWidth==1920,"new full header resizes presentation");
+  c.update(1920,720,20);ck(v.requestedWidth==0,"full header alone cannot stretch the queued split frame");
+  n.s[14]=1;c.update(1920,720,21);
+  ck(v.requestedWidth==1920,"a queued full frame with the correct crop can resize the presentation");
   ck(!n.calls.contains("layout1920"),"setLayoutParams is not measured layout acknowledgement");
   v.width=1920;c.update(1920,720,30);ck(n.calls.contains("layout1920"),"measured full layout acknowledged");
   n.s[2]=2;ck(c.touch(1919,719,true),"commit opens rightmost valid pixel");

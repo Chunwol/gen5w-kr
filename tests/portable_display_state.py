@@ -226,9 +226,18 @@ class DisplayStateTest(unittest.TestCase):
         self.assertEqual(self.touch(state, now=5101), (0, -5., -6.))
         self.assertEqual(self.command(state, now=5101), (0, -9, 999))
 
-    def test_clock_regression_and_overflow_fail_closed(self):
+    def test_delayed_render_clock_sample_cannot_fail_a_committed_full_view(self):
+        state = self.begin(area=0)
+        self.commit(state, now=200)
+        self.assertEqual(self.lib.dp_tick(C.byref(state), 7, 201), 1)
+        # A renderer sampled 200 before the UI acquired the lock at 201.
+        self.assertEqual(self.lib.dp_tick(C.byref(state), 7, 200), 1)
+        self.assertEqual((state.phase, state.last_now, state.committed), (2, 201, 0))
+        self.assertEqual(self.touch(state, x=1919., now=200), (1, 1919., 300.))
+
+    def test_clock_failure_and_overflow_fail_closed(self):
         state = self.begin()
-        self.assertEqual(self.lib.dp_tick(C.byref(state), 7, 99), 0)
+        self.assertEqual(self.lib.dp_tick(C.byref(state), 7, 2**64 - 1), 0)
         self.assertEqual(state.phase, 3)
         for generation, area, now in ((0, 1, 100), (7, 2, 100), (7, 1, 2**64-5000)):
             fresh = State()
@@ -275,8 +284,8 @@ class DisplayStateTest(unittest.TestCase):
         self.assertEqual(self.ack(state, 1, now=104), 0)
         self.assertEqual(self.ack(state, 2, now=104), 1)
         self.assertEqual(self.touch(state, now=104), (1, 100., 300.))
-        self.assertEqual(fn(C.byref(state), 7, 102), 0)
-        self.assertEqual(state.phase, 3)
+        self.assertEqual(fn(C.byref(state), 7, 102), 1)
+        self.assertEqual((state.phase, state.serial, state.last_now, state.deadline), (1, 3, 104, 5104))
 
 
 if __name__ == '__main__':

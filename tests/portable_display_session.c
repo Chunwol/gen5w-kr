@@ -69,10 +69,15 @@ int main(void) {
     header(raw,1920,1920);
     assert(dp_session_header(&owner,0x1234,raw,128,109));
     assert(dp_session_label(&owner,0x1234,&newer,109) && newer.serial==2);
+    dp_session_snapshot(&owner,&snap);assert(!snap.frame_ready);
     assert(!dp_session_ack(&owner,&first,DP_FRAME,110));
-    assert(!dp_session_ack(&owner,&newer,DP_LAYOUT,110));
     assert(!dp_session_ack(&owner,&newer,DP_CROP,110));
-    assert(dp_session_ack(&owner,&newer,DP_FRAME,110));
+    dp_session_snapshot(&owner,&snap);assert(!snap.frame_ready);
+    assert(!dp_session_ack(&owner,&newer,DP_FRAME,109)); /* renderer sample captured before the crop observer */
+    dp_session_snapshot(&owner,&snap);assert(snap.frame_ready && snap.phase==DP_WAITING);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,111));
+    assert(dp_session_label(&owner,0x1234,&newer,110)); /* stale sample after the full view was committed */
+    dp_session_snapshot(&owner,&snap);assert(snap.frame_ready && snap.phase==DP_COMMITTED);
     /* Owner-queue full teardown during SendCommand must not wait on sender. */
     assert(dp_session_detach(&owner,&a));
     assert(owner.feature_offered==0);
