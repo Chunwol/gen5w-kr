@@ -13,29 +13,32 @@ public final class LaneFrame {
         boolean[] recommended = new boolean[lanes.lanes.size()];
         for (int i = 0; i < lanes.lanes.size(); i++) {
             GuidanceParser.Lane lane = lanes.lanes.get(i);
-            if (lane.index != base+i || lane.angles == null || lane.highlights == null
-                    || lane.angles.length == 0 || lane.angles.length > 3) return clear();
+            if (lane.index != base+i || lane.angles == null || lane.highlights == null) return clear();
+            int highlighted = 0;
+            for (int angle : lane.highlights) {
+                int direction = direction(angle);
+                if (direction == 0) return clear();
+                highlighted |= 1 << direction;
+            }
             int seen = 0;
             int outSlot = 0;
             boolean highlightAll = lane.status == 2 && lane.highlights.length == 0;
-            for (int j = 0; j < lane.angles.length; j++) {
-                int direction = direction(lane.angles[j]);
-                if (direction == 0) return clear();
-                if ((seen & (1 << direction)) != 0) continue;
-                seen |= 1 << direction;
-                boolean highlight = highlightAll;
-                for (int angle : lane.highlights) if (direction(angle) == direction) highlight = true;
-                int poss = highlight ? 2 : (lane.status == 0 ? 3 : 1);
-                out[0x13 + 3 * i + outSlot] = (byte) direction;
-                out[3 + i] |= poss << (2 * outSlot);
-                recommended[i] |= highlight;
-                outSlot++;
-            }
-            int highlights = 0;
-            for (int angle : lane.highlights) {
-                int direction = direction(angle);
-                if (direction == 0 || (seen & (1 << direction)) == 0) return clear();
-                highlights |= 1 << direction;
+            // CarPlay can send the recommended directions separately from ordinary ones.
+            for (int[] angles : new int[][]{lane.angles, lane.highlights}) {
+                for (int angle : angles) {
+                    int direction = direction(angle);
+                    if (direction == 0) return clear();
+                    int bit = 1 << direction;
+                    if ((seen & bit) != 0) continue;
+                    if (outSlot == 3) return clear();
+                    seen |= bit;
+                    boolean highlight = highlightAll || (highlighted & bit) != 0;
+                    int poss = highlight ? 2 : (lane.status == 0 ? 3 : 1);
+                    out[0x13 + 3 * i + outSlot] = (byte) direction;
+                    out[3 + i] |= poss << (2 * outSlot);
+                    recommended[i] |= highlight;
+                    outSlot++;
+                }
             }
             if (outSlot == 0) return clear();
         }

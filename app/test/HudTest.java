@@ -68,7 +68,21 @@ public final class HudTest {
         eq("unsigned 16-bit -45deg lane direction", encodedU16[0x13] & 255, 8);
         eq("unsigned 16-bit -90deg lane direction", encodedU16[0x14] & 255, 7);
         lane.highlights = new int[]{45};
-        eq("highlight absent from angles clears", LaneFrame.encode(lanes,0)[1], 0);
+        eq("four distinct directions across both fields clear", LaneFrame.encode(lanes,0)[1], 0);
+        // CarPlay can send ordinary and recommended directions in separate lists.
+        lane.status = 2;
+        lane.angles = new int[]{-180,-90};
+        lane.highlights = new int[]{0};
+        byte[] split = LaneFrame.encode(lanes,0);
+        eq("separate recommended angle stays in the lane", split[1], 1);
+        eq("separate recommendation keeps the two ordinary directions", split[3], 1 | (1<<2) | (2<<4));
+        eq("separate recommended straight direction", split[0x15], 1);
+        lane.angles = new int[0];
+        lane.highlights = new int[]{90};
+        byte[] highlightOnly = LaneFrame.encode(lanes,0);
+        eq("highlight-only right lane appears", highlightOnly[1], 1);
+        eq("highlight-only direction is right", highlightOnly[0x13], 3);
+        eq("highlight-only turn is recommended", highlightOnly[3], 2);
         lane.highlights = new int[0]; lane.angles = new int[]{400};
         eq("unknown angle clears", LaneFrame.encode(lanes,0)[1], 0);
         lane.angles = new int[]{0,45,90,135};

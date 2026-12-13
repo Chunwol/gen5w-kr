@@ -60,6 +60,7 @@ public final class GuidanceSession {
     private boolean laneVisible;
     private boolean laneVisibleExplicit;
     private long distance = -1, sentDistance = Long.MIN_VALUE;
+    private long previousTurnDistance = -1;
     private long remaining = -1, sentRemaining = Long.MIN_VALUE;
     private String destination = "", sentDestination;
     private long timeLeft = -1, sentTimeMinute = Long.MIN_VALUE, timeLeftAtMs = System.currentTimeMillis();
@@ -124,7 +125,7 @@ public final class GuidanceSession {
         if (update == null) { disconnect(); return; }
         boolean wasActive = isDisplayActive();
         boolean changed = component >= 0 && component != update.component;
-        if (changed) { phoneRoute = false; maneuvers.clear(); clearLaneState(); current = new int[0]; state = -1; holdingLocating = false; locatingSinceMs = -1L; source = null; distance = -1; remaining = -1; destination = ""; timeLeft = -1; wasActive = false; }
+        if (changed) { phoneRoute = false; maneuvers.clear(); clearLaneState(); current = new int[0]; state = -1; holdingLocating = false; locatingSinceMs = -1L; source = null; distance = -1; previousTurnDistance = -1; remaining = -1; destination = ""; timeLeft = -1; wasActive = false; }
         component = update.component;
         if (update.hasSource) {
             if (source != null && !source.equals(update.source)) {
@@ -132,7 +133,7 @@ public final class GuidanceSession {
                 maneuvers.clear(); current = new int[0];
                 clearLaneState();
                 holdingLocating = false; locatingSinceMs = -1L;
-                distance = -1; remaining = -1; destination = ""; timeLeft = -1;
+                distance = -1; previousTurnDistance = -1; remaining = -1; destination = ""; timeLeft = -1;
                 wasActive = false;
             }
             source = update.source;
@@ -170,10 +171,21 @@ public final class GuidanceSession {
             clearLaneSelection();
         }
         if (update.hasCurrent && !keepEmptyLocatingCurrent) {
-            if (!Arrays.equals(current,update.current)) distance = -1;
+            if (current.length == 0 || update.current.length == 0) {
+                distance = -1;
+                previousTurnDistance = -1;
+            } else if (current[0] != update.current[0]) {
+                // CarPlay can select the next turn while still repeating the
+                // previous turn's distance, including in distance-only updates.
+                if (distance >= 0) previousTurnDistance = distance;
+                distance = -1;
+            }
             current = update.current.clone();
         }
-        if (update.hasDistance) distance = update.distanceToNext;
+        if (update.hasDistance && (previousTurnDistance < 0 || update.distanceToNext != previousTurnDistance)) {
+            distance = update.distanceToNext;
+            if (distance >= 0) previousTurnDistance = -1;
+        }
         if (update.hasRemaining && (update.distanceRemaining >= 0 || !phoneRoute)) remaining = update.distanceRemaining;
         if (update.hasTime && (update.timeRemaining >= 0 || !phoneRoute)) { timeLeft = update.timeRemaining; timeLeftAtMs = System.currentTimeMillis(); }
         // Naver CarPlay sends no TimeRemaining (-1) but a valid EstimatedTimeOfArrival (id 5, Unix
@@ -202,6 +214,7 @@ public final class GuidanceSession {
             if (!(phoneRoute && state == STATE_LOCATING)) { maneuvers.clear(); current = new int[0]; }
             clearLaneState();
             distance = -1;
+            previousTurnDistance = -1;
             if (!phoneRoute) { remaining = -1; destination = ""; timeLeft = -1; }
         }
         render();
@@ -221,6 +234,7 @@ public final class GuidanceSession {
         if (!(phoneRoute && state == STATE_LOCATING)) { maneuvers.clear(); current = new int[0]; }
         clearLaneState();
         distance = -1;
+        previousTurnDistance = -1;
         // Expire stale maneuver output, not route totals, ownership or the route's maneuver list.
         render();
     }
@@ -252,7 +266,7 @@ public final class GuidanceSession {
         phoneRouteStartedAtMs = -1L;
         stockIdleLanes = null;
         stockIdleLaneAtMs = -1L;
-        distance = -1; remaining = -1; destination = ""; timeLeft = -1;
+        distance = -1; previousTurnDistance = -1; remaining = -1; destination = ""; timeLeft = -1;
         emit(TurnFrame.clear());
         emitLanes(LaneFrame.clear());
         emitTbt(null, 0, 0, -1);

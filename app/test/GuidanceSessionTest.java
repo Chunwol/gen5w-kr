@@ -15,7 +15,8 @@ public final class GuidanceSessionTest {
         long remain = Long.MIN_VALUE; int remainWrites;
         public boolean remaining(long m) { remain = m; remainWrites++; return true; }
         boolean rejectTbt, rejectTurns; int tbtWrites, tbtIcon;
-        public boolean tbt(int icon, int secondIcon, long m) { if (rejectTbt) return false; tbtWrites++; tbtIcon = icon; return true; }
+        long tbtDistance;
+        public boolean tbt(int icon, int secondIcon, long m) { if (rejectTbt) return false; tbtWrites++; tbtIcon = icon; tbtDistance = m; return true; }
         byte[] turns, lanes;
         int laneWrites;
         boolean rejectLane;
@@ -43,6 +44,29 @@ public final class GuidanceSessionTest {
     static boolean blank(Sink sink) { return sink.turns != null && sink.turns.length == 2 && sink.turns[0] == (byte)0xf2 && sink.turns[1] == 0; }
     static Item n(int id, int... values) { Item it = new Item(); it.id = id; it.ints = values; return it; }
     public static void main(String[] args) throws Exception {
+        {
+            Sink output = new Sink();
+            GuidanceSession guidance = new GuidanceSession(output);
+            guidance.maneuver(m(9, 2));
+            guidance.maneuver(m(12, 14));
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,12), n(13,9)));
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,12), n(13,12)));
+            check("new turn shows its own icon with unknown distance when the old final distance repeats",
+                    output.tbtIcon == 0x42 && output.tbtDistance == -1);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(10,12)));
+            check("distance-only repetitions from the previous turn stay hidden", output.tbtDistance == -1);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(10,947)));
+            check("the first new distance appears without waiting for another selection", output.tbtDistance == 947);
+            guidance.maneuver(m(13, 2));
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(13,12,13)));
+            check("a change to the following turn keeps the current turn distance", output.tbtDistance == 947);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(13,13), n(10,947)));
+            check("a repeated long distance is also withheld for a new turn", output.tbtDistance == -1);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(10,21)));
+            check("the next distinct sample can be close", output.tbtDistance == 21);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(13,12), n(10,9)));
+            check("a different short distance on selection appears immediately", output.tbtDistance == 9);
+        }
         {
             Sink rs = new Sink(); GuidanceSession rsess = new GuidanceSession(rs);
             rsess.maneuver(m(7, 1));

@@ -91,10 +91,18 @@ public class HudMapMatcherTest {
                 return java.util.Collections.singletonList(snap(p, maxD, maxH));
             }
             public NodeSpokes walkToJunction(EdgeMatch start, double dist, double tol, String road) {
+                if (dist > 100.0) {
+                    return new NodeSpokes(367, 0f, new float[]{61f, 1f}, new String[]{"Side", "Main"},
+                            new int[]{12, 13}, false, 159.0, start, new int[]{0, 0});
+                }
                 return new NodeSpokes(2, 0f, angles, new String[]{"A", "B"},
                         new int[]{10, 11}, false, 50.0, start, attrs);
             }
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String road) {
+                if (after == 159.0) {
+                    return new NodeSpokes(361, 0f, new float[]{0f, 18f}, new String[]{"Main", "Side"},
+                            new int[]{14, 15}, false, 181.0, start, new int[]{attrs[0], 0});
+                }
                 return null;
             }
         };
@@ -103,6 +111,10 @@ public class HudMapMatcherTest {
                 "right underpass exit with no phone road text selects the stock entry icon");
         check(gradeMatcher.match(pose, null, 0x41, 50L, 1100L).diagnostic.contains("roadIcon=0x55"),
                 "following the confirmed adjacent road shows the underpass on its right");
+        check(gradeMatcher.match(pose, null, 0x41, 174L, 1100L).roadFeatureIcon == ClusterIcon.UNDERPASS_ENTRY_LC,
+                "a validated underpass seven metres from the phone target beats the earlier plain junction");
+        check(gradeMatcher.match(pose, null, 0x41, 169L, 1100L).roadFeatureIcon == ClusterIcon.NONE,
+                "an underpass farther from the phone target does not displace an earlier match");
         attrs[0] = RoadGraphSource.ATTR_OVERPASS;
         check(gradeMatcher.match(pose, null, 0x42, 50L, 1100L).diagnostic.contains("roadIcon=0x57"),
                 "right flyover exit selects the stock entry icon");

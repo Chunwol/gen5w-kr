@@ -168,7 +168,9 @@ public final class HafAipCameraReader implements Closeable {
             if (dist > rangeM) continue;
             double bearing = Math.toDegrees(Math.atan2(dxM, dyM));
             double off = angleDiff(bearing, pose.bearingDeg);
-            if (dist > 15.0 && Math.abs(off) > bearingTolDeg) continue;
+            // Nearby cameras can sit off the side of the lane, but a passed
+            // camera must not become eligible again within the 15 m radius.
+            if (Math.abs(off) > (dist <= 15.0 ? 90.0 : bearingTolDeg)) continue;
             if (Math.abs(angleDiff(c.headingDeg, pose.bearingDeg)) > headingTolDeg) continue;
             if (best == null || dist < best.distM) best = new Ahead(c, dist, off);
         }

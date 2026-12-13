@@ -111,6 +111,13 @@ public final class HafAipCameraReaderTest {
         double lonEast = lonDeg(A_LON) + 100.0 / (111320.0 * Math.cos(Math.toRadians(latDeg(A_LAT))));
         check("camera behind the vehicle is ignored",
                 r.nearestAhead(new VehiclePose(latDeg(A_LAT), lonEast, 90f, 20f, 5f, 0L), 300, 30, 45) == null);
+        double nearAfter = lonDeg(A_LON) + 13.0 / (111320.0 * Math.cos(Math.toRadians(latDeg(A_LAT))));
+        check("camera 13 m behind cannot start or reassert a warning",
+                r.nearestAhead(new VehiclePose(latDeg(A_LAT), nearAfter, 90f, 20f, 5f, 0L), 300, 30, 45) == null);
+        double nearBefore = lonDeg(A_LON) - 13.0 / (111320.0 * Math.cos(Math.toRadians(latDeg(A_LAT))));
+        HafAipCameraReader.Ahead stillAhead =
+                r.nearestAhead(new VehiclePose(latDeg(A_LAT), nearBefore, 90f, 20f, 5f, 0L), 300, 30, 45);
+        check("camera 13 m ahead remains eligible", stillAhead != null && stillAhead.camera.id == 111);
         check("opposite-direction vehicle ignores a camera that faces the other way",
                 r.nearestAhead(new VehiclePose(latDeg(A_LAT), lonEast, 270f, 20f, 5f, 0L), 300, 30, 45) == null);
         check("range limit is applied",

@@ -202,6 +202,7 @@ public final class HudMapMatcher {
         RoadGraphSource.NodeSpokes pick = null;
         int[] pickRel = null;
         int chosenIdx = -1;
+        int roadFeature = ClusterIcon.NONE;
         double pickErr = Double.MAX_VALUE;
         RoadGraphSource.NodeSpokes nearest = spokes;
         double nearestErr = Double.MAX_VALUE;
@@ -214,11 +215,19 @@ public final class HudMapMatcher {
                 nearest = cur;
                 nearestErr = err;
             }
-            if (idx >= 0 && (pick == null || err + 10.0 < pickErr)) {
-                pick = cur;
-                pickRel = rel;
-                chosenIdx = idx;
-                pickErr = err;
+            if (idx >= 0) {
+                int grade = pickGradeIcon(cur, effectiveIcon, idx, rel, err);
+                // A closer, verified grade transition is stronger evidence than
+                // the usual 10 m margin between two ordinary junctions.
+                boolean strongerGrade = grade != ClusterIcon.NONE && roadFeature == ClusterIcon.NONE
+                        && err < pickErr;
+                if (pick == null || strongerGrade || err + 10.0 < pickErr) {
+                    pick = cur;
+                    pickRel = rel;
+                    chosenIdx = idx;
+                    pickErr = err;
+                    roadFeature = grade;
+                }
             }
             if (cur.roundabout) break;
             RoadGraphSource.NodeSpokes next = active.walkToNextJunction(
@@ -257,8 +266,6 @@ public final class HudMapMatcher {
         boolean exitTun = spokes.outgoingLinkAttrs != null
                 && chosenIdx < spokes.outgoingLinkAttrs.length
                 && (spokes.outgoingLinkAttrs[chosenIdx] & RoadGraphSource.ATTR_TUNNEL) != 0;
-        int roadFeature = pickGradeIcon(spokes, effectiveIcon, chosenIdx, relAngles, pickErr);
-
         String diag = "node=" + spokes.nodeId
                 + ",walk=" + Math.round(spokes.walkedDistanceM)
                 + ",xte=" + Math.round(snapped.crossTrackErrorM)
