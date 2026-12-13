@@ -167,6 +167,7 @@ public final class CoreService extends Service {
             public boolean tbt(Maneuver maneuver, int icon, int secondIcon, long meters) {
                 if (!refreshOwnership()) return false;
                 int previousStockIcon = cpStockIcon;
+                byte[] previousMapLanes = lastMapMatchedLanes;
                 cpStockIcon = ClusterIcon.NONE;
                 try {
                     if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
@@ -234,7 +235,12 @@ public final class CoreService extends Service {
                 } catch (RuntimeException e) { return outputError(e); }
                   catch (LinkageError e) { return outputError(e); }
                   finally {
-                      if (previousStockIcon != cpStockIcon && session != null) session.invalidateTurnList();
+                      if (session != null) {
+                          if (previousStockIcon != cpStockIcon) session.invalidateTurnList();
+                          if (previousStockIcon != cpStockIcon || !java.util.Arrays.equals(previousMapLanes, lastMapMatchedLanes)) {
+                              session.invalidateLanes();
+                          }
+                      }
                   }
             }
             public boolean remaining(long meters) {
@@ -272,6 +278,7 @@ public final class CoreService extends Service {
                             && java.util.Arrays.equals(frame, LaneFrame.clear())) {
                         out = lastMapMatchedLanes;
                     }
+                    out = LaneFrame.withRoadFeature(out, cpStockIcon);
                     cluster.updateLaneInfo(out);
                     writeDebugLog("OURS updateLaneInfo " + hex(out));
                     logLaneBits(out);
@@ -393,7 +400,10 @@ public final class CoreService extends Service {
         }
         if (bound) { unbindService(connection); bound = false; }
         io.removeCallbacksAndMessages(null);
-        io.post(new Runnable() { public void run() { shutdownOutputs(); } });
+        io.post(new Runnable() { public void run() {
+            sendCameraFrame(null, Integer.MIN_VALUE);
+            shutdownOutputs();
+        } });
         worker.quitSafely();
         super.onDestroy();
     }
@@ -616,6 +626,7 @@ public final class CoreService extends Service {
         lastCrossroadSent = null;
         lastPe00Bucket = Long.MIN_VALUE;
         session.invalidateOutput();
+        aaRoute.invalidateOutput();
         DriveLog.core(27, e instanceof LinkageError ? 2 : 1, 0, 0, 0, 0, 0);
         if(report)Log.w(TAG, "cluster output failed: " + e.getClass().getSimpleName());
         return false;
@@ -1175,14 +1186,38 @@ public final class CoreService extends Service {
     /** io thread. A failed lane write stays pending in aaRoute and is retried with the turn. */
     private void writeAaLanes(byte[] frame) {
         if (frame == null) return;
+        byte[] out = LaneFrame.withRoadFeature(frame, aaStockIcon);
         try {
             if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
-            cluster.updateLaneInfo(frame);
+            cluster.updateLaneInfo(out);
             aaRoute.laneSent();
-            writeDebugLog("OURS updateLaneInfo " + hex(frame));
-            logLaneBits(frame);
-            writeDebugLog("AA_LANE: updated " + frame.length + " bytes");
+            writeDebugLog("OURS updateLaneInfo " + hex(out));
+            logLaneBits(out);
+            writeDebugLog("AA_LANE: updated " + out.length + " bytes");
         } catch (Throwable e) { outputError(e); }
+    }
+
+    private void updateAaLaneOutput(int icon, Maneuver maneuver, long t, int previousStockIcon) {
+        byte[] held = aaRoute.lanes();
+        byte[] next = held;
+        if (!aaLanesFromPhone) {
+            byte[] clear = LaneFrame.clear();
+            next = null;
+            if (stockIdleLaneEnabled && lastStockIdleLane != null && lastStockIdleLaneMs >= 0L
+                    && t >= lastStockIdleLaneMs && t - lastStockIdleLaneMs < 5000L) {
+                next = StockIdleLaneMerger.mergeWithPhoneTurn(lastStockIdleLane, icon, maneuver);
+            }
+            if ((next == null || java.util.Arrays.equals(next, clear)) && mapMatchEnabled && hafLaneEnabled
+                    && (aaPhoneLaneAtMs < 0L || t - aaPhoneLaneAtMs >= GuidanceSession.STOCK_IDLE_LANE_FALLBACK_DELAY_MS)) {
+                next = lastMapMatchedLanes;
+            }
+            if (next == null) next = clear;
+            if (held == null && java.util.Arrays.equals(next, clear)) return;
+        }
+        boolean featureChanged = previousStockIcon != aaStockIcon && !aaRoute.lanePending()
+                && !java.util.Arrays.equals(LaneFrame.withRoadFeature(held, previousStockIcon),
+                        LaneFrame.withRoadFeature(held, aaStockIcon));
+        if ((!java.util.Arrays.equals(held, next) || featureChanged) && aaRoute.updateDerivedLanes(next)) writeAaLanes(next);
     }
 
     private StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
@@ -1277,6 +1312,7 @@ public final class CoreService extends Service {
         Maneuver maneuver = aaRoute.maneuver();
         int displayIcon = TurnFrame.effectiveIcon(icon, dist);
         int displaySecond = dist > TurnFrame.farStraightThresholdMeters() ? 0 : secondIcon;
+        int previousStockIcon = aaStockIcon;
         String key = StockTurn.maneuverKey(maneuver, displayIcon, road);
         if (aaNearManeuverKey == null || !aaNearManeuverKey.equals(key)) {
             aaStockNear = false;
@@ -1324,24 +1360,8 @@ public final class CoreService extends Service {
                 lastCrossroadSent = cross;
             }
             if (!syncAaTunnel(tunnel, dist)) return;
-            boolean stockIdleFresh = stockIdleLaneEnabled && lastStockIdleLaneMs >= 0L
-                    && (now() - lastStockIdleLaneMs) < 5000L;
-            if (!aaLanesFromPhone) {
-                if (stockIdleFresh && lastStockIdleLane != null) {
-                    byte[] merged = StockIdleLaneMerger.mergeWithPhoneTurn(lastStockIdleLane, displayIcon, maneuver);
-                    if (merged != null && !java.util.Arrays.equals(merged, LaneFrame.clear())
-                            && !java.util.Arrays.equals(merged, aaRoute.lanes())) {
-                        aaRoute.updateLanes(merged, now());
-                        writeAaLanes(merged);
-                    }
-                } else if (mapMatchEnabled && hafLaneEnabled && lastMapMatchedLanes != null
-                        && (aaPhoneLaneAtMs < 0L || now() - aaPhoneLaneAtMs >= GuidanceSession.STOCK_IDLE_LANE_FALLBACK_DELAY_MS)
-                        && !java.util.Arrays.equals(lastMapMatchedLanes, aaRoute.lanes())) {
-                    aaRoute.updateLanes(lastMapMatchedLanes, now());
-                    writeAaLanes(lastMapMatchedLanes);
-                }
-            }
             aaRoute.routeSent();
+            updateAaLaneOutput(displayIcon, maneuver, now(), previousStockIcon);
             writeDebugLog("OURS updateTBTInfo " + frame.displayType + " " + frame.sideStreet + " " + frame.directionDegrees + " " + distVal
                     + " " + distErr + " " + frame.combiSideStreet + " " + distScale + " " + barLevel + " " + barErr);
             writeDebugLog("AA_TBT: 1st=0x" + Integer.toHexString(frame.displayType)
@@ -1385,13 +1405,13 @@ public final class CoreService extends Service {
         long t = now();
         if (pose == null || t - pose.elapsedMs > 3000L || !pose.hasSpeed() || pose.speedMps < 2f) {
             cameraShadowId = Integer.MIN_VALUE;
-            sendCameraFrame(null);
+            sendCameraFrame(null, Integer.MIN_VALUE);
             return;
         }
         HafAipCameraReader.Ahead a = cam.nearestAhead(pose, CameraFrame.MAX_START_DISTANCE_M, 30.0, 45.0);
         CameraFrame.Out out = a == null ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
                 a.camera.speedKmh, a.distM, Math.round(pose.speedMps * 3.6f));
-        sendCameraFrame(out);
+        sendCameraFrame(out, a == null ? Integer.MIN_VALUE : a.camera.id);
         if (a == null) {
             if (cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
             cameraShadowId = Integer.MIN_VALUE;
@@ -1409,25 +1429,23 @@ public final class CoreService extends Service {
     }
 
     private CameraFrame.Out lastCameraSent;
+    private int lastCameraSentId = Integer.MIN_VALUE;
     private long lastCameraSentMs = -1L;
     private boolean cameraEverSent;
 
     /** Lease for the navi-process hook: refreshed every tick while a camera is active, one clear afterwards. */
-    private void sendCameraFrame(CameraFrame.Out out) {
+    private void sendCameraFrame(CameraFrame.Out out, int id) {
         long t = now();
         if (out == null && !cameraEverSent) return;
-        boolean same = out == null ? lastCameraSent == null : out.equals(lastCameraSent);
+        boolean same = out == null ? lastCameraSent == null : id == lastCameraSentId && out.equals(lastCameraSent);
         if (same && lastCameraSentMs >= 0 && t - lastCameraSentMs < 1000L) return;
         if (same && out == null) return;
-        lastCameraSent = out;
-        lastCameraSentMs = t;
-        cameraEverSent = out != null || cameraEverSent;
-        if (out == null) cameraEverSent = false;
         try {
             Intent intent = new Intent(ACTION_CAMERA);
             intent.setPackage("com.mnsoft.navi");
             intent.putExtra("active", out != null);
             if (out != null) {
+                intent.putExtra("id", id);
                 intent.putExtra("spd", out.speedInfoType);
                 intent.putExtra("alert", out.cameraSafetyAlert);
                 intent.putExtra("limit", out.speedLimit);
@@ -1435,6 +1453,10 @@ public final class CoreService extends Service {
             }
             intent.putExtra("ts", t);
             sendBroadcast(intent);
+            lastCameraSent = out;
+            lastCameraSentId = id;
+            lastCameraSentMs = t;
+            cameraEverSent = out != null;
         } catch (RuntimeException ignored) { }
     }
 
@@ -1783,15 +1805,9 @@ public final class CoreService extends Service {
                         }
                         if (session != null && session.hasPhoneRoute()) {
                             session.onStockIdleLane(frame, t);
-                        } else if (isAaGuidanceActive() && refreshOwnership()
-                                && (aaPhoneLaneAtMs < 0L || t - aaPhoneLaneAtMs >= GuidanceSession.STOCK_IDLE_LANE_FALLBACK_DELAY_MS)) {
+                        } else if (isAaGuidanceActive() && refreshOwnership()) {
                             int icon = TurnFrame.effectiveIcon(aaRoute.icon(), aaRoute.distance());
-                            byte[] merged = StockIdleLaneMerger.mergeWithPhoneTurn(frame, icon, aaRoute.maneuver());
-                            if (merged != null && !java.util.Arrays.equals(merged, aaRoute.lanes())) {
-                                aaLanesFromPhone = false;
-                                aaRoute.updateLanes(merged, t);
-                                writeAaLanes(merged);
-                            }
+                            updateAaLaneOutput(icon, aaRoute.maneuver(), now(), aaStockIcon);
                         }
                     }
                 });

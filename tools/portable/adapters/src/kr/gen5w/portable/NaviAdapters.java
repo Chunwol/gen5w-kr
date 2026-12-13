@@ -23,8 +23,8 @@ public final class NaviAdapters {
   // Strict lock ordering: always acquire OUTPUT_LOCK before STATE_LOCK; never hold STATE_LOCK across Hook.original().
   private static final Object OUTPUT_LOCK = new Object();
   private static final Object STATE_LOCK = new Object();
-  private static final java.util.concurrent.ExecutorService TRAP_RESEND_EXEC =
-      java.util.concurrent.Executors.newSingleThreadExecutor(
+  private static final java.util.concurrent.ScheduledExecutorService TRAP_RESEND_EXEC =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
           new java.util.concurrent.ThreadFactory() {
             public Thread newThread(Runnable r) {
               Thread t = new Thread(r, "Gen5wTrapResend");
@@ -42,12 +42,27 @@ public final class NaviAdapters {
   private static long guidingUntilMs;
   private static int phoneBarGraphLevel;
   private static long phoneBarAtMs;
-  // Safety-camera lease from the core (see CameraFrame): speedInfoType, cameraSafetyAlert, speedLimit, overSpeed.
+  // Safety-camera lease: speedInfoType, cameraSafetyAlert, speedLimit, overSpeed, map record ID.
   private static long cameraAtMs;
   private static int[] cameraValues;
+  private static boolean cameraExpiryQueued;
+  private static final Runnable CAMERA_EXPIRY = new Runnable() {
+    public void run() {
+      synchronized (STATE_LOCK) {
+        cameraExpiryQueued = false;
+        if (cameraValues == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - cameraAtMs < CAMERA_MAX_AGE_MS) {
+          scheduleCameraExpiryLocked(now);
+          return;
+        }
+        cameraValues = null;
+      }
+      resendLatestTrap();
+    }
+  };
   // The stock engine ended its own camera frame (alert -> idle) while our lease was still valid: the car has passed
-  // the camera (car log: stock clears at 0-15 m, no hold). The lease is dropped and the same values are not re-armed
-  // until the core clears or sends different values.
+  // the camera (car log: stock clears at 0-15 m). Wait for the candidate to clear or change to a different camera.
   private static int[] cameraSuppressed;
   private static boolean lastStockHadCamera;
   private static int lastTrapEmittedCamSig;
@@ -200,22 +215,36 @@ public final class NaviAdapters {
     if (resendNeeded) scheduleTrapResend();
   }
 
-  static void setCamera(boolean active, long sentAtMs, int spd, int alert, int limit, int over) {
+  static void setCamera(boolean active, long sentAtMs, int spd, int alert, int limit, int over, int id) {
     long now = SystemClock.elapsedRealtime();
     boolean changed;
     synchronized (STATE_LOCK) {
       if (sentAtMs < 0L || sentAtMs > now + MAX_CLOCK_SKEW_MS) return;
       if (cameraAtMs > 0L && sentAtMs < cameraAtMs) return;
       int[] next = !active || spd < 1 || spd > 8 || alert < 0 || limit < 0 || limit > 255 || over < 0 || over > 1
-          ? null : new int[] {spd, alert, limit, over};
+          ? null : new int[] {spd, alert, limit, over, id};
       if (next == null) cameraSuppressed = null;
-      else if (cameraSuppressed != null && java.util.Arrays.equals(next, cameraSuppressed)) next = null;
+      else if (cameraSuppressed != null && sameCamera(next, cameraSuppressed)) next = null;
       else cameraSuppressed = null;
       changed = !java.util.Arrays.equals(next, cameraValues);
       cameraValues = next;
       cameraAtMs = sentAtMs;
+      scheduleCameraExpiryLocked(now);
     }
     if (changed) scheduleTrapResend();
+  }
+
+  private static void scheduleCameraExpiryLocked(long now) {
+    if (cameraExpiryQueued || cameraValues == null) return;
+    cameraExpiryQueued = true;
+    TRAP_RESEND_EXEC.schedule(CAMERA_EXPIRY, Math.max(0L, CAMERA_MAX_AGE_MS - (now - cameraAtMs)),
+        java.util.concurrent.TimeUnit.MILLISECONDS);
+  }
+
+  private static boolean sameCamera(int[] a, int[] b) {
+    // Earlier Core builds sent the static camera fields without a map ID.
+    if (a[4] != Integer.MIN_VALUE && b[4] != Integer.MIN_VALUE) return a[4] == b[4];
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
   }
 
   /** Fresh camera values, or null (stock navigation active, no lease, or lease older than CAMERA_MAX_AGE_MS). */
@@ -241,7 +270,7 @@ public final class NaviAdapters {
   private static int applyCamera(Object out, Object stock, int[] cam) {
     if (cam == null) return 0;
     try {
-      if (trapInt(stock, "cameraSafetyAlert") != 0 || trapInt(stock, "speedInfoType") != 0
+      if (trapInt(stock, "cameraSafetyAlert") != 0 || trapInt(stock, "speedInfoType") != 0 || trapInt(stock, "speedLimit") != 0
           || trapInt(stock, "nonSpeed") != 0 || trapInt(stock, "warningZone") != 0
           || trapInt(stock, "warningZone2") != 0 || trapInt(stock, "warningZone3") != 0
           || trapInt(stock, "warningZone4") != 0 || trapInt(stock, "curveWarning") != 0) return 0;
@@ -428,7 +457,8 @@ public final class NaviAdapters {
                       intent.getIntExtra("spd", 0),
                       intent.getIntExtra("alert", 0),
                       intent.getIntExtra("limit", 0),
-                      intent.getIntExtra("over", 0));
+                      intent.getIntExtra("over", 0),
+                      intent.getIntExtra("id", Integer.MIN_VALUE));
                 }
               }
             }, cameraAndPhoneFilter(), PERM_HUD_INPUT, null);

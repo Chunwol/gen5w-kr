@@ -40,6 +40,9 @@ public final class AaRouteCacheTest {
         cache.laneSent();
         check(!cache.lanePending());
         cache.updateLanes(new byte[]{4}, 2600);
+        cache.laneSent();
+        cache.invalidateOutput();
+        check(cache.routePending() && cache.lanePending());
         cache.clear();
         check(!cache.lanePending() && cache.lanes() == null);
         cache.updateLanes(new byte[]{5}, 2700);

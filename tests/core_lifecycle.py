@@ -1,5 +1,6 @@
 """Run the production CoreService lifecycle methods with host boundary fakes."""
 from pathlib import Path
+import os
 import subprocess
 import repo_tmp as tempfile
 
@@ -35,7 +36,7 @@ def method(signature):
 
 methods = '\n'.join(method(sig) for sig in [
     'private boolean sendSubInfo()', 'private boolean isAaGuidanceActive()', 'private void resetAaState()',
-    'public boolean tbt(Maneuver maneuver, int icon, int secondIcon, long meters)', 'public boolean turns(byte[] frame)',
+    'public boolean tbt(Maneuver maneuver, int icon, int secondIcon, long meters)', 'public boolean turns(byte[] frame)', 'public boolean lanes(byte[] frame)',
     'private static NavigationCluster.CrossroadName crossroadName(',
     'private boolean sendTunnelPe00(', 'private boolean syncAaTunnel(',
     'private boolean applyTunnelPe00()', 'private boolean syncCarPlayTunnel(',
@@ -43,7 +44,7 @@ methods = '\n'.join(method(sig) for sig in [
     'private void finalTunnelClear()', 'private void shutdownOutputs()', 'private void yieldToStock(', 'private int smoothOwnership(',
     'private void flushAaClear()', 'private void renderAaTbt(', 'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel) {',
     'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel, final Maneuver maneuver) {',
-    'private void renderAaLaneNow(byte[] frame)', 'private void renderAaLane(', 'private void writeAaLanes(', 'private void writeAaRoute()',
+    'private void renderAaLaneNow(byte[] frame)', 'private void renderAaLane(', 'private void writeAaLanes(', 'private void updateAaLaneOutput(', 'private void writeAaRoute()',
     'private void retryAaOutput()', 'private void expireAaRoute()',
     'private void acceptModernAa(']).replace('kr.gen5w.diag.DebugTrace', 'DebugTrace').replace('kr.gen5w.hud.', '')
 # The production route cache and stock turn builder, nested so the harness stays self-contained.
@@ -57,6 +58,7 @@ turnframe_src = (root/'app/src/kr/gen5w/hud/TurnFrame.java').read_text(encoding=
 turnframe_src = turnframe_src[turnframe_src.index('public final class TurnFrame'):].replace('public final class', 'static final class', 1)
 harness = r'''
 import java.util.*;
+import kr.gen5w.hud.LaneFrame;
 public class CoreLifecycleTest {
     static class Handler { void post(Runnable r) { r.run(); } }
     static class ClusterIcon {
@@ -91,6 +93,7 @@ public class CoreLifecycleTest {
     static class NavigationCluster {
         static class CrossroadName { String name; }
         static int subWrites, subError, lastListIcon, lastListSecond; static float subDistance;
+        static byte[] lastLanes;
         void updateTBTSubInfo(float d,int err,int unit,int h,int m,int type,int format,float compass,int compassErr) {
             subWrites++; subDistance=d; subError=err;
         }
@@ -111,7 +114,8 @@ public class CoreLifecycleTest {
         }
         void updateLaneInfo(byte[] frame) {
             if (failLanes > 0) { failLanes--; throw new IllegalStateException("cluster binder died"); }
-            if (frame != null && frame.length == 1 && frame[0] == 0) laneClears++; else if (frame != null) laneWrites++;
+            lastLanes = frame == null ? null : frame.clone();
+            if (java.util.Arrays.equals(frame, LaneFrame.clear())) laneClears++; else if (frame != null) laneWrites++;
         }
         void updateTBTTrapInfo(int a,int b,int c,int d,int e,int f,int g,int h,int i,int j,int k,int l,int m,int n,int o,int p,int q) {
             if (a!=-1||b!=-1||c!=3||d!=-1||i!=15||j!=65535||k!=3||l!=100||m!=255||n!=15||o!=3||p!=3||q!=15) throw new AssertionError("trap reset must match stock GPM");
@@ -131,13 +135,13 @@ public class CoreLifecycleTest {
     long clock;
     long now() { return clock; }
     static class TimeFrame { static int[] arrival(long at,long seconds,java.util.TimeZone zone) { return new int[]{12,30}; } }
-    static class LaneFrame { static byte[] clear() { return new byte[]{0}; } }
     static class Session {
         static final long STOCK_IDLE_LANE_FALLBACK_DELAY_MS = 8000L;
-        boolean active; int retries, turnListInvalidations;
+        boolean active; int retries, turnListInvalidations, laneInvalidations;
         boolean hasPhoneRoute() { return active; }
         String currentRoad() { return ""; }
         void invalidateTurnList() { turnListInvalidations++; }
+        void invalidateLanes() { laneInvalidations++; }
         void invalidateOutput() {}
         void retryOutput() { retries++; }
         int disconnects; void disconnect() { disconnects++; }
@@ -189,7 +193,7 @@ public class CoreLifecycleTest {
     int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
     int stubRoadFeatureIcon;
     StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
-        if (stubMapMatchedLanes != null) lastMapMatchedLanes = stubMapMatchedLanes;
+        lastMapMatchedLanes = stubMapMatchedLanes;
         matchedStockLabel = stubStockLabel;
         if (stubRoadFeatureIcon > 0) return StockTurn.build(maneuver, stubRoadFeatureIcon, dist, base.near)
                 .withRoadFeatureIcon(stubRoadFeatureIcon);
@@ -405,17 +409,40 @@ public class CoreLifecycleTest {
         b5.acceptModernAa(new AaNavigationParser.Event());
         check(NavigationCluster.laneClears == clearsBefore && java.util.Arrays.equals(b5.aaRoute.lanes(), slnLanes),
                 "1Hz 0x8007 update must not wipe SLN1 merged lanes");
+        b5.stubMapMatchedLanes = null;
+        b5.clock = 8200L;
+        b5.acceptModernAa(new AaNavigationParser.Event());
+        check(NavigationCluster.laneClears == clearsBefore + 1
+                && java.util.Arrays.equals(b5.aaRoute.lanes(), LaneFrame.clear()),
+                "AA clears a synthesized lane when both stock and map evidence expire");
+        b5.acceptModernAa(new AaNavigationParser.Event());
+        check(NavigationCluster.laneClears == clearsBefore + 1, "expired AA fallback is cleared only once");
+        b5.clock = 65000L;
+        b5.lastMapMatchedLanes = hafLanes;
+        b5.updateAaLaneOutput(0x43, null, b5.clock, b5.aaStockIcon);
+        b5.clock = 8200L + AaRouteCache.EXPIRE_MS;
+        b5.expireAaRoute();
+        check(!b5.aaRoute.isActive(), "a synthesized lane update cannot keep a silent AA route alive");
 
         CoreLifecycleTest feature = new CoreLifecycleTest();
+        byte[] phoneLane = LaneFrame.clear();
+        phoneLane[1] = 1;
+        phoneLane[3] = 2;
+        phoneLane[0x13] = 1;
         feature.stubRoadFeatureIcon = 0x5a;
         feature.renderAaTbt(0x42,0x46,250,"ramp");
         check(NavigationCluster.lastIcon == 0x2d && NavigationCluster.lastListIcon == 0x5a
                 && NavigationCluster.lastListSecond == 0x46,
                 "AA sends stock near underpass frame and matching graphic ID in F2, preserving the next turn");
+        feature.renderAaLane(phoneLane);
+        check(NavigationCluster.lastLanes[0x45] == 1 && phoneLane[0x45] == 0,
+                "AA uses the same underpass feature on the outgoing phone lanes without modifying the original");
         feature.stubRoadFeatureIcon = 0;
         feature.renderAaTbt(0x42,0x43,230,"different turn");
         check(NavigationCluster.lastListIcon == 0x42 && NavigationCluster.lastListSecond == 0x43,
                 "next AA maneuver cannot inherit a previous map icon");
+        check(NavigationCluster.lastLanes[0x45] == 0 && NavigationCluster.lastLanes[1] == 1,
+                "AA refreshes the unchanged phone lanes without the old underpass mask");
 
         CoreLifecycleTest carplay = new CoreLifecycleTest();
         byte[] originalList = TurnFrame.encode(new int[]{0x42, 0x46}, "");
@@ -424,10 +451,29 @@ public class CoreLifecycleTest {
                 && NavigationCluster.lastIcon == 0x2b && NavigationCluster.lastListIcon == 0x57
                 && NavigationCluster.lastListSecond == 0x46 && carplay.session.turnListInvalidations == 1,
                 "CarPlay sends stock near overpass and invalidates a previously cached F2 list");
+        check(carplay.lanes(phoneLane) && NavigationCluster.lastLanes[0x43] == 1,
+                "CarPlay uses the same overpass feature in the outgoing phone lane mask");
+        phoneLane[0x45] = 1;
+        check(carplay.lanes(phoneLane) && NavigationCluster.lastLanes[0x43] == 0
+                && NavigationCluster.lastLanes[0x45] == 1, "a native grade mask takes precedence");
         carplay.stubRoadFeatureIcon = 0;
         check(carplay.tbt(null, 0x42, 0x46, 230) && carplay.turns(originalList)
                 && NavigationCluster.lastListIcon == 0x42 && carplay.session.turnListInvalidations == 2,
                 "CarPlay restores the unmodified F2 icon when the match no longer supplies a feature");
+        carplay.session.active = true;
+        int laneRefresh = carplay.session.laneInvalidations;
+        carplay.stubMapMatchedLanes = hafLanes;
+        check(carplay.tbt(null, 0x42, 0x46, 225) && carplay.session.laneInvalidations == laneRefresh + 1,
+                "CarPlay re-evaluates an unchanged phone lane frame when new map lanes arrive");
+        check(carplay.lanes(LaneFrame.clear()) && java.util.Arrays.equals(NavigationCluster.lastLanes, hafLanes),
+                "the unchanged CarPlay clear now sends the map lane frame");
+        carplay.tbt(null, 0x42, 0x46, 224);
+        check(carplay.session.laneInvalidations == laneRefresh + 1, "identical map lanes do not trigger another CarPlay write");
+        carplay.stubMapMatchedLanes = null;
+        check(carplay.tbt(null, 0x42, 0x46, 220) && carplay.session.laneInvalidations == laneRefresh + 2,
+                "CarPlay re-evaluates lanes once when the map result goes away");
+        check(carplay.lanes(LaneFrame.clear()) && java.util.Arrays.equals(NavigationCluster.lastLanes, LaneFrame.clear()),
+                "CarPlay clears the old synthetic frame when no maps apply");
 
         System.out.println("PASS Core lifecycle: stock ownership, deferred AA clear, CarPlay preservation, AA retry, expiry, and PE_00");
     }
@@ -438,5 +484,7 @@ with tempfile.TemporaryDirectory(prefix='gen5w-core-lifecycle-') as tmp:
     label_body = matcher.split('    public static String displayLabel(', 1)[1].split('\n    }', 1)[0]
     label_stub = '\nclass HudMapMatcher { public static String displayLabel(' + label_body + '\n    } }\n'
     path.write_bytes((harness+'\n'+maneuver_src+'\n'+stockturn_src+'\n'+turnframe_src+'\n'+cache+'\n'+methods+'\n}\n'+label_stub).encode('utf-8'))
-    subprocess.run(['javac','--release','8','-d',tmp,str(path)], check=True)
+    subprocess.run(['javac','--release','8','-d',tmp,'-sourcepath',
+                    os.pathsep.join(str(root / p) for p in ('app/src', 'probe/src')),
+                    str(path)], check=True)
     subprocess.run(['java','-cp',tmp,'CoreLifecycleTest'], check=True)

@@ -5,6 +5,28 @@ public final class LaneFrame {
     private LaneFrame() {}
     public static byte[] clear() { byte[] f = new byte[81]; f[0] = (byte)0xf1; return f; }
 
+    /** Add the matched road feature to a lane frame that has no explicit road masks. */
+    public static byte[] withRoadFeature(byte[] frame, int icon) {
+        if (frame == null || frame.length != 81 || frame[0] != (byte)0xf1
+                || (LaneBits.offsetFor(icon) < 0 && LaneBits.offsetForSide(icon) < 0)) return frame;
+        int count = frame[1] & 255;
+        if (count == 0 || count > LaneBits.MAX_LANES
+                || (frame[0x43] | frame[0x44] | frame[0x45] | frame[0x46]) != 0) return frame;
+        boolean[] recommended = new boolean[count];
+        for (int i = 0; i < count; i++) {
+            for (int slot = 0; slot < 3; slot++) {
+                int arrow = frame[0x13 + 3 * i + slot] & 255;
+                int possibility = (frame[3 + i] >>> (2 * slot)) & 3;
+                if (arrow >= 1 && arrow <= 8 && possibility == 2) recommended[i] = true;
+            }
+        }
+        byte[] out = frame.clone();
+        LaneBits.entry(out, recommended, icon);
+        LaneBits.side(out, recommended, icon,
+                icon == ClusterIcon.OVERPASS_SIDE_R || icon == ClusterIcon.UNDERPASS_SIDE_R);
+        return out;
+    }
+
     public static byte[] encode(GuidanceParser.Lanes lanes, int icon) {
         byte[] out = clear();
         if (lanes == null || lanes.lanes.isEmpty() || lanes.lanes.size() > 8) return out;

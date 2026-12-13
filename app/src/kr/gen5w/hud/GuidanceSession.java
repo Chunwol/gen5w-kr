@@ -460,6 +460,9 @@ public final class GuidanceSession {
     }
     /** Resend the same turn icons when the independently matched map label changes. */
     public void invalidateTurnList() { lastFrame = null; }
+
+    /** A map result can change the transmitted lanes without changing the phone frame. */
+    public void invalidateLanes() { lastLanes = null; }
     /** A failed cluster binding may have lost all output channels. */
     public void invalidateOutput() {
         lastFrame = null; lastLanes = null;

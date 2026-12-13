@@ -49,10 +49,16 @@ public final class AaRouteCache {
 
     /** Keep the latest lane frame so a failed write can be retried with the turn. */
     public synchronized boolean updateLanes(byte[] frame, long now) {
+        if (!updateDerivedLanes(frame)) return false;
+        if (isActive()) updatedAt = now;
+        return true;
+    }
+
+    /** Locally derived output does not prove that the phone route is still active. */
+    public synchronized boolean updateDerivedLanes(byte[] frame) {
         if (!allowed || frame == null) return false;
         lanes = frame.clone();
         lanePending = true;
-        if (isActive()) updatedAt = now;
         return true;
     }
 
@@ -67,7 +73,12 @@ public final class AaRouteCache {
     public synchronized boolean lanePending() { return lanePending && lanes != null && isActive(); }
     public synchronized void routeSent() { routePending = false; }
     public synchronized void laneSent() { lanePending = false; }
-    public synchronized void invalidateOutput() { if (isActive()) routePending = true; }
+    public synchronized void invalidateOutput() {
+        if (isActive()) {
+            routePending = true;
+            lanePending = lanes != null;
+        }
+    }
     public synchronized int icon() { return icon; }
     public synchronized int secondIcon() { return secondIcon; }
     public synchronized long distance() { return distance; }

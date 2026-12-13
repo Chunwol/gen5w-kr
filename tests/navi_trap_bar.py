@@ -18,6 +18,9 @@ src = (ROOT / 'tests/portable_adapters.py').read_text(encoding='utf-8')
 stubs_code = src.split('HARNESS=', 1)[0]
 exec(stubs_code, exec_ns)
 STUBS = dict(exec_ns['STUBS'])
+STUBS['android/content/Intent.java'] = STUBS['android/content/Intent.java'].replace(
+    'public long tsExtra=-1L;', 'public long tsExtra=-1L;public int cameraId=Integer.MIN_VALUE;'
+).replace('if("over".equals(key))return camOver;', 'if("over".equals(key))return camOver;if("id".equals(key))return cameraId;')
 
 HARNESS = r'''
 import android.content.*;
@@ -151,6 +154,7 @@ public class NaviTrapBarTest {
         // Stock ends its own camera frame (alert -> idle) while our lease is valid: lease dropped, same values not re-armed.
         android.os.SystemClock.nowMs = 30000L;
         cam.tsExtra = 30000L;
+        cam.cameraId = 501;
         c.registeredReceiver.onReceive(c, cam);
         awaitResend();
         Hook.call("updateTBTTrapInfoNew", nc, stockCam);
@@ -163,13 +167,30 @@ public class NaviTrapBarTest {
         awaitResend();
         Hook.call("updateTBTTrapInfoNew", nc, idle);
         check(nc.lastTrapSpdInfo == 0, "same camera values are not re-armed after the pass");
-        camOff.tsExtra = 30600L;
-        c.registeredReceiver.onReceive(c, camOff);
+        cam.camOver = 0;
+        cam.tsExtra = 30600L; android.os.SystemClock.nowMs = 30600L;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 0, "crossing the speed limit cannot re-arm the camera that stock cleared");
+        cam.cameraId = 502;
         cam.tsExtra = 30700L; android.os.SystemClock.nowMs = 30700L;
         c.registeredReceiver.onReceive(c, cam);
         awaitResend();
         Hook.call("updateTBTTrapInfoNew", nc, idle);
-        check(nc.lastTrapSpdInfo == 5, "after a clear the next camera is applied again");
+        check(nc.lastTrapSpdInfo == 5, "a different camera with identical values can appear without an inactive update");
+        NavigationCluster.NaviTbtTrapInfo roadLimit = new NavigationCluster.NaviTbtTrapInfo();
+        roadLimit.speedLimit = 50; roadLimit.speedLimitUnit = 1; roadLimit.overSpeedAlarm = 3;
+        Hook.call("updateTBTTrapInfoNew", nc, roadLimit);
+        check(nc.lastTrapSpdInfo == 0 && nc.lastTrapSpeedLimit == 50,
+                "stock road limit is preserved even without a camera or speed-info type");
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 5, "the fresh map camera appears when the stock limit clears");
+        android.os.SystemClock.nowMs = 34000L;
+        Thread.sleep(3250L);
+        awaitResend();
+        check(nc.lastTrapSpdInfo == 0 && nc.lastTrapOver == 3,
+                "a silent Core expires the overlay and restores idle without any new stock frame");
 
         System.out.println("PASS navi trap bar runtime tests");
     }
