@@ -22,9 +22,14 @@ FILES={
 ''',
 'kr/gen5w/portable/Hook.java':'''package kr.gen5w.portable;public class Hook {
  public static int creates,deletes;public static boolean explode,probe,probeDelete;public static boolean lifecycleRan;public static Object main,legacy;
+ public static int createPixels,createMm,padMm,enumPixels;
  public static Object original(int h,Object receiver,Object[] args)throws Throwable {
  if(h==1){creates++;Config cfg=((Owner)receiver).aj;
- main=DipoDisplayBindings.screen(cfg,cfg.mW());legacy=DipoDisplayBindings.screen(cfg,cfg.mW());
+ createPixels=DipoDisplayBindings.pixelWidth(cfg,cfg.mU());
+ enumPixels=DipoDisplayBindings.pixelWidth(cfg,cfg.mU());
+ main=DipoDisplayBindings.screen(cfg,cfg.mW());
+ createMm=DipoDisplayBindings.physicalWidth(cfg,cfg.mX());padMm=DipoDisplayBindings.physicalWidth(cfg,cfg.mX());
+ legacy=DipoDisplayBindings.screen(cfg,cfg.mW());
  if(probe){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}
  if(explode)throw new Exception("original create failure");return true;}
  if(h==2){deletes++;if(probeDelete){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}if(explode)throw new Exception("original delete failure");return "OK";}throw new AssertionError();}}
@@ -33,7 +38,8 @@ FILES={
  import kr.gen5w.diag.DebugTrace;
  enum Screen {VideoStream_1280x720_30fps,VideoStream_1280x720_60fps,VideoStream_1920x720_30fps,VideoStream_1920x720_60fps,VideoStream_CustomResolution;}
  class Config {public int w=1280;public Screen value=Screen.VideoStream_1280x720_60fps;
- public int mU(){return w;}public int mV(){return 720;}public Screen mW(){return value;}}
+ public int mU(){return w;}public int mV(){return 720;}public Screen mW(){return value;}
+ public int mX(){return w==1280?163:243;}public int mY(){return 243;}}
  enum Return {OK,NOT_READY;}
  class Service {private boolean created;public Return deleteCarPlay(){return Return.OK;}}
  class Owner {private Service al=new Service();Config aj=new Config();}
@@ -59,6 +65,7 @@ FILES={
  flag.createNewFile();Owner stockFirst=new Owner();
  ck(DipoDisplayBindings.create(stockFirst,1)&&Hook.main==Screen.VideoStream_1280x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps
  &&DisplayNative.prepares==0&&DisplayNative.legacys==0,"marker: 1280 split keeps the stock enum and never calls native prepare (not installed)");
+ ck(Hook.createPixels==1280&&Hook.createMm==163&&Hook.padMm==163,"stock split keeps both the pixel and physical width");
  ck(DebugTrace.modes.size()==1&&DebugTrace.modes.get(0).equals("[0, 1280, 0, 0]"),"marker passthrough decision traced once (passthrough,mU,installed,site)");
  flag.delete();DebugTrace.modes.clear();
  Owner o=new Owner();DisplayNative.status=0;
@@ -72,9 +79,14 @@ FILES={
  DebugTrace.modes.clear();
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1920x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps&&DisplayNative.lastArea==1,
  "split create is dynamic by default: first enum read promoted to 1920 (initial area 1), second read stays stock");
+ ck(Hook.createPixels==1920&&Hook.createMm==243&&Hook.padMm==243,
+ "the OEM factory receives the same 1920-pixel, 243-mm canvas as the video mode");
+ ck(Hook.enumPixels==1280,"subsequent width queries still get the stock split width");
  ck(DebugTrace.modes.size()==2&&DebugTrace.modes.get(0).equals("[1, 1280, 1, 0]")&&DebugTrace.modes.get(1).equals("[1, 1280, 1, 1]"),
  "dynamic decision traced once in create and once in screen");
  ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"no global config or enum override outside Create scope");
+ ck(DipoDisplayBindings.pixelWidth(o.aj,o.aj.mU())==1280&&DipoDisplayBindings.physicalWidth(o.aj,o.aj.mX())==163,
+ "pixel and physical width overrides are scoped to the OEM Create call");
  Owner nativeOwner=new Owner();nativeOwner.aj.w=1920;nativeOwner.aj.value=Screen.VideoStream_1920x720_60fps;
  ck(DipoDisplayBindings.create(nativeOwner,1),"full-width create installs native lease");
  java.lang.reflect.Field f=Owner.class.getDeclaredField("al");f.setAccessible(true);Object svc=f.get(nativeOwner);

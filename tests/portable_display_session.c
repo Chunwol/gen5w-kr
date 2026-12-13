@@ -78,6 +78,8 @@ int main(void) {
     assert(dp_session_ack(&owner,&newer,DP_LAYOUT,111));
     assert(dp_session_label(&owner,0x1234,&newer,110)); /* stale sample after the full view was committed */
     dp_session_snapshot(&owner,&snap);assert(snap.frame_ready && snap.phase==DP_COMMITTED);
+    assert(dp_session_touch(&owner,1,2,111,1919,719,&x,&y) && x==1919 && y==719);
+    assert(!dp_session_touch(&owner,1,2,111,1920,719,&x,&y));
     /* Owner-queue full teardown during SendCommand must not wait on sender. */
     assert(dp_session_detach(&owner,&a));
     assert(owner.feature_offered==0);
