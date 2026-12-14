@@ -31,6 +31,20 @@ public final class Bootstrap {
         Method attach = application.getDeclaredMethod("attach", context);
         Hook.install(attach, Bootstrap.class.getMethod("attach", Object.class, Object.class, Integer.TYPE));
         installed = true;
+        // V039's shared atlas contains native bitmap addresses from zygote.
+        // WrapperInit execs a new VM but retains the same parent PID, so the
+        // stock parent-PID compatibility check can accept an unrelated heap.
+        if ("com.daudio.app.dipo".equals(owner) || "com.daudio.app.phoneprojection".equals(owner)) {
+            try {
+                Class<?> renderer = Class.forName("android.view.HardwareRenderer$Gl20Renderer",
+                        false, application.getClassLoader());
+                Method initAtlas = renderer.getDeclaredMethod("initAtlas");
+                Hook.install(initAtlas, Bootstrap.class.getMethod("skipSharedAtlas", Object.class, Integer.TYPE));
+                System.err.println("Gen5wPortable: wrapper shared atlas disabled " + owner);
+            } catch (Exception unavailable) {
+                System.err.println("Gen5wPortable: wrapper shared atlas guard unavailable: " + unavailable);
+            }
+        }
         // WrapperInit repeats the full (OEM: three-thread) ZygoteInit.preload() in
         // this process instead of sharing zygote's. On a busy unit a preloader thread
         // missed Dalvik's GC suspend deadline and the app was killed (SIGSTKFLT);
@@ -45,6 +59,9 @@ public final class Bootstrap {
             System.err.println("Gen5wPortable: wrapper preload kept: " + keep);
         }
     }
+    /** Keep GL caches and normal bitmap uploads; omit only the optional shared atlas. */
+    public static void skipSharedAtlas(Object renderer, int handle) {}
+
     /** Replacement for ZygoteInit.preload() in the wrapped app only. */
     public static void skipPreload(int handle) {
         System.err.println("Gen5wPortable: wrapper preload skipped");
