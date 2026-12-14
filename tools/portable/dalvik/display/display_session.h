@@ -12,7 +12,7 @@ typedef struct DPSession {
     unsigned leases;
     int initialized,negotiated,desired,suspended;
     int feature_offered,offer_area,header_armed,command_failed;
-    uintptr_t stream;
+    uintptr_t stream,retired_stream;
     int stream_rebind;
     uintptr_t window;
     uint64_t surface_epoch;
@@ -68,6 +68,7 @@ int dp_session_desire(DPSession *,int area,uint64_t now);
  * returned old_window OUTSIDE this mutex. A fresh Surface event invalidates
  * presentation observations, even when its pointer happens to be reused. */
 int dp_session_surface(DPSession *,uintptr_t window,uint64_t epoch,uint64_t now,uintptr_t *old_window);
+void dp_session_stream_setup(DPSession *,DPRef session);
 int dp_session_header(DPSession *,uintptr_t stream,const unsigned char *,size_t,uint64_t now);
 int dp_session_label(DPSession *,uintptr_t stream,DPFrameLabel *,uint64_t now);
 int dp_session_ack(DPSession *,const DPFrameLabel *,unsigned boundary,uint64_t now);

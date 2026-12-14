@@ -342,8 +342,12 @@ public final class V039BtRelayAdapter implements BtRelayPipe.SppEndpoint, BtRela
         }
         public void notify(int what, int a1, int a2, Iap2NotiMsg msg) {
             if (what != NOTI_BT_TRANSPORT_DATA) {
-                // Link status from iAP2 (for example 51 = detect timeout); data packets are counted elsewhere.
+                // Link status from iAP2 (for example 4 = sendInitFailed / ACTION_IAP2_CONNECTFAIL, 51 = detect timeout).
                 android.util.Log.i("Gen5wWireless", "path=relay event=iap2-notify result=type-" + what + " a1=" + a1 + " a2=" + a2);
+                if (isInitFailureNotify(what)) {
+                    long owner; synchronized (lock) { owner = generation; }
+                    if (owner != 0) fail(owner, Failure.TRANSPORT);
+                }
                 return;
             }
             if (msg == null) return;
@@ -418,6 +422,11 @@ public final class V039BtRelayAdapter implements BtRelayPipe.SppEndpoint, BtRela
         if (owner != 0 && pipe.isActive()) pipe.close(owner);
         clear(owner);
         listener.failed(owner, failure);
+    }
+
+    /** V039 Iap2Service.postEventFromNative cases that invoke sendInitFailed() / ACTION_IAP2_CONNECTFAIL. */
+    static boolean isInitFailureNotify(int what) {
+        return what == 1 || what == 2 || what == 3 || what == 4 || what == 7 || what == 51 || what == 53;
     }
 
     private void clear(long owner) {

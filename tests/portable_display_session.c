@@ -291,6 +291,54 @@ int main(void) {
     assert(!dp_session_header(&owner,0x2003,raw,128,1209400));
     dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_FAILED && snap.generation==13);
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* Same-surface stream restart after AirPlay stream SETUP (19:18:28 black screen):
+     * OEM can recreate the video stream without destroying DipoActivity's Surface. */
+    assert(dp_session_created(&owner,&a)==14);
+    assert(dp_session_surface(&owner,0x9030,21,1300000,&old_window));
+    assert(dp_session_uuid(&owner,&uuid,1300000));
+    assert(dp_session_begin(&owner,&a,0,1300000));
+    header(raw,1920,1920);
+    assert(dp_session_header(&owner,0x3001,raw,128,1300001));
+    assert(dp_session_label(&owner,0x3001,&first,1300002));
+    dp_session_ack(&owner,&first,DP_FRAME,1300003);
+    dp_session_ack(&owner,&first,DP_CROP,1300003);
+    assert(dp_session_ack(&owner,&first,DP_LAYOUT,1300003));
+    /* Without stream_setup or surface(0), a stray replacement is still rejected. */
+    assert(!dp_session_header(&owner,0x3002,raw,128,1300004));
+    /* Stream SETUP arms rebind without destroying Surface; new stream is accepted, old stream rejected. */
+    dp_session_stream_setup(&owner,&a);
+    assert(dp_session_header(&owner,0x3002,raw,128,1300005));
+    assert(!dp_session_label(&owner,0x3001,&first,1300006));
+    assert(!dp_session_header(&owner,0x3001,raw,128,1300006));
+    assert(dp_session_label(&owner,0x3002,&newer,1300007) && newer.geometry.w==1920);
+    dp_session_ack(&owner,&newer,DP_FRAME,1300008);
+    dp_session_ack(&owner,&newer,DP_CROP,1300008);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1300008));
+    /* Same-area pause/resume preserves frame_ready=1 so static 1920 screen resizes immediately (18:51:27). */
+    assert(dp_session_surface(&owner,0,22,1300010,&old_window));
+    assert(dp_session_surface(&owner,0x9031,23,1300020,&old_window));
+    dp_session_snapshot(&owner,&snap);
+    assert(snap.phase==DP_WAITING && snap.pending==0 && snap.frame_ready==1);
+    /* Timeout into DP_FAILED recovers on stream SETUP + fresh replacement stream without surface(0) (19:49:56). */
+    assert(!dp_session_desire(&owner,1,1305100));
+    dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_FAILED && snap.generation==14);
+    dp_session_stream_setup(&owner,&a);
+    assert(dp_session_header(&owner,0x3003,raw,128,1305200));
+    dp_session_snapshot(&owner,&snap);
+    assert(snap.generation==15 && snap.phase==DP_WAITING && snap.pending==0 && snap.header.geometry.w==1920);
+    /* New area command (1920->1280, committed != pending) must NOT report frame_ready=1 before frame+crop ack. */
+    assert(dp_session_label(&owner,0x3003,&newer,1305201));
+    dp_session_ack(&owner,&newer,DP_FRAME,1305202);
+    dp_session_ack(&owner,&newer,DP_CROP,1305202);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1305202));
+    assert(dp_session_desire(&owner,1,1305203));
+    assert(dp_session_command(&owner,&lease,1305204) && lease.area==1);
+    dp_session_command_done(&owner,&lease,0);
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x3003,raw,128,1305205));
+    dp_session_snapshot(&owner,&snap);
+    assert(snap.phase==DP_WAITING && snap.pending==1 && snap.frame_ready==0);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     assert(releases>=8);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
     return 0;

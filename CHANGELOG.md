@@ -2,6 +2,12 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.138 (2026-12-14, 실차 미검증)
+
+- **CarPlay 같은 Surface 영상 스트림 재시작 복구**: AirPlay 스트림 `SETUP` 후 `DipoActivity` Surface가 파괴되지 않은 채 새 영상 스트림으로 교체되는 경우(`stream_changed=1`)에도 스트림 재바인딩을 허용해 검은 화면(`DP_RENDER_SKIP`) 고착 및 타임아웃 폴백(`DP_FAILED`) 미복구를 수정했습니다(기존 스트림은 `retired_stream`으로 차단 유지).
+- **CarPlay 동일 영역 일시정지·복귀 시 즉시 리사이즈 및 렌더 ack 진단**: 이미 커밋된 1920×720 영역에서 일시정지 후 복귀할 때 정적 화면이어도 `frame_ready`를 유지해 1280px 축소(늘어짐·터치 어긋남)로 떨어지지 않도록 보완하고, 동적 렌더 ack 실패 시 원인을 추적하는 `ack.skip` 로그를 추가했습니다.
+- **무선 CarPlay iAP2 인증 실패 즉시 재시도**: `Iap2Service`에서 초기화 실패 알림(`NotiType 1/2/3/4/7/51/53`, 예: MFi 칩 경합으로 인한 `ACTION_IAP2_CONNECTFAIL`)이 오면 54초 `activation_timeout`을 기다리지 않고 즉시 세션을 정리·재시도합니다.
+
 ## 0.3.137 (2026-12-14, 실차 미검증)
 
 - **별(★) 버튼 단축 실행 ON/OFF 추가**: 관리 앱(`Gen5W KR`)의 `단축 버튼 → 별(★) 버튼으로 Gen5W KR 열기` 스위치를 켜면 순정 `persist.sys.key.custom`을 `kr.gen5w.action.STAR_SHORTCUT`으로 설정해, 어느 화면에서나 대시보드 별(★) 버튼 한 번으로 `Gen5W KR`을 바로 엽니다. 끄거나 패키지 삭제 시 기존 별 버튼 설정을 자동 복원합니다(길게 누르기 순정 설정 화면 진입은 유지).

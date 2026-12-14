@@ -247,6 +247,11 @@ static THUMB int setup(void *session,DPRef request,DPRef *response) {
      * SETUP). Until /info supplies the UUID the session is suspended: frames are skipped and no command is
      * sent. dp_session_uuid resumes it; the wait ends at the transition deadline (classify_render) and the
      * managed controller drops input capture after DipoDisplayCoordinator.WAIT_LIMIT_MS. */
+    if (dyn && !rc && views==0 && st==c->array_type && sc>0) {
+        /* AirPlay stream SETUP precedes a recreated video stream even when DipoActivity
+         * keeps its Surface alive (2026-12-14 19:18:28 / 19:49:56). */
+        dp_session_stream_setup(&owner,session);
+    }
     if (dyn && !rc && resp_ok && views==1) {
         DPRef changed=dp_cf_setup(c,request,*response);
         if (changed) {
@@ -494,6 +499,17 @@ static THUMB int render(void *renderer,uint32_t y,uint32_t u,uint32_t v,int flag
         if (log_ack) dp_log_info("ack gen=%llu ser=%llu w=%u h=%u",
                                  (unsigned long long)l->render.generation,
                                  (unsigned long long)l->render.serial,g->w,g->h);
+    } else {
+        int log_skip=0;
+        pthread_mutex_lock(&log_mutex);
+        if ((l->render.generation!=last_ack_gen || l->render.serial!=last_ack_ser) && log_render_count<32) {
+            log_render_count++;log_skip=1;
+        }
+        pthread_mutex_unlock(&log_mutex);
+        if (log_skip) dp_log_info("ack.skip gen=%llu ser=%llu rc=%d crop=%d loc=%d qerr=%d",
+                                  (unsigned long long)l->render.generation,
+                                  (unsigned long long)l->render.serial,
+                                  rc,l->crop_ok,l->local_called,l->queue_error);
     }
     l->decoded_valid=0;return rc;
 }

@@ -18,7 +18,7 @@ static void clear_locked(DPSession *s) {
     if (s->state.generation) dp_stop(&s->state,s->state.generation);
     s->negotiated=0;s->feature_offered=0;s->offer_area=0;s->header_armed=0;
     s->command_failed=0;
-    s->stream=0;s->stream_rebind=0;memset(&s->header,0,sizeof(s->header));
+    s->stream=0;s->retired_stream=0;s->stream_rebind=0;memset(&s->header,0,sizeof(s->header));
     s->input_down=0;s->input_generation=s->input_serial=0;
     dp_provenance_reset(&s->provenance);
 }
@@ -136,6 +136,12 @@ int dp_session_surface(DPSession *s,uintptr_t window,uint64_t epoch,uint64_t now
     }
     pthread_mutex_unlock(&s->mutex);return 1;
 }
+void dp_session_stream_setup(DPSession *s,DPRef session) {
+    if (!s || !s->initialized || !session) return;
+    pthread_mutex_lock(&s->mutex);
+    if (s->root==session && s->negotiated && s->stream) s->stream_rebind=1;
+    pthread_mutex_unlock(&s->mutex);
+}
 int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,size_t size,uint64_t now) {
     DPGeometry g;int parsed=dp_parse_config(raw,size,&g),ok=0;
     if (!s || !s->initialized || !stream) return 0;
@@ -147,12 +153,15 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
         !g.x && !g.y && g.h==720 && (g.w==1280u || g.w==1920u) && g.w<=g.coded_w;
     int geometry_ok=valid_rect && g.w==(s->state.pending?1280u:1920u);
     if (!replacement) memset(&s->header,0,sizeof(s->header));
-    /* OEM can replace the video stream without replacing its control session.
-     * After a Surface removal, one matching replacement may take ownership.
-     * Its serial must differ from callbacks that are already in flight. */
-    if ((!replacement || s->stream_rebind) && s->root && s->negotiated && live_locked(s,now)) {
+    /* OEM can replace the video stream without replacing its control session,
+     * either after a Surface removal or after an AirPlay stream SETUP.
+     * Its serial must differ from callbacks that are already in flight, and
+     * a retired stream must never bounce back. */
+    int rebind_ok=s->stream_rebind && stream!=s->retired_stream;
+    if ((!replacement || rebind_ok) && s->root && s->negotiated && live_locked(s,now)) {
         if (geometry_ok && (!replacement || dp_rebind(&s->state,s->generation,now))) {
             if (replacement) {
+                s->retired_stream=s->stream;
                 s->stream_rebind=0;
                 dp_provenance_reset(&s->provenance);
             }
@@ -168,12 +177,12 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
                     s->state.deadline=now+DP_TIMEOUT_MS;
             }
         }
-    } else if (replacement && s->stream_rebind && s->root && s->uuid && s->negotiated &&
+    } else if (replacement && rebind_ok && s->root && s->uuid && s->negotiated &&
                !s->command_failed && !s->leases && !s->input_down &&
                s->state.phase==DP_FAILED && valid_rect && s->generation<UINT64_MAX) {
-        /* A timeout while the stream was stopped (e.g. onScreenTimeout -> pause/resume)
-         * degrades to stock, but a clean replacement stream after Surface rebind can
-         * recover into a fresh generation so Java coordinator also resets cleanly. */
+        /* A timeout while the stream was stopped (e.g. onScreenTimeout -> pause/resume
+         * or same-Surface stream restart) degrades to stock, but a clean replacement
+         * stream recovers into a fresh generation so Java coordinator also resets cleanly. */
         uint64_t ts=now<s->state.last_now?s->state.last_now:now;
         uint64_t next_gen=s->generation+1;
         int area=g.w==1280u?1:0;
@@ -181,6 +190,7 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
             s->generation=next_gen;
             s->state.desired=s->desired;
             s->suspended=!s->window || !s->uuid;
+            s->retired_stream=s->stream;
             s->stream_rebind=0;
             dp_provenance_reset(&s->provenance);
             s->stream=stream;
@@ -254,9 +264,11 @@ void dp_session_snapshot(DPSession *s,DPSnapshot *out) {
     pthread_mutex_lock(&s->mutex);
     out->generation=s->generation;out->serial=s->state.serial;out->phase=s->state.phase;
     out->desired=s->desired;out->pending=s->state.pending;out->negotiated=s->negotiated;
-    out->frame_ready=(s->state.ready & (DP_FRAME | DP_CROP))==(DP_FRAME | DP_CROP) &&
-        s->header.generation==s->generation && s->header.serial==s->state.serial &&
-        !memcmp(&s->state.candidate,&s->header.geometry,sizeof(s->header.geometry));
+    int header_matches=s->header.generation==s->generation && s->header.serial==s->state.serial;
+    int same_area_rebind=s->state.committed>=0 && s->state.committed==s->state.pending;
+    out->frame_ready=header_matches && (same_area_rebind ||
+        ((s->state.ready & (DP_FRAME | DP_CROP))==(DP_FRAME | DP_CROP) &&
+         !memcmp(&s->state.candidate,&s->header.geometry,sizeof(s->header.geometry))));
     out->stream=s->stream;
     out->header=s->header;
     pthread_mutex_unlock(&s->mutex);
