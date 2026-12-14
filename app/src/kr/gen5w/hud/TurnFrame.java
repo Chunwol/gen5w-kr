@@ -153,6 +153,39 @@ public final class TurnFrame {
         return result;
     }
 
+    /** Korean maneuver label for an active HUD icon when both phone and map road names are empty. */
+    public static String fallbackLabel(int icon, boolean tunnel) {
+        if (icon <= 0 || icon == ICON_NO_DIRECTION) return "";
+        if ((icon == ICON_STRAIGHT || icon == 0xac) && tunnel) return "\ud130\ub110";
+        if ((icon >= 0x60 && icon <= 0x6b) || (icon >= 0xc0 && icon <= 0xcb)) return "\ud68c\uc804\uad50\ucc28\ub85c";
+        switch (icon) {
+            case ICON_STRAIGHT: case 0xac: return "\uc9c1\uc9c4";
+            case 0x42: case 0x90: case 0xad: return "\uc6b0\uce21 \ubc29\ud5a5";
+            case 0x43: case 0x44: return "\uc6b0\ud68c\uc804";
+            case 0x45: case 0x46: return "\uc88c\ud68c\uc804";
+            case 0x4c: return "\ube44\ubcf4\ud638 \uc88c\ud68c\uc804";
+            case 0x47: case 0x91: case 0xae: return "\uc88c\uce21 \ubc29\ud5a5";
+            case 0x48: case 0x49: return "\uc720\ud134";
+            case 0x51: case 0x52: return "\uace0\uac00\ucc28\ub3c4 \uc606\uae38";
+            case 0x57: case 0x58: return "\uace0\uac00\ucc28\ub3c4 \uc9c4\uc785";
+            case 0x54: case 0x55: return "\uc9c0\ud558\ucc28\ub3c4 \uc606\uae38";
+            case 0x5a: case 0x5b: return "\uc9c0\ud558\ucc28\ub3c4 \uc9c4\uc785";
+            case 0x70: case 0x71: case 0x72: return "\ubaa9\uc801\uc9c0";
+            case 0xa0: case 0xa1: case 0xa2: return "\uace0\uc18d\ub3c4\ub85c \uc9c4\uc785";
+            case 0xa3: case 0xa4: case 0xa5: return "\uace0\uc18d\ub3c4\ub85c \uc9c4\ucd9c";
+            case 0xb0: return "\ud398\ub9ac";
+            case 0xb2: return "\uc694\uae08\uc18c";
+            case 0xb7: return "\ud734\uac8c\uc18c";
+            default: return "";
+        }
+    }
+
+    /** Keeps a real road/signpost name; fills a Korean maneuver word only when active and empty. */
+    public static String displayRoadName(String road, int icon, boolean tunnel) {
+        if (road != null && !road.trim().isEmpty()) return road;
+        return fallbackLabel(icon, tunnel);
+    }
+
     private static void writeRoadName(byte[] out, String name) {
         if (name == null) return;
         int n = Math.min(39, name.length());

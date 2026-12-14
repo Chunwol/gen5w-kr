@@ -195,6 +195,24 @@ public final class StockTurnTest {
         check("right turn with tunnel-like text stays a turn", StockTurn.DISPLAY_TURN,
                 StockTurn.build(rightTunnelText, 0x43, 300, false).displayType);
 
+        // Empty road name falls back to Korean maneuver word; non-empty road name is preserved.
+        check("right turn fallback label", "우회전".equals(TurnFrame.displayRoadName("", 0x43, false)));
+        check("left turn fallback label", "좌회전".equals(TurnFrame.displayRoadName("", 0x46, false)));
+        check("slight right fallback label", "우측 방향".equals(TurnFrame.displayRoadName("", 0x42, false)));
+        check("slight left fallback label", "좌측 방향".equals(TurnFrame.displayRoadName("", 0x47, false)));
+        check("straight fallback label", "직진".equals(TurnFrame.displayRoadName("", 0x41, false)));
+        check("tunnel straight fallback label", "터널".equals(TurnFrame.displayRoadName("", 0x41, true)));
+        check("uturn fallback label", "유턴".equals(TurnFrame.displayRoadName("", 0x48, false)));
+        check("roundabout fallback label", "회전교차로".equals(TurnFrame.displayRoadName("", 0x63, false)));
+        check("underpass entry fallback label", "지하차도 진입".equals(TurnFrame.displayRoadName("", ClusterIcon.UNDERPASS_ENTRY_LC, false)));
+        check("overpass side fallback label", "고가차도 옆길".equals(TurnFrame.displayRoadName("", ClusterIcon.OVERPASS_SIDE_R, false)));
+        check("IC enter fallback label", "고속도로 진입".equals(TurnFrame.displayRoadName("", ClusterIcon.IC_ENTER_R, false)));
+        check("IC exit fallback label", "고속도로 진출".equals(TurnFrame.displayRoadName("", ClusterIcon.IC_EXIT_L, false)));
+        check("toll fallback label", "요금소".equals(TurnFrame.displayRoadName("", ClusterIcon.TOLL, false)));
+        check("destination fallback label", "목적지".equals(TurnFrame.displayRoadName("", 0x70, false)));
+        check("clear icon stays empty", TurnFrame.displayRoadName("", 0, false).isEmpty());
+        check("real road name preserved", "강남대로".equals(TurnFrame.displayRoadName("강남대로", 0x43, false)));
+
         System.out.println("== StockTurn: all passed");
     }
 }

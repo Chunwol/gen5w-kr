@@ -30,11 +30,25 @@ public final class CameraFrameTest {
         eq("start 100", 690, CameraFrame.startDistanceM(100));
         eq("start 111", 830, CameraFrame.startDistanceM(111));
         eq("start type 3 ignores limit", 100, CameraFrame.startDistanceM(3, 110));
-        // No stock evidence: not overlaid.
-        check("type1 sub1 not overlaid", CameraFrame.of(0, 1, 1, 60, 100, 0) == null);
-        check("section start not overlaid", CameraFrame.of(0, 1, 2, 60, 100, 0) == null);
-        check("section end not overlaid", CameraFrame.of(0, 1, 3, 60, 100, 0) == null);
-        check("type 14 not overlaid", CameraFrame.of(0, 14, 0, 60, 100, 0) == null);
+        // Proven from V039 libExSLNavi.so (GetAipKind -> MakeIconId -> SpdInfo -> CameraSafetyAlert):
+        // type 1/sub 1 (kind 25 -> 0x88) -> spd 3 / alert 2
+        CameraFrame.Out s1 = CameraFrame.of(0, 1, 1, 60, 100, 0);
+        check("type1 sub1 shown", s1 != null);
+        eq("type1 sub1 spd", 3, s1.speedInfoType); eq("type1 sub1 alert", 2, s1.cameraSafetyAlert);
+        // type 1/sub 2 (kind 4 -> 0x89) and sub 3 (kind 5 -> 0x8a/0x8d) -> spd 1 / alert 1
+        CameraFrame.Out s2 = CameraFrame.of(0, 1, 2, 80, 500, 85);
+        check("section start shown", s2 != null);
+        eq("section start spd", 1, s2.speedInfoType); eq("section start alert", 1, s2.cameraSafetyAlert);
+        eq("section start over", 1, s2.overSpeedAlarm);
+        CameraFrame.Out s3 = CameraFrame.of(0, 1, 3, 80, 500, 75);
+        check("section end shown", s3 != null);
+        eq("section end spd", 1, s3.speedInfoType); eq("section end alert", 1, s3.cameraSafetyAlert);
+        eq("section end not over", 0, s3.overSpeedAlarm);
+        // type 14 (kind 21 -> 0x87) -> spd 7 / alert 4
+        CameraFrame.Out t14 = CameraFrame.of(0, 14, 0, 50, 200, 55);
+        check("type 14 shown", t14 != null);
+        eq("type 14 spd", 7, t14.speedInfoType); eq("type 14 alert", 4, t14.cameraSafetyAlert);
+        eq("type 14 over", 1, t14.overSpeedAlarm);
         check("type 0 dropped", CameraFrame.of(0, 0, 0, 60, 100, 0) == null);
         check("grp 1 not mapped", CameraFrame.of(1, 3, 0, 60, 100, 0) == null);
         check("limit 0 unknown frame not overlaid", CameraFrame.of(0, 1, 0, 0, 100, 0) == null);

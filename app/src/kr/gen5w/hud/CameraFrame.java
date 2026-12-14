@@ -37,11 +37,16 @@ public final class CameraFrame {
     /** cameraSafetyAlert the stock engine sent for TP type 3 (spdInfo 5) in all 3 logged frames; type 1/20 sent 1. */
     private static final int TYPE3_ALERT = 6;
 
-    /** Values the stock engine itself was seen sending on the car (2026-12-10 logs). Only these (type, sub) are overlaid:
-     * type 1/sub 0 and type 20 -> speedInfoType 1, alert 1; type 3 -> speedInfoType 5, alert 6.
-     * type 1 sub 1/2/3 and type 14 are not overlaid (no stock frame was observed for them); type 0 is dropped by the stock engine. */
+    /** Proven TP grp-0 speed camera mappings from V039 libExSLNavi.so (GetAipKind -> MakeIconId ->
+     * ConvertClusterWarning::SpdInfo -> CameraSafetyAlert):
+     * - type 1/sub 0 (kind 1 -> 0x8d), type 20 (kind 18 -> 0x8d), type 1/sub 2 (kind 4 -> 0x89),
+     *   type 1/sub 3 (kind 5 -> 0x8a/0x8d): speedInfoType 1, alert 1
+     * - type 1/sub 1 (kind 25 -> 0x88): speedInfoType 3, alert 2
+     * - type 3 (kind 19 -> 0x8f): speedInfoType 5, alert 6 (observed on car)
+     * - type 14 (kind 21 -> 0x87): speedInfoType 7, alert 4
+     * type 0 (kind 30 -> 0x93) is non-speed (limit forced 0) and remains excluded. */
     private static boolean shown(int grp, int type, int sub) {
-        return grp == 0 && ((type == 1 && sub == 0) || type == 20 || type == 3);
+        return grp == 0 && ((type == 1 && sub >= 0 && sub <= 3) || type == 20 || type == 3 || type == 14);
     }
 
     /** Distance (m) at which the stock item starts, by camera limit (UpdateDynamicGuideDist path A; confirmed on the car for 41-60 km/h). */
@@ -73,8 +78,16 @@ public final class CameraFrame {
     public static Out of(int grp, int type, int sub, int limitKmh, double distanceM, int speedKmh) {
         if (!shown(grp, type, sub) || !(distanceM >= 0.0) || limitKmh <= 0 || limitKmh > 255) return null;
         if (distanceM >= startDistanceM(type, limitKmh)) return null;
-        int spd = type == 3 ? 5 : 1;
-        int alert = type == 3 ? TYPE3_ALERT : 1;
+        final int spd, alert;
+        if (type == 3) {
+            spd = 5; alert = TYPE3_ALERT;
+        } else if (type == 1 && sub == 1) {
+            spd = 3; alert = 2;
+        } else if (type == 14) {
+            spd = 7; alert = 4;
+        } else {
+            spd = 1; alert = 1;
+        }
         int over = speedKmh > limitKmh ? 1 : 0;
         return new Out(spd, alert, limitKmh, over);
     }

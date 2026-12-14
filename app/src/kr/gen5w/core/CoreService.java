@@ -292,9 +292,15 @@ public final class CoreService extends Service {
                     if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
                     String phoneLabel = session == null || frame.length <= 5 ? "" : session.currentRoad();
                     String stockLabel = frame.length <= 5 ? "" : cpStockLabel;
-                    String road = HudMapMatcher.displayLabel(phoneLabel, stockLabel, mapMatchEnabled);
-                    byte[] output = mapMatchEnabled
-                            ? TurnFrame.withRoadName(TurnFrame.withFirstIcon(frame, cpStockIcon), road) : frame;
+                    int listIcon = frame.length <= 5 ? 0
+                            : (mapMatchEnabled && cpStockIcon > 0 ? cpStockIcon : (frame[2] & 0xff));
+                    String road = frame.length <= 5 ? ""
+                            : TurnFrame.displayRoadName(
+                                    HudMapMatcher.displayLabel(phoneLabel, stockLabel, mapMatchEnabled),
+                                    listIcon, cpTunnelWant);
+                    byte[] output = frame.length <= 5 ? frame
+                            : TurnFrame.withRoadName(
+                                    mapMatchEnabled ? TurnFrame.withFirstIcon(frame, cpStockIcon) : frame, road);
                     cluster.updateTPTurnListNew(output);
                     writeDebugLog("OURS updateTPTurnListNew " + hex(output));
                     if (!road.equals(lastCrossroadSent)) {
@@ -1112,9 +1118,11 @@ public final class CoreService extends Service {
                     session.invalidateOutput();
                     session.retryOutput();
                 } else if (isAaGuidanceActive()) {
-                    String cross = HudMapMatcher.displayLabel(aaRoute.road(), aaStockLabel, mapMatchEnabled);
                     int aaIcon = mapMatchEnabled && aaStockIcon > 0 ? aaStockIcon
                             : TurnFrame.effectiveIcon(aaRoute.icon(), aaRoute.distance());
+                    String cross = TurnFrame.displayRoadName(
+                            HudMapMatcher.displayLabel(aaRoute.road(), aaStockLabel, mapMatchEnabled),
+                            aaIcon, aaTunnelWant);
                     int aaSecond = aaRoute.distance() > TurnFrame.farStraightThresholdMeters() ? 0 : aaRoute.secondIcon();
                     cluster.updateTPTurnListNew(TurnFrame.encode(new int[]{aaIcon, aaSecond}, cross));
                     cluster.updateTPCrossroadName(crossroadName(cross));
@@ -1354,8 +1362,10 @@ public final class CoreService extends Service {
             if (!sendHudDistance2C(dist)) return;
             aaStockIcon = frame.roadFeatureIcon;
             if (!mediaOsdActive) {
-                String cross = HudMapMatcher.displayLabel(road, aaStockLabel, mapMatchEnabled);
                 int listIcon = aaStockIcon > 0 ? aaStockIcon : displayIcon;
+                String cross = TurnFrame.displayRoadName(
+                        HudMapMatcher.displayLabel(road, aaStockLabel, mapMatchEnabled),
+                        listIcon, tunnel);
                 cluster.updateTPTurnListNew(TurnFrame.encode(new int[]{listIcon, displaySecond}, cross));
                 cluster.updateTPCrossroadName(crossroadName(cross));
                 lastCrossroadSent = cross;
