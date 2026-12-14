@@ -11,7 +11,7 @@ typedef struct DPSession {
     uint64_t generation;
     unsigned leases;
     int initialized,negotiated,desired,suspended;
-    int feature_offered,offer_area,header_armed;
+    int feature_offered,offer_area,header_armed,command_failed;
     uintptr_t stream;
     int stream_rebind;
     uintptr_t window;

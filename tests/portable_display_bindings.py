@@ -25,10 +25,10 @@ FILES={
  public static int createPixels,createMm,padMm,enumPixels;
  public static Object original(int h,Object receiver,Object[] args)throws Throwable {
  if(h==1){creates++;Config cfg=((Owner)receiver).aj;
- createPixels=DipoDisplayBindings.pixelWidth(cfg,cfg.mU());
- enumPixels=DipoDisplayBindings.pixelWidth(cfg,cfg.mU());
+  createPixels=cfg.mU();
+  enumPixels=cfg.mU();
  main=DipoDisplayBindings.screen(cfg,cfg.mW());
- createMm=DipoDisplayBindings.physicalWidth(cfg,cfg.mX());padMm=DipoDisplayBindings.physicalWidth(cfg,cfg.mX());
+  createMm=cfg.mX();padMm=cfg.mX();
  legacy=DipoDisplayBindings.screen(cfg,cfg.mW());
  if(probe){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}
  if(explode)throw new Exception("original create failure");return true;}
@@ -79,14 +79,13 @@ FILES={
  DebugTrace.modes.clear();
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1920x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps&&DisplayNative.lastArea==1,
  "split create is dynamic by default: first enum read promoted to 1920 (initial area 1), second read stays stock");
- ck(Hook.createPixels==1920&&Hook.createMm==243&&Hook.padMm==243,
- "the OEM factory receives the same 1920-pixel, 243-mm canvas as the video mode");
+ ck(Hook.createPixels==1280&&Hook.createMm==163&&Hook.padMm==163,
+ "managed stream negotiation preserves OEM pixel and physical widths");
  ck(Hook.enumPixels==1280,"subsequent width queries still get the stock split width");
  ck(DebugTrace.modes.size()==2&&DebugTrace.modes.get(0).equals("[1, 1280, 1, 0]")&&DebugTrace.modes.get(1).equals("[1, 1280, 1, 1]"),
  "dynamic decision traced once in create and once in screen");
- ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value,"no global config or enum override outside Create scope");
- ck(DipoDisplayBindings.pixelWidth(o.aj,o.aj.mU())==1280&&DipoDisplayBindings.physicalWidth(o.aj,o.aj.mX())==163,
- "pixel and physical width overrides are scoped to the OEM Create call");
+ ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value&&o.aj.mU()==1280&&o.aj.mX()==163,
+ "only the stream enum changes during managed Create; OEM pixel and physical widths remain stock");
  Owner nativeOwner=new Owner();nativeOwner.aj.w=1920;nativeOwner.aj.value=Screen.VideoStream_1920x720_60fps;
  ck(DipoDisplayBindings.create(nativeOwner,1),"full-width create installs native lease");
  java.lang.reflect.Field f=Owner.class.getDeclaredField("al");f.setAccessible(true);Object svc=f.get(nativeOwner);

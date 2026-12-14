@@ -39,12 +39,11 @@ public final class DipoDisplayBindings {
   }
   private static final class CreateScope {
     final Object config;
-    final int stockWidth, fullWidthMm;
-    int reads, canvasWidth, physicalWidthMm;
-    CreateScope(Object config,int stockWidth,int fullWidthMm) {
+    final int stockWidth;
+    int reads;
+    CreateScope(Object config,int stockWidth) {
       this.config = config;
       this.stockWidth = stockWidth;
-      this.fullWidthMm = fullWidthMm;
     }
   }
   private static Field field(Object owner,String name) throws Exception {
@@ -206,10 +205,7 @@ public final class DipoDisplayBindings {
       if (!passthrough) {
         installed = active = true;
         nativeService = service;
-        int fullWidthMm = 0;
-        try { fullWidthMm = ((Number)call(config,"mY")).intValue(); }
-        catch (Exception unavailable) { }
-        scope = new CreateScope(config,width,fullWidthMm); createScope.set(scope);
+        scope = new CreateScope(config,width); createScope.set(scope);
         ticket = ++lifecycleGeneration; createInFlightTicket = ticket;
       }
     }
@@ -224,32 +220,15 @@ public final class DipoDisplayBindings {
       createScope.remove();
       synchronized (LOCK) {
         if (createInFlightTicket == ticket) createInFlightTicket = -1L;
-        logInfo("create ok=" + (result ? 1 : 0) + " w=" + width + " h=" + height + " reads=" + scope.reads
-            + " canvas=" + scope.canvasWidth + " physical_mm=" + scope.physicalWidthMm);
+        logInfo("create ok=" + (result ? 1 : 0) + " w=" + width + " h=" + height + " reads=" + scope.reads);
         if (scope.reads != 2) { unsafe = true; DebugTrace.event("cp.display.enum",scope.reads); }
       }
     }
   }
-  public static int pixelWidth(Object config,int stock) {
-    CreateScope scope = createScope.get();
-    if (scope == null || scope.config != config || scope.canvasWidth != 0 || scope.reads != 0) return stock;
-    // The first mU() becomes the player's screenProperties width and HID coordinate range.
-    // Later mU() calls select the OEM enums, including the separate secondary display.
-    scope.canvasWidth = stock == scope.stockWidth ? 1920 : stock;
-    return scope.canvasWidth;
-  }
-  public static int physicalWidth(Object config,int stock) {
-    CreateScope scope = createScope.get();
-    if (scope == null || scope.config != config || scope.canvasWidth != 1920 || scope.reads != 1) return stock;
-    // Read the measured full panel width from OEM config instead of advertising the split width.
-    scope.physicalWidthMm = scope.fullWidthMm > 0 ? scope.fullWidthMm : stock;
-    return scope.physicalWidthMm;
-  }
   @SuppressWarnings({"unchecked","rawtypes"})
   public static Object screen(Object config,Object stock) {
     CreateScope scope = createScope.get();
-    if (scope == null || scope.config != config || scope.reads++ != 0 ||
-        scope.canvasWidth != 1920 || !supported(stock)) return stock;
+    if (scope == null || scope.config != config || scope.reads++ != 0 || !supported(stock)) return stock;
     // A create scope exists only for a managed (dynamic) create, so a 1280 request is
     // promoted to the 1920 coded stream like a 1920 one; the opt-in stock-split marker
     // never opens a scope and therefore keeps the stock enum.

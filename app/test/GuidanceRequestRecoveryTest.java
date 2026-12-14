@@ -8,6 +8,18 @@ public final class GuidanceRequestRecoveryTest {
   public boolean start(String[] n){starts++;return accept;}public boolean stop(String[] n){stops++;if(throwStop)throw new IllegalStateException("reply lost after Stop");return true;}
  }
  public static void main(String[] args)throws Exception{
+  GuidanceRequest unavailable=new GuidanceRequest();
+  GuidanceRequest.Backend notReady=new GuidanceRequest.Backend() {
+   public int count(){return 0;}public int components(int[] i,String[] n){return 0;}public boolean start(String[] n){return false;}
+  };
+  long[] discoveryDelays={1000L,2000L,5000L,15000L,30000L,30000L};
+  for(int i=0;i<discoveryDelays.length;i++) {
+   GuidanceRequest.Step waiting=unavailable.step(7,notReady);
+   ck(!waiting.done&&waiting.nextDelayMs==discoveryDelays[i],"unavailable discovery uses capped backoff at attempt "+i);
+  }
+  unavailable.requestAgain(7);
+  ck(unavailable.step(7,notReady).nextDelayMs==1000L,"fresh auth resets the unavailable discovery backoff");
+
   GuidanceRequest q=new GuidanceRequest();Backend b=new Backend();q.step(1,b);q.step(1,b);q.confirmData(1);
   ck(!q.isConfirmed(1),"confirmed notification must not hide an outstanding Start from CoreService");
   q.step(1,b);ck(b.starts==2&&b.stops==1&&q.isConfirmed(1),"Stop must be paired with Start before confirmation ends retries");

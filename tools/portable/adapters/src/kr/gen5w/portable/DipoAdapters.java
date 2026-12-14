@@ -318,8 +318,6 @@ public final class DipoAdapters {
       List<Entry> display = new ArrayList<Entry>();
       display.add(new Entry(method(owner,"l",Boolean.TYPE),"displayCreate",Object.class,Integer.TYPE));
       display.add(new Entry(method(config,"mW",CarPlayScreen.class),"displayScreen",Object.class,Integer.TYPE));
-      display.add(new Entry(method(config,"mU",Integer.TYPE),"displayPixelWidth",Object.class,Integer.TYPE));
-      display.add(new Entry(method(config,"mX",Integer.TYPE),"displayPhysicalWidth",Object.class,Integer.TYPE));
       display.add(new Entry(method(service,"deleteCarPlay",CarPlayReturn.class),"displayDelete",Object.class,Integer.TYPE));
       display.add(new Entry(method(owner,"a",Void.TYPE,Float.TYPE,Float.TYPE,Boolean.TYPE),
           "displayTouch",Object.class,Float.TYPE,Float.TYPE,Boolean.TYPE,Integer.TYPE));
@@ -729,12 +727,6 @@ public final class DipoAdapters {
   }
   public static CarPlayScreen displayScreen(Object receiver,int handle) throws Throwable {
     return (CarPlayScreen)DipoDisplayBindings.screen(receiver,Hook.original(handle,receiver,NONE));
-  }
-  public static int displayPixelWidth(Object receiver,int handle) throws Throwable {
-    return DipoDisplayBindings.pixelWidth(receiver,((Integer)Hook.original(handle,receiver,NONE)).intValue());
-  }
-  public static int displayPhysicalWidth(Object receiver,int handle) throws Throwable {
-    return DipoDisplayBindings.physicalWidth(receiver,((Integer)Hook.original(handle,receiver,NONE)).intValue());
   }
   public static CarPlayReturn displayDelete(Object receiver,int handle) throws Throwable {
     return (CarPlayReturn)DipoDisplayBindings.delete(receiver,handle);

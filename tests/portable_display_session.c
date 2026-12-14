@@ -251,6 +251,46 @@ int main(void) {
     assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1100243));
     assert(dp_session_touch(&owner,11,newer.serial,1100244,1919,719,&x,&y));
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* Timeout-induced DP_FAILED (e.g. resume while screen stream is stopped) recovers
+     * on a clean replacement stream after Surface rebind by advancing generation. */
+    assert(dp_session_created(&owner,&a)==12);
+    assert(dp_session_surface(&owner,0x9020,14,1200000,&old_window));
+    assert(dp_session_uuid(&owner,&uuid,1200000));
+    assert(dp_session_begin(&owner,&a,0,1200000));
+    header(raw,1920,1920);
+    assert(dp_session_header(&owner,0x2001,raw,128,1200001));
+    assert(dp_session_label(&owner,0x2001,&first,1200002));
+    dp_session_ack(&owner,&first,DP_FRAME,1200003);
+    dp_session_ack(&owner,&first,DP_CROP,1200003);
+    assert(dp_session_ack(&owner,&first,DP_LAYOUT,1200003));
+    assert(dp_session_surface(&owner,0,15,1201000,&old_window));
+    assert(dp_session_surface(&owner,0x9021,16,1202000,&old_window));
+    assert(!dp_session_desire(&owner,1,1207100)); /* 5s elapsed without frames -> DP_FAILED */
+    dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_FAILED && snap.generation==12);
+    /* Same stream cannot revive a failed session. */
+    assert(!dp_session_header(&owner,0x2001,raw,128,1207200));
+    /* Pause/resume followed by a fresh replacement stream recovers into gen 13. */
+    assert(dp_session_surface(&owner,0,17,1208000,&old_window));
+    assert(dp_session_surface(&owner,0x9022,18,1209000,&old_window));
+    assert(dp_session_header(&owner,0x2002,raw,128,1209100));
+    dp_session_snapshot(&owner,&snap);
+    assert(snap.generation==13 && snap.phase==DP_WAITING && snap.pending==0 && snap.header.geometry.w==1920);
+    assert(dp_session_label(&owner,0x2002,&newer,1209101) && newer.generation==13);
+    dp_session_ack(&owner,&newer,DP_FRAME,1209102);
+    dp_session_ack(&owner,&newer,DP_CROP,1209102);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1209102));
+    assert(dp_session_desire(&owner,0,1209103));
+    assert(dp_session_touch(&owner,13,newer.serial,1209104,1919,719,&x,&y));
+    /* A native command failure must NOT recover on a replacement stream. */
+    assert(dp_session_desire(&owner,1,1209105));
+    assert(dp_session_command(&owner,&lease,1209106) && lease.area==1);
+    dp_session_command_done(&owner,&lease,-1);
+    dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_FAILED);
+    assert(dp_session_surface(&owner,0,19,1209200,&old_window));
+    assert(dp_session_surface(&owner,0x9023,20,1209300,&old_window));
+    assert(!dp_session_header(&owner,0x2003,raw,128,1209400));
+    dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_FAILED && snap.generation==13);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     assert(releases>=8);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
     return 0;

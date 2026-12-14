@@ -17,6 +17,7 @@ static int live_locked(DPSession *s,uint64_t now) {
 static void clear_locked(DPSession *s) {
     if (s->state.generation) dp_stop(&s->state,s->state.generation);
     s->negotiated=0;s->feature_offered=0;s->offer_area=0;s->header_armed=0;
+    s->command_failed=0;
     s->stream=0;s->stream_rebind=0;memset(&s->header,0,sizeof(s->header));
     s->input_down=0;s->input_generation=s->input_serial=0;
     dp_provenance_reset(&s->provenance);
@@ -142,8 +143,9 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
     /* Invalidate first: an old/malformed config must not keep labeling new
      * packets using the previous header. Unknown never means latest serial. */
     int replacement=s->stream && s->stream!=stream;
-    int geometry_ok=parsed==1 && (g.coded_w==1280 || g.coded_w==1920) && g.coded_h==720 &&
-        !g.x && !g.y && g.h==720 && g.w==(s->state.pending?1280u:1920u);
+    int valid_rect=parsed==1 && (g.coded_w==1280 || g.coded_w==1920) && g.coded_h==720 &&
+        !g.x && !g.y && g.h==720 && (g.w==1280u || g.w==1920u) && g.w<=g.coded_w;
+    int geometry_ok=valid_rect && g.w==(s->state.pending?1280u:1920u);
     if (!replacement) memset(&s->header,0,sizeof(s->header));
     /* OEM can replace the video stream without replacing its control session.
      * After a Surface removal, one matching replacement may take ownership.
@@ -165,6 +167,27 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
                 if (now<=UINT64_MAX-DP_TIMEOUT_MS && now+DP_TIMEOUT_MS>s->state.deadline)
                     s->state.deadline=now+DP_TIMEOUT_MS;
             }
+        }
+    } else if (replacement && s->stream_rebind && s->root && s->uuid && s->negotiated &&
+               !s->command_failed && !s->leases && !s->input_down &&
+               s->state.phase==DP_FAILED && valid_rect && s->generation<UINT64_MAX) {
+        /* A timeout while the stream was stopped (e.g. onScreenTimeout -> pause/resume)
+         * degrades to stock, but a clean replacement stream after Surface rebind can
+         * recover into a fresh generation so Java coordinator also resets cleanly. */
+        uint64_t ts=now<s->state.last_now?s->state.last_now:now;
+        uint64_t next_gen=s->generation+1;
+        int area=g.w==1280u?1:0;
+        if (dp_begin(&s->state,next_gen,area,ts)) {
+            s->generation=next_gen;
+            s->state.desired=s->desired;
+            s->suspended=!s->window || !s->uuid;
+            s->stream_rebind=0;
+            dp_provenance_reset(&s->provenance);
+            s->stream=stream;
+            s->header.generation=s->generation;s->header.serial=s->state.serial;
+            s->header.geometry=g;
+            s->header_armed=1;
+            ok=1;
         }
     }
     pthread_mutex_unlock(&s->mutex);return ok;
@@ -221,7 +244,7 @@ void dp_session_command_done(DPSession *s,DPCommandLease *lease,int status) {
     pthread_mutex_lock(&s->mutex);
     if (s->leases) s->leases--;
     if (status && s->root==session && s->generation==lease->generation &&
-        s->state.serial==lease->serial) {s->state.phase=DP_FAILED;s->state.ready=0;}
+        s->state.serial==lease->serial) {s->state.phase=DP_FAILED;s->state.ready=0;s->command_failed=1;}
     memset(lease,0,sizeof(*lease));
     pthread_mutex_unlock(&s->mutex);
     s->cf->release(session);if (uuid) s->cf->release(uuid);

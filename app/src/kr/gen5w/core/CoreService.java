@@ -797,7 +797,8 @@ public final class CoreService extends Service {
             });
             if (!step.done) {
                 needRetry = true;
-                nextDelay = !mediaReady && step.nextDelayMs > RETRY_MS ? RETRY_MS : step.nextDelayMs;
+                nextDelay = !mediaReady && step.nextDelayMs > RETRY_MS && guidanceRequest.isStarted(ticket)
+                        ? RETRY_MS : step.nextDelayMs;
             }
         } catch (Exception e) {
             needRetry = true;

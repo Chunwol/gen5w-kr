@@ -10,6 +10,7 @@ public final class GuidanceRequest {
     public static final long INITIAL_SETTLE_MS = 1000L;
     public static final long STOP_TO_START_DELAY_MS = 200L;
     public static final long DISCOVERY_RETRY_MS = 500L;
+    private static final long[] DISCOVERY_BACKOFF_MS = { 1000L, 2000L, 5000L, 15000L, 30000L };
     public static final long[] RETRY_BACKOFF_MS = { 2000L, 6000L, 15000L };
 
     public interface Backend {
@@ -50,14 +51,24 @@ public final class GuidanceRequest {
     private long freshStartEpoch = -1;
     private String[] lastNames;
     private int retryCount;
+    private int discoveryRetryCount;
     private boolean pendingStartAfterStop;
     private boolean stopAccepted;
+
+    private long nextDiscoveryRetryMs() {
+        int index = Math.min(discoveryRetryCount, DISCOVERY_BACKOFF_MS.length - 1);
+        discoveryRetryCount++;
+        return DISCOVERY_BACKOFF_MS[index];
+    }
 
     public synchronized void confirmData(long epoch) {
         if (epoch >= 0) confirmedEpoch = epoch;
     }
     public synchronized boolean isConfirmed(long epoch) {
         return epoch >= 0 && confirmedEpoch == epoch && freshStartEpoch != epoch && !pendingStartAfterStop;
+    }
+    public synchronized boolean isStarted(long epoch) {
+        return epoch >= 0 && successfulEpoch == epoch;
     }
     public synchronized boolean isRestartPending(long epoch) {
         return epoch >= 0 && recoveryEpoch == epoch && pendingStartAfterStop;
@@ -68,6 +79,7 @@ public final class GuidanceRequest {
         if (epoch < 0 || epoch < successfulEpoch || epoch < recoveryEpoch
                 || epoch < confirmedEpoch || epoch < freshStartEpoch) return;
         freshStartEpoch = epoch;
+        discoveryRetryCount = 0;
         if (confirmedEpoch == epoch) confirmedEpoch = -1;
         if (recoveryEpoch == epoch) {
             retryCount = 0;
@@ -83,6 +95,7 @@ public final class GuidanceRequest {
         freshStartEpoch = -1;
         lastNames = null;
         retryCount = 0;
+        discoveryRetryCount = 0;
         pendingStartAfterStop = false;
         stopAccepted = false;
     }
@@ -132,11 +145,13 @@ public final class GuidanceRequest {
             recoveryEpoch = epoch;
             lastNames = null;
             retryCount = 0;
+            discoveryRetryCount = 0;
             pendingStartAfterStop = false;
             stopAccepted = false;
         }
         if (successfulEpoch != epoch) {
-            if (!ensure(epoch, backend)) return new Step(false, DISCOVERY_RETRY_MS, 0);
+            if (!ensure(epoch, backend)) return new Step(false, nextDiscoveryRetryMs(), 0);
+            discoveryRetryCount = 0;
             return new Step(false, RETRY_BACKOFF_MS[0], 0);
         }
         if (pendingStartAfterStop) {

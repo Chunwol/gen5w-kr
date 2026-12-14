@@ -117,3 +117,33 @@ with tempfile.TemporaryDirectory(prefix='gen5w-rearm-') as tmp:
     subprocess.run(['java','-cp',tmp,'RearmSchedulingTest'],check=True,timeout=15)
 assert 'what == 0 || what == 5)) { rearmGuidanceRequest();' in s
 assert 'guidance expired without a disconnect signal");\n            rearmGuidanceRequest();' in s
+
+# Unavailable iAP2 discovery must back off to 30s even while Now Playing media subscription is not ready.
+harness=r'''import kr.gen5w.hud.*;
+public class UnavailableDiscoveryBackoffTest {
+ boolean stopping,registered=true,stockOwnsHud;String TAG="test",mapMatchInitSummary="";long RETRY_MS=5000;
+ NotificationEpoch epoch=new NotificationEpoch();GuidanceRequest guidanceRequest=new GuidanceRequest();
+ static class IIap2Service {
+  int Iap2SvcGetRouteGuidanceRegisteredComponentCount(){return 0;}
+  int Iap2SvcGetRouteGuidanceComponentNameIdList(int[] i,String[] n){return 0;}
+  int Iap2SvcGetRouteGuidanceComponentIdByName(String n){return -1;}
+  boolean Iap2SvcStartRouteGuidanceUpdate(String[] n,boolean a,boolean b){return false;}
+  boolean Iap2SvcStopRouteGuidanceUpdate(String[] n){return false;}
+ }IIap2Service iap2=new IIap2Service();
+ static class Log {static void i(String t,String s){}static void w(String t,String s){}}
+ static class Main {long lastDelay=-1;void postDelayed(Object r,long n){lastDelay=n;}}Main main=new Main();Object routeRetry=new Object();
+ boolean requestMedia(IIap2Service s,long t){return false;}void writeDebugLog(String s){}
+ public static void main(String[] args){
+  UnavailableDiscoveryBackoffTest c=new UnavailableDiscoveryBackoffTest();c.epoch.open(5);
+  long[] expected={1000L,2000L,5000L,15000L,30000L,30000L};
+  for(int i=0;i<expected.length;i++){
+   c.main.lastDelay=-1;c.requestGuidance();
+   if(c.main.lastDelay!=expected[i])throw new AssertionError("attempt "+i+" expected "+expected[i]+"ms got "+c.main.lastDelay+"ms");
+  }
+  System.out.println("PASS unavailable discovery backs off to 30s even while media subscription is not ready");
+ }
+'''
+with tempfile.TemporaryDirectory(prefix='gen5w-route-backoff-') as tmp:
+    p=Path(tmp)/'UnavailableDiscoveryBackoffTest.java';p.write_text(harness+request+'\n}',encoding='utf-8')
+    subprocess.run(['javac','--release','8','-encoding','UTF-8','-Xlint:-options','-d',tmp,'-sourcepath',os.pathsep.join(str(ROOT/r) for r in ['app/src','shared/src']),str(p)],check=True)
+    subprocess.run(['java','-cp',tmp,'UnavailableDiscoveryBackoffTest'],check=True,timeout=15)
