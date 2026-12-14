@@ -21,6 +21,8 @@ final class V039RelayCoordinator implements V039BtRelayAdapter.Listener, BtRelay
     private final ExecutorService apCalls = Executors.newSingleThreadExecutor();
     private String candidate;
     private int attempts;
+    private boolean credentialPairPresent;
+    private boolean bluetoothAuthenticated;
     private long retryAfter;
     /** Start time of the newest attempt; a handover-disconnect sent before it belongs to an older session. */
     private long attemptStartedAt = Long.MIN_VALUE;
@@ -48,6 +50,8 @@ final class V039RelayCoordinator implements V039BtRelayAdapter.Listener, BtRelay
         if (attempts >= 3 || now() < retryAfter) return;
         if (!ready) { events.relayEvent("relay", "adapter-waiting"); return; }
         attempts++;
+        credentialPairPresent = false;
+        bluetoothAuthenticated = false;
         attemptStartedAt = now();
         apply(session.start(now()));
     }
@@ -69,7 +73,16 @@ final class V039RelayCoordinator implements V039BtRelayAdapter.Listener, BtRelay
         if (active()) apply(session.cancel(session.generation(), BtRelaySession.CancelReason.PHONE_LOST));
     }
 
-    void credentialsReady() { apply(session.credentialsReady(session.generation(), now())); }
+    void credentialsReady() {
+        credentialPairPresent = true;
+        if (bluetoothAuthenticated) apply(session.credentialsReady(session.generation(), now()));
+    }
+    public void authenticated(final long generation) { post(new Runnable() { public void run() {
+        if (generation != session.generation() || !active() || bluetoothAuthenticated) return;
+        bluetoothAuthenticated = true;
+        events.relayEvent("step", "bluetooth-authenticated");
+        if (credentialPairPresent) apply(session.credentialsReady(generation, now()));
+    }}); }
     void apObservedReady() { apply(session.apReady(session.generation(), now())); }
     void projectionActive() { apply(session.projectionActivated(session.generation(), now())); }
 

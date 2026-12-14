@@ -25,11 +25,11 @@ public class RelayAdapterOwnershipTest {
  static void check(boolean b,String m){if(!b)throw new AssertionError(m);}
  static void set(Object o,String n,Object v)throws Exception{java.lang.reflect.Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);f.set(o,v);}
  static int connectedCallbacks,failedCallbacks;
- static long lastFailedGen;
+ static long lastFailedGen,authenticatedOwner;
  static V039BtRelayAdapter.Failure lastFailure;
  static class Manager extends com.broadcom.bt.hfdevice.hfbtcm.HfDeviceBTCMManager {int connects,registers;boolean connected,up=true;Runnable onQuery;java.util.List<Object> list=new java.util.ArrayList<Object>();Object transmit,serverHas;public com.broadcom.bt.hfdevice.hfbtcm.IHfDeviceBTCMService getRemoteService(){return up?new com.broadcom.bt.hfdevice.hfbtcm.IHfDeviceBTCMService(){}:null;}public void registerHfDeviceStatusListener(com.broadcom.bt.hfdevice.hfbtcm.HfDeviceStatusListener l){registers++;if(transmit==null){transmit=new Object();if(up)serverHas=transmit;}if(!list.contains(l))list.add(l);}public void unregisterHfDeviceStatusListener(com.broadcom.bt.hfdevice.hfbtcm.HfDeviceStatusListener l){list.remove(l);if(list.isEmpty()&&transmit!=null){if(up&&serverHas==transmit)serverHas=null;transmit=null;}}boolean delivers(){return !list.isEmpty()&&transmit!=null&&serverHas==transmit;}public boolean IbtcmSppConnect(String a){connects++;return true;}public boolean IbtcmIsSppConnectedDevice(String a){if(onQuery!=null){Runnable r=onQuery;onQuery=null;r.run();}return connected;}}
  public static void main(String[]args)throws Exception{
- V039BtRelayAdapter a=new V039BtRelayAdapter(new android.content.Context(){public Object getSystemService(String n){return null;}},new V039BtRelayAdapter.Listener(){public void ready(){}public void sppConnected(long g){connectedCallbacks++;}public void iap2Connected(long g,int c){}public void disconnected(long g,int c){}public void failed(long g,V039BtRelayAdapter.Failure f){failedCallbacks++;lastFailedGen=g;lastFailure=f;}},new BtRelayPipe.Diagnostics(){public void event(BtRelayPipe.Event e,int c){}});
+ V039BtRelayAdapter a=new V039BtRelayAdapter(new android.content.Context(){public Object getSystemService(String n){return null;}},new V039BtRelayAdapter.Listener(){public void ready(){}public void sppConnected(long g){connectedCallbacks++;}public void iap2Connected(long g,int c){}public void authenticated(long g){authenticatedOwner=g;}public void disconnected(long g,int c){}public void failed(long g,V039BtRelayAdapter.Failure f){failedCallbacks++;lastFailedGen=g;lastFailure=f;}},new BtRelayPipe.Diagnostics(){public void event(BtRelayPipe.Event e,int c){}});
  Manager m=new Manager();set(a,"btcm",m);set(a,"iap2",new com.tcc.iap2.IIap2Service());
  // The car: registering before the service is bound leaves an unlinked transmit that no later register fixes.
  Manager bug=new Manager();bug.up=false;com.broadcom.bt.hfdevice.hfbtcm.HfDeviceStatusListener probe=new com.broadcom.bt.hfdevice.hfbtcm.HfDeviceStatusListener(){};
@@ -89,6 +89,10 @@ public class RelayAdapterOwnershipTest {
  a.stop(4);a.disconnect();m.connected=true;check(a.connect(9,"phone"),"attempt 9 for iAP2 init-fail test");
  int beforeFail=failedCallbacks;
  iapL.notify(0,0,0,null);iapL.notify(5,0,0,null);
+ check(authenticatedOwner==0,"no Bluetooth link owner yet");
+ iapL.connected(4,"other");iapL.notify(5,0,0,null);check(authenticatedOwner==0,"foreign device ignored");
+ iapL.connected(4,"phone");iapL.notify(5,0,0,null);check(authenticatedOwner!=0,"owned Bluetooth authentication reported");
+ authenticatedOwner=0;iapL.connected(5,"phone");iapL.notify(5,0,0,null);check(authenticatedOwner==0,"Wi-Fi channel auth not reused");
  check(failedCallbacks==beforeFail,"IdentificationAccepted(0) and AuthenticationSuccess(5) must not fail");
  iapL.notify(4,0,0,null);
  check(failedCallbacks==beforeFail+1&&lastFailedGen==9&&lastFailure==V039BtRelayAdapter.Failure.TRANSPORT,"iAP2 init failure type-4 must fail active attempt immediately");

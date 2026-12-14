@@ -32,6 +32,7 @@ public final class V039BtRelayAdapter implements BtRelayPipe.SppEndpoint, BtRela
         void ready();
         void sppConnected(long generation);
         void iap2Connected(long generation, int component);
+        void authenticated(long generation);
         void disconnected(long generation, int component);
         void failed(long generation, Failure failure);
     }
@@ -325,9 +326,15 @@ public final class V039BtRelayAdapter implements BtRelayPipe.SppEndpoint, BtRela
         }
     };
 
+    private long bluetoothLinkOwner;
     private final IIap2Listener iap2Listener = new IIap2Listener.Stub() {
         public void connected(int component, String serial) {
-            long owner; synchronized (lock) { owner = generation; }
+            long owner;
+            synchronized (lock) {
+                owner = generation;
+                bluetoothLinkOwner = component == COMPONENT_BT_TRANSPORT && address != null &&
+                        address.equalsIgnoreCase(serial) ? owner : 0;
+            }
             android.util.Log.i("Gen5wWireless", "path=relay event=iap2-callback result=connected component=" + component + " serial=" + serial + " owner=" + owner);
             if (owner != 0 && component == COMPONENT_BT_TRANSPORT) listener.iap2Connected(owner, component);
         }
@@ -344,7 +351,11 @@ public final class V039BtRelayAdapter implements BtRelayPipe.SppEndpoint, BtRela
             if (what != NOTI_BT_TRANSPORT_DATA) {
                 // Link status from iAP2 (for example 4 = sendInitFailed / ACTION_IAP2_CONNECTFAIL, 51 = detect timeout).
                 android.util.Log.i("Gen5wWireless", "path=relay event=iap2-notify result=type-" + what + " a1=" + a1 + " a2=" + a2);
-                if (isInitFailureNotify(what)) {
+                if (what == 5) {
+                    long owner;
+                    synchronized (lock) { owner = bluetoothLinkOwner == generation ? generation : 0; }
+                    if (owner != 0) listener.authenticated(owner);
+                } else if (isInitFailureNotify(what)) {
                     long owner; synchronized (lock) { owner = generation; }
                     if (owner != 0) fail(owner, Failure.TRANSPORT);
                 }

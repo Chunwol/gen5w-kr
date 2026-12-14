@@ -338,6 +338,13 @@ int main(void) {
     assert(dp_session_header(&owner,0x3003,raw,128,1305205));
     dp_session_snapshot(&owner,&snap);
     assert(snap.phase==DP_WAITING && snap.pending==1 && snap.frame_ready==0);
+    assert(!dp_session_desire(&owner,1,1311000));
+    assert(!dp_session_label(&owner,0x3002,&newer,1311001));
+    assert(dp_session_label(&owner,0x3003,&newer,1311001));
+    dp_session_snapshot(&owner,&snap);
+    assert(snap.generation==16 && snap.pending==1 && snap.frame_ready==0);
+    assert(!dp_session_desire(&owner,1,1317000));
+    assert(!dp_session_header(&owner,0x3003,raw,128,1317001));
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     assert(releases>=8);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");

@@ -142,6 +142,29 @@ void dp_session_stream_setup(DPSession *s,DPRef session) {
     if (s->root==session && s->negotiated && s->stream) s->stream_rebind=1;
     pthread_mutex_unlock(&s->mutex);
 }
+/* A recovery generation always starts without a committed frame. Repeated
+ * packets cannot re-arm it until frame, crop and layout have all committed. */
+static int recover_stream_locked(DPSession *s,uintptr_t stream,DPGeometry geometry,uint64_t now) {
+    if (s->state.phase!=DP_FAILED || !s->root || !s->uuid || !s->negotiated ||
+        s->command_failed || s->leases || s->input_down || s->generation==UINT64_MAX) return 0;
+    if (now<s->state.last_now) now=s->state.last_now;
+    if (!dp_begin(&s->state,s->generation+1,geometry.w==1280u,now)) return 0;
+    s->generation++;
+    s->state.desired=s->desired;
+    s->suspended=!s->window;
+    if (stream!=s->stream) s->retired_stream=s->stream;
+    s->stream_rebind=0;
+    dp_provenance_reset(&s->provenance);
+    s->stream=stream;
+    s->header.generation=s->generation;s->header.serial=s->state.serial;
+    s->header.geometry=geometry;s->header_armed=1;
+    return 1;
+}
+static int pending_area_header_locked(const DPSession *s,uintptr_t stream) {
+    return !s->suspended && s->stream==stream && s->state.committed>=0 &&
+        s->state.committed!=s->state.pending && s->header.generation==s->generation &&
+        s->header.serial==s->state.serial;
+}
 int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,size_t size,uint64_t now) {
     DPGeometry g;int parsed=dp_parse_config(raw,size,&g),ok=0;
     if (!s || !s->initialized || !stream) return 0;
@@ -152,6 +175,7 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
     int valid_rect=parsed==1 && (g.coded_w==1280 || g.coded_w==1920) && g.coded_h==720 &&
         !g.x && !g.y && g.h==720 && (g.w==1280u || g.w==1920u) && g.w<=g.coded_w;
     int geometry_ok=valid_rect && g.w==(s->state.pending?1280u:1920u);
+    int late_area=geometry_ok && pending_area_header_locked(s,stream);
     if (!replacement) memset(&s->header,0,sizeof(s->header));
     /* OEM can replace the video stream without replacing its control session,
      * either after a Surface removal or after an AirPlay stream SETUP.
@@ -177,28 +201,8 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
                     s->state.deadline=now+DP_TIMEOUT_MS;
             }
         }
-    } else if (replacement && rebind_ok && s->root && s->uuid && s->negotiated &&
-               !s->command_failed && !s->leases && !s->input_down &&
-               s->state.phase==DP_FAILED && valid_rect && s->generation<UINT64_MAX) {
-        /* A timeout while the stream was stopped (e.g. onScreenTimeout -> pause/resume
-         * or same-Surface stream restart) degrades to stock, but a clean replacement
-         * stream recovers into a fresh generation so Java coordinator also resets cleanly. */
-        uint64_t ts=now<s->state.last_now?s->state.last_now:now;
-        uint64_t next_gen=s->generation+1;
-        int area=g.w==1280u?1:0;
-        if (dp_begin(&s->state,next_gen,area,ts)) {
-            s->generation=next_gen;
-            s->state.desired=s->desired;
-            s->suspended=!s->window || !s->uuid;
-            s->retired_stream=s->stream;
-            s->stream_rebind=0;
-            dp_provenance_reset(&s->provenance);
-            s->stream=stream;
-            s->header.generation=s->generation;s->header.serial=s->state.serial;
-            s->header.geometry=g;
-            s->header_armed=1;
-            ok=1;
-        }
+    } else if ((replacement && rebind_ok && valid_rect) || late_area) {
+        ok=recover_stream_locked(s,stream,g,now);
     }
     pthread_mutex_unlock(&s->mutex);return ok;
 }
@@ -206,9 +210,12 @@ int dp_session_label(DPSession *s,uintptr_t stream,DPFrameLabel *out,uint64_t no
     int ok=0;
     if (!s || !s->initialized || !out || !stream) return 0;
     pthread_mutex_lock(&s->mutex);
-    if (s->root && s->negotiated && !s->suspended && dp_tick(&s->state,s->generation,now) &&
-        s->stream==stream && s->header.generation==s->generation && s->header.serial==s->state.serial) {
-        *out=s->header;ok=1;
+    if (s->root && s->negotiated && !s->suspended) {
+        int live=dp_tick(&s->state,s->generation,now);
+        if (!live && pending_area_header_locked(s,stream))
+            live=recover_stream_locked(s,stream,s->header.geometry,now);
+        if (live && s->stream==stream && s->header.generation==s->generation &&
+            s->header.serial==s->state.serial) { *out=s->header;ok=1; }
     }
     pthread_mutex_unlock(&s->mutex);return ok;
 }
