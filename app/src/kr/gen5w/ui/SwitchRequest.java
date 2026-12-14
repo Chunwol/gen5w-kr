@@ -26,7 +26,8 @@ public final class SwitchRequest {
         return "cp_consent".equals(key)
                 || "cp_autolaunch".equals(key)
                 || "cp_display".equals(key)
-                || "drivelog".equals(key);
+                || "drivelog".equals(key)
+                || "star_key".equals(key);
     }
 
     /** A value other than "on" or "off" (for example "unknown") is left out of the file. */

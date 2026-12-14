@@ -562,6 +562,10 @@ public final class MainActivity extends Activity {
             section(page, "주행 기록");
             flagSwitchRow(page, "USB 주행 로그 자동 기록", "켜면 USB 메모리가 꽂혀 있을 때 주행·연결 기록을 GEN5W-DRIVELOG 폴더에 자동 저장합니다.",
                     lockMsg, "drivelog", model.switchDrivelog());
+            section(page, "단축 버튼");
+            flagSwitchRow(page, "별(★) 버튼으로 Gen5W KR 열기",
+                    "켜면 대시보드 별(★) 버튼을 한 번 눌러 이 화면을 바로 엽니다. 끄면 원래 별 버튼 설정으로 되돌립니다.",
+                    lockMsg, "star_key", model.switchStarKey());
         }
         if (!model.portable()) {
             section(page, "개발자 접속 (이번 부팅만)");

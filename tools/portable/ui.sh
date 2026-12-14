@@ -59,6 +59,10 @@ CP_DISPLAY_OFF=$NEMDIR/gen5wkr.ui-cp-display-off
 DRIVELOG_OFF=$NEMDIR/gen5wkr.ui-drivelog-off
 DEBUG_ON=$NEMDIR/gen5wkr.debug-on
 AA_DYNAMIC=$NEMDIR/gen5wkr.aa-dynamic
+STAR_KEY=$NEMDIR/gen5wkr.star-key
+STAR_KEY_PREV=$NEMDIR/gen5wkr.star-key.prev
+STAR_ACTION=kr.gen5w.action.STAR_SHORTCUT
+STAR_DEFAULT=com.mobis.intent.action.CUSTOM_SHORTCUT
 SAVED=$NEMDIR/gen5wkr.ui-portable-saved
 REMOVED=$NEMDIR/gen5wkr.ui-portable-removed
 RECOVERY=$NEMDIR/gen5wkr.ui-portable-recovery
@@ -332,6 +336,11 @@ collect_status() {
         if [ -e "$CP_AUTOLAUNCH_OFF" ]; then print -r -- "sw_cp_autolaunch=off"; else print -r -- "sw_cp_autolaunch=on"; fi
         if [ -e "$CP_DISPLAY_OFF" ]; then print -r -- "sw_cp_display=off"; else print -r -- "sw_cp_display=on"; fi
         if [ -e "$DRIVELOG_OFF" ]; then print -r -- "sw_drivelog=off"; else print -r -- "sw_drivelog=on"; fi
+        if [ -z "$ROOT" ]; then
+            if [ "$(op get persist.sys.key.custom 2>/dev/null)" = "$STAR_ACTION" ]; then print -r -- "sw_star_key=on"; else print -r -- "sw_star_key=off"; fi
+        else
+            if plain "$STAR_KEY" && [ -f "$STAR_KEY" ]; then print -r -- "sw_star_key=on"; else print -r -- "sw_star_key=off"; fi
+        fi
         # Not managed by the portable install: reported as unknown, never as a state.
         print -r -- "sw_adb=unknown"
         print -r -- "adb_health=unknown"
@@ -509,14 +518,14 @@ set_off_marker() { # marker_path state(on|off)
     fi
 }
 handle_request() {
-    local line key value boot= expires= wireless= timer= bluelink= cp_consent= cp_autolaunch= cp_display= drivelog= debug= aa_dynamic= adb= pp= pptok= pp_rest= save= remove= recovery= up count=0
+    local line key value boot= expires= wireless= timer= bluelink= cp_consent= cp_autolaunch= cp_display= drivelog= debug= aa_dynamic= star_key= cur= prev= adb= pp= pptok= pp_rest= save= remove= recovery= up count=0
     while IFS= read -r line; do
         key=${line%%=*}; value=${line#*=}
         [ "$key" != "$line" ] || return 0
         case "$key" in
         boot) [ -z "$boot" ] && [ -n "$value" ] || return 0; boot=$value;;
         expires) [ -z "$expires" ] && [ -n "$value" ] || return 0; expires=$value;;
-        wireless|timer|bluelink|cp_consent|cp_autolaunch|cp_display|drivelog|debug|aa_dynamic)
+        wireless|timer|bluelink|cp_consent|cp_autolaunch|cp_display|drivelog|debug|aa_dynamic|star_key)
             case "$value" in on|off) :;; *) return 0;; esac
             eval "[ -z \"\$$key\" ]" || return 0
             eval "$key=\$value";;
@@ -578,6 +587,24 @@ handle_request() {
     if [ -n "$cp_autolaunch" ]; then [ "$count" = 3 ] || return 0; set_off_marker "$CP_AUTOLAUNCH_OFF" "$cp_autolaunch"; return 0; fi
     if [ -n "$cp_display" ]; then [ "$count" = 3 ] || return 0; set_off_marker "$CP_DISPLAY_OFF" "$cp_display"; return 0; fi
     if [ -n "$drivelog" ]; then [ "$count" = 3 ] || return 0; set_off_marker "$DRIVELOG_OFF" "$drivelog"; return 0; fi
+    if [ -n "$star_key" ]; then
+        [ "$count" = 3 ] && plain "$STAR_KEY" && { [ ! -e "$STAR_KEY" ] || [ -f "$STAR_KEY" ]; } &&
+            plain "$STAR_KEY_PREV" && { [ ! -e "$STAR_KEY_PREV" ] || [ -f "$STAR_KEY_PREV" ]; } || return 0
+        if [ "$star_key" = on ]; then
+            cur=$(op get persist.sys.key.custom 2>/dev/null || :)
+            if [ ! -e "$STAR_KEY_PREV" ] && [ -n "$cur" ] && [ "$cur" != "$STAR_ACTION" ]; then
+                print -r -- "$cur" > "$STAR_KEY_PREV" 2>/dev/null && chmod 644 "$STAR_KEY_PREV" 2>/dev/null || :
+            fi
+            : > "$STAR_KEY" 2>/dev/null && chmod 644 "$STAR_KEY" 2>/dev/null || :
+            op set-prop persist.sys.key.custom "$STAR_ACTION" || :
+        else
+            prev=$(small "$STAR_KEY_PREV")
+            [ -n "$prev" ] && [ "$prev" != "$STAR_ACTION" ] || prev=$STAR_DEFAULT
+            rm -f "$STAR_KEY" "$STAR_KEY_PREV" 2>/dev/null || :
+            op set-prop persist.sys.key.custom "$prev" || :
+        fi
+        return 0
+    fi
     if [ -n "$recovery" ]; then
         [ "$count" = 3 ] || return 0
         start_restore recovery "$recovery"; return 0

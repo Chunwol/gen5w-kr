@@ -4,6 +4,14 @@ BASE=${0%/*}; [ "$BASE" != "$0" ] || BASE=.
 /system/bin/sh "$BASE/debug.sh" off || exit 1
 # Give the Bluelink reminder its own values back (settings file only).
 /system/bin/sh "$BASE/bluelink/preun.sh" || :
+# Restore the dashboard Star (★) custom key if we bound it to Gen5W KR.
+if [ -z "${PORTABLE_TEST_ROOT:-}" ] && [ "$(getprop persist.sys.key.custom 2>/dev/null)" = "kr.gen5w.action.STAR_SHORTCUT" ]; then
+    prev_star=
+    [ -f /data/nemesis/gen5wkr.star-key.prev ] && [ ! -L /data/nemesis/gen5wkr.star-key.prev ] && IFS= read -r prev_star < /data/nemesis/gen5wkr.star-key.prev 2>/dev/null || :
+    [ -n "$prev_star" ] && [ "$prev_star" != "kr.gen5w.action.STAR_SHORTCUT" ] || prev_star=com.mobis.intent.action.CUSTOM_SHORTCUT
+    /system/bin/setprop persist.sys.key.custom "$prev_star" >/dev/null 2>&1 || :
+fi
+rm -f /data/nemesis/gen5wkr.star-key /data/nemesis/gen5wkr.star-key.prev 2>/dev/null || :
 # Restore only our owned network-ADB values before disabling startup.
 /system/bin/sh "$BASE/network-adb.sh" restore || exit 1
 /system/bin/sh "$BASE/boot.sh" disable || exit 1

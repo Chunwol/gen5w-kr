@@ -249,6 +249,9 @@ public final class I18n {
         add("주행 기록", "Drive Logging");
         add("USB 주행 로그 자동 기록", "Auto-record USB drive logs");
         add("켜면 USB 메모리가 꽂혀 있을 때 주행·연결 기록을 GEN5W-DRIVELOG 폴더에 자동 저장합니다.", "Automatically saves numeric HUD/connection and wire logs to GEN5W-DRIVELOG on USB when connected.");
+        add("단축 버튼", "Shortcut Button");
+        add("별(★) 버튼으로 Gen5W KR 열기", "Open Gen5W KR with Star (★) button");
+        add("켜면 대시보드 별(★) 버튼을 한 번 눌러 이 화면을 바로 엽니다. 끄면 원래 별 버튼 설정으로 되돌립니다.", "Press the dashboard Star (★) button once to open this screen directly. Turning off restores your previous Star button setting.");
         add("AA 동적 화면 전환 (1240↔1920, 실험)", "AA dynamic resize (1240<->1920, experimental)");
         add("켜면 Android Auto 연결 중 INFO/분할 토글 시 0x8009 인셋 재협상을 시도합니다(미응답 시 자동 복귀).", "Attempts in-session 0x8009 inset renegotiation on INFO/split toggle in Android Auto when on (falls back automatically on timeout).");
         add("순정 Apple CarPlay 사용 설정을 켜고 끕니다.", "Turns the stock Apple CarPlay setting on or off.");
