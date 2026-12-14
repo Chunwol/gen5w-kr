@@ -118,8 +118,10 @@ public final class CoreService extends Service {
     private volatile boolean hafLaneEnabled = true;
     private byte[] lastMapMatchedLanes;
     private String matchedStockLabel = ""; // last applyMapMatch call, io thread only
+    private int matchedMapTunnel = -1; // -1 unknown/disabled, 0 map non-tunnel, 1 map ATTR_TUNNEL
     private String cpStockLabel = "", aaStockLabel = "";
     private int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
+    private int cpMapTunnel = -1, aaMapTunnel = -1;
     private volatile String mapMatchInitSummary = "";
     private long lastMapMatchLogMs = -1L;
     private int stockLaneUid = -1;
@@ -179,6 +181,7 @@ public final class CoreService extends Service {
                         cpNearGuideDist = 0L;
                         lastMapMatchedLanes = null;
                         matchedStockLabel = "";
+                        matchedMapTunnel = -1;
                         frame = new StockTurn.Frame(TurnFrame.TBT_DISPLAY_IDLE, 0, 0, 0, false);
                     } else {
                         String key = StockTurn.maneuverKey(maneuver, icon, maneuver != null ? maneuver.afterRoad : null);
@@ -203,6 +206,7 @@ public final class CoreService extends Service {
                         cpStockLabel = matchedStockLabel;
                         session.invalidateTurnList();
                     }
+                    cpMapTunnel = clearing ? -1 : matchedMapTunnel;
                     float distVal = clearing ? 0f : TurnFrame.tbtDistanceValue(meters);
                     int distErr = clearing ? TurnFrame.DIST_ERR_UNKNOWN : TurnFrame.tbtDistanceError(meters);
                     int distScale = clearing ? TurnFrame.SCALE_METER : TurnFrame.tbtDistanceScale(meters);
@@ -577,12 +581,13 @@ public final class CoreService extends Service {
         return sendTunnelPe00(false, -1L);
     }
     private boolean syncCarPlayTunnel(boolean active, long meters) {
-        cpTunnelWant = active;
-        cpTunnelDist = active ? meters : -1L;
+        boolean effective = cpMapTunnel >= 0 ? (cpMapTunnel == 1 && meters >= 0L && meters <= 1000L) : active;
+        cpTunnelWant = effective;
+        cpTunnelDist = effective ? meters : -1L;
         return applyTunnelPe00();
     }
     private boolean syncAaTunnel(boolean tunnel, long dist) {
-        boolean active = tunnel && dist >= 0 && dist <= 1000L;
+        boolean active = (aaMapTunnel >= 0 ? (aaMapTunnel == 1) : tunnel) && dist >= 0 && dist <= 1000L;
         aaTunnelWant = active;
         aaTunnelDist = active ? dist : -1L;
         return applyTunnelPe00();
@@ -605,6 +610,8 @@ public final class CoreService extends Service {
     private void finalTunnelClear() {
         cpTunnelWant = false;
         aaTunnelWant = false;
+        cpMapTunnel = -1;
+        aaMapTunnel = -1;
         sendTunnelPe00(false, -1L);
     }
     private boolean sendHudDistance2C(long meters) {
@@ -1231,6 +1238,7 @@ public final class CoreService extends Service {
 
     private StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
         matchedStockLabel = "";
+        matchedMapTunnel = -1;
         if (poseTracker == null || mapMatcher == null || base == null) return base;
         boolean junctionType = base.displayType == StockTurn.DISPLAY_TURN
                 || base.displayType == StockTurn.DISPLAY_FORK
@@ -1255,6 +1263,9 @@ public final class CoreService extends Service {
             return base;
         }
         if (nameEligible && res.confident) matchedStockLabel = res.stockLabel;
+        if (mapMatchEnabled && res.confident) {
+            matchedMapTunnel = (res.exitTunnel && ClusterIcon.tunnelEntranceIcon(displayIcon)) ? 1 : 0;
+        }
         if (!geometryEligible) { lastMapMatchedLanes = null; return base; }
         if (underpassType) {
             // The map may say the exit is a tunnel, but no stock evidence names a tunnel glyph: 0xb0, which
@@ -1265,7 +1276,7 @@ public final class CoreService extends Service {
             return base;
         }
         if (mapMatchEnabled && res.roadFeatureIcon != ClusterIcon.NONE) {
-            lastMapMatchedLanes = null;
+            lastMapMatchedLanes = (hafLaneEnabled && res.confident) ? res.synthesizedLanes : null;
             StockTurn.Frame feature = StockTurn.build(maneuver, res.roadFeatureIcon, dist, base.near);
             writeDebugLog("MAPMATCH[" + tag + "]: roadFeature=0x" + Integer.toHexString(res.roadFeatureIcon)
                     + " display=0x" + Integer.toHexString(feature.displayType) + " " + res.diagnostic);
@@ -1341,6 +1352,7 @@ public final class CoreService extends Service {
         aaStockNear = frame.near;
         frame = applyMapMatch(frame, maneuver, displayIcon, dist, "AA");
         aaStockLabel = matchedStockLabel;
+        aaMapTunnel = matchedMapTunnel;
         try {
             if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
             float distVal = TurnFrame.tbtDistanceValue(dist);

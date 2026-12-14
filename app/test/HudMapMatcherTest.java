@@ -413,6 +413,26 @@ public class HudMapMatcherTest {
         HudMapMatcher.MatchResult looseEdge = new HudMapMatcher(parallelRoads).match(rotPose, keepRight, 0x42, 344L, 1100L);
         check(!looseEdge.confident, "an alternative edge 54 m off the phone distance is not accepted: " + looseEdge.diagnostic);
 
+        // 6. 3-way junction with one adjacent underpass main branch still detects underpass side road.
+        RoadGraphSource threeWayUnderpassSide = new RoadGraphSource() {
+            public boolean isAvailable() { return true; }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
+                return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 3, null, HWY_ARTERIAL, 0.9f);
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double tDist, double tol, String prefAfter) {
+                // 0 deg = underpass main, +24 deg = right side road, +88 deg = unrelated right street
+                return new NodeSpokes(901, 0f, new float[]{0f, 24f, 88f},
+                        new String[]{"Underpass", "SideRd", "CrossSt"},
+                        new int[]{10, 11, 12}, false, 100.0, start,
+                        new int[]{ATTR_UNDERPASS, 0, 0});
+            }
+            public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) { EdgeMatch m = snap(p, maxD, maxH); return m == null ? java.util.Collections.<EdgeMatch>emptyList() : java.util.Collections.singletonList(m); }
+            public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
+        };
+        HudMapMatcher.MatchResult side3 = new HudMapMatcher(threeWayUnderpassSide).match(rotPose, keepRight, 0x42, 100L, 1100L);
+        check(side3.confident && side3.roadFeatureIcon == kr.gen5w.hud.ClusterIcon.UNDERPASS_SIDE_R,
+                "3-way junction with one underpass main detects UNDERPASS_SIDE_R: " + side3.diagnostic);
+
         System.out.println("PASS HudMapMatcherTest");
     }
 }

@@ -313,18 +313,25 @@ public final class HudMapMatcher {
         if (feature == RoadGraphSource.ATTR_OVERPASS) {
             return main >= 12 ? ClusterIcon.OVERPASS_ENTRY_R : ClusterIcon.OVERPASS_ENTRY_LC;
         }
-        if (feature != 0 || angles.length != 2) return ClusterIcon.NONE;
-        int other = 1 - chosen;
-        int separation = angles[other] - main;
-        if (Math.abs(angles[other]) > 65 || Math.abs(separation) < 12) return ClusterIcon.NONE;
-        int beside = attrs[other] & featureMask;
-        if (beside == RoadGraphSource.ATTR_UNDERPASS) {
+        if (feature != 0 || angles.length < 2) return ClusterIcon.NONE;
+        int gradeIdx = -1;
+        int gradeAttr = 0;
+        for (int i = 0; i < angles.length; i++) {
+            if (i == chosen) continue;
+            int attr = attrs[i] & featureMask;
+            if (attr != RoadGraphSource.ATTR_UNDERPASS && attr != RoadGraphSource.ATTR_OVERPASS) continue;
+            int sep = angles[i] - main;
+            if (Math.abs(angles[i]) > 65 || Math.abs(sep) < 12) continue;
+            if (gradeIdx >= 0) return ClusterIcon.NONE;
+            gradeIdx = i;
+            gradeAttr = attr;
+        }
+        if (gradeIdx < 0) return ClusterIcon.NONE;
+        int separation = angles[gradeIdx] - main;
+        if (gradeAttr == RoadGraphSource.ATTR_UNDERPASS) {
             return separation > 0 ? ClusterIcon.UNDERPASS_SIDE_L : ClusterIcon.UNDERPASS_SIDE_R;
         }
-        if (beside == RoadGraphSource.ATTR_OVERPASS) {
-            return separation > 0 ? ClusterIcon.OVERPASS_SIDE_L : ClusterIcon.OVERPASS_SIDE_R;
-        }
-        return ClusterIcon.NONE;
+        return separation > 0 ? ClusterIcon.OVERPASS_SIDE_L : ClusterIcon.OVERPASS_SIDE_R;
     }
 
     /** Name shown with a turn. The phone's own signpost text ("신천동, 광명", "OO 방면") is what the driver reads on the

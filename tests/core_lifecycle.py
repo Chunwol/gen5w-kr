@@ -190,11 +190,13 @@ public class CoreLifecycleTest {
     boolean mapMatchEnabled = true, stockIdleLaneEnabled = true, hafLaneEnabled = true;
     byte[] lastMapMatchedLanes, stubMapMatchedLanes, lastStockIdleLane;
     String matchedStockLabel = "", cpStockLabel = "", aaStockLabel = "", stubStockLabel = "";
+    int matchedMapTunnel = -1, cpMapTunnel = -1, aaMapTunnel = -1, stubMapTunnel = -1;
     int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
     int stubRoadFeatureIcon;
     StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
         lastMapMatchedLanes = stubMapMatchedLanes;
         matchedStockLabel = stubStockLabel;
+        matchedMapTunnel = stubMapTunnel;
         if (stubRoadFeatureIcon > 0) return StockTurn.build(maneuver, stubRoadFeatureIcon, dist, base.near)
                 .withRoadFeatureIcon(stubRoadFeatureIcon);
         return base;
@@ -474,6 +476,20 @@ public class CoreLifecycleTest {
                 "CarPlay re-evaluates lanes once when the map result goes away");
         check(carplay.lanes(LaneFrame.clear()) && java.util.Arrays.equals(NavigationCluster.lastLanes, LaneFrame.clear()),
                 "CarPlay clears the old synthetic frame when no maps apply");
+
+        // Map ATTR_TUNNEL governs PE_00 when confident; unmatched falls back to text.
+        carplay.stubMapTunnel = 1;
+        check(carplay.tbt(null, 0x41, 0, 300) && carplay.syncCarPlayTunnel(false, 300)
+                && carplay.cpTunnelWant && carplay.phoneTunnelSent,
+                "confident map ATTR_TUNNEL asserts PE_00 even without tunnel text");
+        carplay.stubMapTunnel = 0;
+        check(carplay.tbt(null, 0x41, 0, 300) && carplay.syncCarPlayTunnel(true, 300)
+                && !carplay.cpTunnelWant && !carplay.phoneTunnelSent,
+                "confident map non-tunnel suppresses text-only tunnel PE_00");
+        carplay.stubMapTunnel = -1;
+        check(carplay.tbt(null, 0x41, 0, 300) && carplay.syncCarPlayTunnel(true, 300)
+                && carplay.cpTunnelWant && carplay.phoneTunnelSent,
+                "unmatched map falls back to phone tunnel text for PE_00");
 
         System.out.println("PASS Core lifecycle: stock ownership, deferred AA clear, CarPlay preservation, AA retry, expiry, and PE_00");
     }
