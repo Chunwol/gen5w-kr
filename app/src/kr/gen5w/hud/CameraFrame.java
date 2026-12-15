@@ -34,15 +34,17 @@ public final class CameraFrame {
 
     /** Start distance (m) of TP type 3 cameras. Car logs: the stock engine showed it at about 77-114 m (limit 50) and 65-125 m (limit 30). */
     public static final int TYPE3_START_M = 100;
-    /** cameraSafetyAlert the stock engine sent for TP type 3 (spdInfo 5) in all 3 logged frames; type 1/20 sent 1. */
-    private static final int TYPE3_ALERT = 6;
+    /** Standard spdInfo-5 table entry. V039 changes 3 to 6 only when a
+     * separate priority Safety item has icon 0x76/0x7f in country 1. A TP
+     * camera record alone does not establish that condition. */
+    private static final int TYPE3_ALERT = 3;
 
     /** Proven TP grp-0 speed camera mappings from V039 libExSLNavi.so (GetAipKind -> MakeIconId ->
      * ConvertClusterWarning::SpdInfo -> CameraSafetyAlert):
      * - type 1/sub 0 (kind 1 -> 0x8d), type 20 (kind 18 -> 0x8d), type 1/sub 2 (kind 4 -> 0x89),
      *   type 1/sub 3 (kind 5 -> 0x8a/0x8d): speedInfoType 1, alert 1
      * - type 1/sub 1 (kind 25 -> 0x88): speedInfoType 3, alert 2
-     * - type 3 (kind 19 -> 0x8f): speedInfoType 5, alert 6 (observed on car)
+     * - type 3 (kind 19 -> 0x8f): speedInfoType 5, standard alert 3
      * - type 14 (kind 21 -> 0x87): speedInfoType 7, alert 4
      * type 0 (kind 30 -> 0x93) is non-speed (limit forced 0) and remains excluded. */
     private static boolean shown(int grp, int type, int sub) {

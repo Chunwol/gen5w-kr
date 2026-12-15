@@ -444,16 +444,22 @@ static int classify_render(const Local *l,const void *renderer,uint64_t now,
     *out_win=(owner.window && renderer && *(const uintptr_t *)renderer)?1:0;
     *out_same=(*out_win && *(const uintptr_t *)renderer==owner.window)?1:0;
     *out_jw=owner.window;*out_rw=renderer?*(const uintptr_t *)renderer:0;
+    /* Once a dynamic frame has been presented, a command timeout is not
+     * evidence that the phone changed back to the stock canvas. Keep the
+     * queued image until a verified recovery generation; release new buffers
+     * instead of drawing a different coded canvas into the retained view. */
+    int retain_presented=owner.root && owner.negotiated && owner.state.committed>=0;
+    if (retain_presented && owner.state.phase==DP_FAILED) mode=DP_RENDER_SKIP;
     if (owner.root && owner.negotiated &&
         (owner.state.phase==DP_WAITING || owner.state.phase==DP_COMMITTED)) {
         if (owner.suspended) {
             /* SETUP may precede /info: frames are skipped until the display UUID arrives, but that wait ends at the
              * transition deadline (stock frames, then Java drops managed control) instead of a black screen. */
             if (dp_session_uuid_wait_ok_locked(&owner,now)) mode=DP_RENDER_SKIP;
-            else {*out_ph=owner.state.phase;mode=DP_RENDER_BASELINE;}
+            else {*out_ph=owner.state.phase;mode=retain_presented?DP_RENDER_SKIP:DP_RENDER_BASELINE;}
         } else if (now==UINT64_MAX || !dp_tick(&owner.state,owner.generation,now)) {
             *out_ph=owner.state.phase;
-            mode=DP_RENDER_BASELINE;
+            mode=retain_presented?DP_RENDER_SKIP:DP_RENDER_BASELINE;
         } else if (l && l->decoded_valid && *out_win &&
                    l->decoded.generation==owner.generation &&
                    l->decoded.serial==owner.state.serial &&

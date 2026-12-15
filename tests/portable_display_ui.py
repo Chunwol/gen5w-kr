@@ -130,15 +130,22 @@ FILES['kr/gen5w/portable/NonDestructiveTest.java']='''package kr.gen5w.portable;
   screen.window.decor.w=1920;Handler.tick();
   ck(screen.kL.params.width==1280,"unnegotiated Surface must retain original width despite full decor");
  } else {
-  DisplayNative.state=new long[]{4,1,2,1,1,1,4,1,1920,720,0,0,1280,720,1};
+  DisplayNative.state=new long[]{4,1,2,0,0,1,4,1,1920,720,0,0,1920,720,1};
+  Handler.tick();
+  screen.kL.w=screen.kR.w=screen.window.decor.w=1920;
   Handler.tick();
   ck(DipoDisplayBindings.touch(owner,10,20,true),"negotiated committed touch uses dynamic coordinator");
   DisplayNative.state[2]=3;Handler.tick();
   ck(Hook.creates==1&&DisplayNative.before==0&&screen.kL.visibility==0,"degraded session keeps Surface visible without recreate");
-  ck(!DipoDisplayBindings.touch(owner,10,20,true),"degraded session restores stock OEM touch passthrough");
+  ck(screen.kL.params.width==1920&&screen.kR.params.width==1920,
+     "timeout cannot restore 1280 layouts under the still-1920 phone stream");
+  ck(DipoDisplayBindings.touch(owner,10,20,true),"degraded session consumes unverified stock touch");
   DisplayNative.state[0]=DisplayNative.state[6]=5;DisplayNative.state[2]=2;DisplayNative.state[5]=1;
   Handler.tick();
   ck(DipoDisplayBindings.touch(owner,10,20,true),"recovered session re-enables dynamic touch");
+  DipoDisplayBindings.paused(screen);
+  ck(screen.kL.params.width==1280&&screen.kR.params.width==1280,
+     "actual Surface teardown restores the original layouts");
  }
  System.out.println("PASS non-destructive display recovery "+mode);}}
 '''
@@ -150,7 +157,7 @@ FILES['kr/gen5w/portable/DisplayNative.java']=FILES['kr/gen5w/portable/DisplayNa
  'public static boolean desire(int a){desired=a;if(state!=null)state[3]=a;return true;}')
 FILES['kr/gen5w/portable/UiTest.java']=FILES['kr/gen5w/portable/UiTest.java'].replace(
  'public SurfaceView kL=new SurfaceView();',
- 'public Panel iO=new Panel();public static class Panel {public boolean on;public boolean isSplitScreenOn(){return on;}}public SurfaceView kL=new SurfaceView();')
+ 'public Panel iO=new Panel();public static class Panel {public boolean on;public boolean isSplitScreenOn(){return on;}public boolean isSSUserOn(boolean a,boolean b){return on;}}public SurfaceView kL=new SurfaceView();')
 FILES['kr/gen5w/portable/PanelRoundTripTest.java']='''package kr.gen5w.portable;
  import android.os.Handler;import android.view.*;
  public class PanelRoundTripTest {
@@ -160,11 +167,11 @@ FILES['kr/gen5w/portable/PanelRoundTripTest.java']='''package kr.gen5w.portable;
  DisplayNative.state=new long[]{4,1,2,0,0,1,4,1,1920,720,0,0,1920,720,1};
  UiTest.Screen s=new UiTest.Screen();s.window.decor.w=1920;s.kL.w=1920;
  DipoDisplayBindings.resumed(s);int binds=DisplayNative.binds;
- s.iO.on=true;DipoDisplayBindings.changed();Handler.tick();
+ s.iO.on=true;DipoDisplayBindings.panelChanged(1);Handler.tick();
  ck(DisplayNative.desired==1,"INFO open must request split even when decor remains 1920");
  for(int round=0;round<4;round++){
   boolean split=(round%2)==0;int w=split?1280:1920;int area=split?1:0;
-  s.iO.on=split;DipoDisplayBindings.changed();Handler.tick();
+  s.iO.on=split;DipoDisplayBindings.panelChanged(split?1:0);Handler.tick();
   DisplayNative.state[1]=DisplayNative.state[7]=round+2;DisplayNative.state[2]=1;
   DisplayNative.state[4]=area;DisplayNative.state[12]=w;DisplayNative.state[14]=0;
   int oldWidth=s.kL.params.width;

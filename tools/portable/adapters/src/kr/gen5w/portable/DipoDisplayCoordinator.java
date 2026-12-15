@@ -97,7 +97,8 @@ public final class DipoDisplayCoordinator {
       lastNow = now;
       if (s[2] == 3) reject();
       // A usable header that never commits (native suspended, or no frames to tick its deadline)
-      // must not keep the session "managed" for ever: fall back to the stock geometry and input.
+      // must not keep accepting input forever. The presentation retains its
+      // last dimensions until a verified recovery or Surface teardown.
       if (visible && negotiated && s[2] == 1 && header(s)) {
         if (waitingSince < 0 || waitingGeneration != s[0] || waitingSerial != s[1]) {
           waitingSince = now; waitingGeneration = s[0]; waitingSerial = s[1];

@@ -5,10 +5,11 @@ public final class CameraFrameTest {
     private static void eq(String n, int e, int a) { if (e != a) throw new AssertionError(n + " expected=" + e + " got=" + a); }
 
     public static void main(String[] args) {
-        // Car log 2026-12-10: TP type 3 -> stock frame speedInfoType 5, cameraSafetyAlert 6, shown from about 100 m.
+        // Stock conversion uses alert 3 for spdInfo 5. The logged alert 6
+        // additionally requires an independent Safety item, absent from TP.
         CameraFrame.Out o = CameraFrame.of(0, 3, 0, 50, 90.0, 40);
         check("type 3 shown inside 100 m", o != null);
-        eq("type3 spd", 5, o.speedInfoType); eq("type3 alert", 6, o.cameraSafetyAlert);
+        eq("type3 spd", 5, o.speedInfoType); eq("type3 without confirmed Safety context", 3, o.cameraSafetyAlert);
         eq("type3 limit", 50, o.speedLimit); eq("not over", 0, o.overSpeedAlarm);
         check("type 3 not shown at 300 m (stock started at ~77-114 m)", CameraFrame.of(0, 3, 0, 50, 300.0, 40) == null);
         check("type 3 not shown at 100 m (strict <)", CameraFrame.of(0, 3, 0, 50, 100.0, 40) == null);

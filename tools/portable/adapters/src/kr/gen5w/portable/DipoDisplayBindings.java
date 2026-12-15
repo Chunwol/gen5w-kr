@@ -650,7 +650,9 @@ public final class DipoDisplayBindings {
       coordinator.abort();
       if (errorShown) return;
       errorShown = true;
-      restoreLayouts();
+      // A timeout has not renegotiated the phone's canvas. Retain the current
+      // presentation until native recovery; close() restores OEM layouts only
+      // after this Surface has been unbound. Input remains blocked meanwhile.
       long[] s = NATIVE.snapshot();
       if (s != null && s.length == DipoDisplayCoordinator.SNAPSHOT_LENGTH) {
         logInfo("ui.degraded gen=" + s[0] + " ser=" + s[1] + " ph=" + s[2] +
