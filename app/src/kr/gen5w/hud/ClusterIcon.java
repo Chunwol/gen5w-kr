@@ -168,7 +168,20 @@ public final class ClusterIcon {
             case 210: case 225: case 240: case 300: case 315: case 330:
                 return 0x68;
             case -90: case 270: return 0x69;
-            default: return NONE;
+            default:
+                if (a < -180 || a > 360) return NONE;
+                // Apps can report actual exit bearings between the stock steps.
+                int cw = (a + 360) % 360;
+                switch (((cw + 22) / 45) % 8) {
+                    case 0: return 0x60;
+                    case 1: return 0x61;
+                    case 2: return 0x63;
+                    case 3: return 0x64;
+                    case 4: return 0x66;
+                    case 5: return 0x68;
+                    case 6: return 0x69;
+                    default: return 0x6b;
+                }
         }
     }
 

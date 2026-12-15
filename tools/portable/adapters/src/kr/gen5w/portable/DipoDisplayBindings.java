@@ -297,8 +297,9 @@ public final class DipoDisplayBindings {
       }
       UiSession ui = current.get();
       if (ui == null || ui.closed || !ui.coordinator.isDynamicManaged()) {
-        if (ui != null && !ui.closed) ui.coordinator.cancel();
-        return false;
+        if (ui == null || ui.closed) return false;
+        ui.coordinator.cancel();
+        return ui.coordinator.blocksStockTouch();
       }
       if (press && (ui.blockedGesture || ui.gestureEpoch != ui.coordinator.inputEpoch())) {
         ui.blockedGesture = true; ui.coordinator.cancel();
@@ -467,7 +468,8 @@ public final class DipoDisplayBindings {
               }
               if (!ui.coordinator.isDynamicManaged()) {
                 ui.blockedGesture = true;
-                return ui.originalTouch == null ? false : method.invoke(ui.originalTouch,args);
+                return ui.coordinator.blocksStockTouch() ||
+                    (ui.originalTouch != null && (Boolean)method.invoke(ui.originalTouch,args));
               }
               if (action == 0) {
                 ui.blockedGesture = false; ui.gestureEpoch = ui.coordinator.inputEpoch();

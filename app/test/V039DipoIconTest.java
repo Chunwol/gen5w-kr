@@ -133,7 +133,9 @@ public final class V039DipoIconTest {
         icon("enter roundabout 135", 0x64, m(6, 0, 1, 135));
         icon("kakao rotary (type 6 + j=0 + 360)", 0x61, m(6, 0, 0, 360));
         icon("kakao rotary (type 6 + j=0 + 270)", 0x69, m(6, 0, 0, 270));
-        icon("roundabout arbitrary unmapped angle stays empty", ClusterIcon.NONE, m(6, 0, 1, 77));
+        icon("roundabout 77 degrees uses the closest stock arrow", 0x63, m(6, 0, 1, 77));
+        icon("roundabout signed shallow left rounds to left", 0x6b, m(6, 0, 1, -41));
+        icon("roundabout invalid out-of-range angle", ClusterIcon.NONE, m(6, 0, 1, 361));
         icon("roundabout without exit angle stays empty", ClusterIcon.NONE, m(6, 0, 1, U));
         icon("odd angle on keep stays empty", ClusterIcon.NONE, m(14, 0, 0, 77));
         icon("left 90", 0x46, m(1, 0, 0, -90));

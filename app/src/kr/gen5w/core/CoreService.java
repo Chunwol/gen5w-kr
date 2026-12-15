@@ -1298,6 +1298,9 @@ public final class CoreService extends Service {
             writeDebugLog("MAPMATCH[" + tag + "]: " + (forkKept ? "fork_side_kept" : "ramp_side_kept")
                     + " baseDir=" + base.directionType + " mainRel=" + res.mainExitAngleDeg);
         }
+        // A drawn fork needs a mask and arrow from the same exit. Keep the
+        // generic phone fork when map geometry cannot establish its side.
+        if (base.displayType == StockTurn.DISPLAY_FORK_Y) appliedDir = appliedSide;
         int outDisplayType = (base.displayType == StockTurn.DISPLAY_FORK_Y && appliedSide)
                 ? StockTurn.DISPLAY_TURN : base.displayType;
         int outMask = appliedSide ? res.sideStreetMask : base.sideStreet;

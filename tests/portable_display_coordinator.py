@@ -78,10 +78,10 @@ public final class CoordinatorTest {
   Native heal=new Native();View back=new View();heal.s[2]=2;
   DipoDisplayCoordinator f=new DipoDisplayCoordinator(heal,back,service);f.surface(new Object());f.update(1280,720,10);
   ck(f.isDynamicManaged(),"healthy negotiated session is dynamic managed");
-  heal.s[2]=3;f.update(1280,720,11);ck(!f.isDynamicManaged(),"degraded session drops dynamic control");
+  heal.s[2]=3;f.update(1280,720,11);ck(!f.isDynamicManaged()&&f.blocksStockTouch(),"degraded negotiated session cannot send unverified stock touches");
   heal.s[0]=heal.s[6]=5;heal.s[2]=2;
   ck(!f.touch(10,20,true),"new session cannot inherit cached presentation before its managed observation");
-  f.update(1280,720,12);ck(back.recoveries==1&&f.isDynamicManaged(),"a genuinely new session can restore dynamic management");
+  f.update(1280,720,12);ck(!f.blocksStockTouch()&&back.recoveries==1&&f.isDynamicManaged(),"a genuinely new session can restore dynamic management");
   // Negotiated, usable header, phase stays "waiting" (native suspended without a UUID, or no frames to tick
   // the 5 s deadline): press events must not be consumed for ever.
   Native stuck=new Native();View stuckView=new View();stuck.s[2]=1;

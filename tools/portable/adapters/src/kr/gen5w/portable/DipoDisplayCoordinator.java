@@ -58,6 +58,7 @@ public final class DipoDisplayCoordinator {
   public void abort() { reject(); cancel(); }
   public long inputEpoch() { return inputEpoch; }
   public boolean isDynamicManaged() { return negotiated && !failed; }
+  public boolean blocksStockTouch() { return negotiated && failed; }
   private void reportFailure() {
     if (failed && !reported) { reported = true; cancel(); view.failed(); }
   }
