@@ -33,6 +33,11 @@ install)
    grep -qx 'retirement|held' "$ACTIONS/retirement-status" || exit 1
    echo update-retired-and-verified >> "$ACTIONS/log"
  fi
+ if [ -f "$ACTIONS/remove-package-fail" ]; then
+   rm -rf "$app"
+   echo 'pm install failed'
+   exit 1
+ fi
  if [ -f "$ACTIONS/inplace-hook-fail" ]; then
    echo 'new package hook' > "$app/package-preun.sh"
    exit 1
@@ -127,7 +132,7 @@ new_case() {
     head -c 4096 /dev/urandom > "$t/usb/gen5w.kr.portable.zip"
     cp "$t/usb/gen5w.kr.portable.zip" "$ACTIONS/expected.zip"
     printf '%s\r\n' "$(md5sum "$t/usb/gen5w.kr.portable.zip" | cut -d' ' -f1)" > "$t/usb/gen5w.kr.portable.zip.md5"
-    rm -f "$ACTIONS/ap-puts" "$ACTIONS/ap-sticky" "$ACTIONS/wifi" "$ACTIONS/log" "$ACTIONS/refuse" "$ACTIONS/pkg-list" "$ACTIONS/ap" "$ACTIONS/toast" "$ACTIONS/ap-fail" "$ACTIONS/new-hook-fail" "$ACTIONS/inplace-hook-fail" "$ACTIONS/retirement-held" "$ACTIONS/retire-fail" "$ACTIONS/new-package" "$ACTIONS/migration-ready" "$ACTIONS/migration-fail" "$ACTIONS/expect-retirement" "$ACTIONS/retirement-status" "$ACTIONS/legacy-no-handoff" "$ACTIONS/legacy-disabled"
+    rm -f "$ACTIONS/ap-puts" "$ACTIONS/ap-sticky" "$ACTIONS/wifi" "$ACTIONS/log" "$ACTIONS/refuse" "$ACTIONS/pkg-list" "$ACTIONS/ap" "$ACTIONS/toast" "$ACTIONS/ap-fail" "$ACTIONS/new-hook-fail" "$ACTIONS/inplace-hook-fail" "$ACTIONS/remove-package-fail" "$ACTIONS/retirement-held" "$ACTIONS/retire-fail" "$ACTIONS/new-package" "$ACTIONS/migration-ready" "$ACTIONS/migration-fail" "$ACTIONS/expect-retirement" "$ACTIONS/retirement-status" "$ACTIONS/legacy-no-handoff" "$ACTIONS/legacy-disabled"
 export PORTABLE_TEST_ROOT=$t/root
 }
 run() { mksh "$t/usb/NEMESIS.sh"; }
@@ -309,6 +314,15 @@ retire_line=$(grep -n '^update-retire$' "$ACTIONS/log" | head -n 1 | cut -d: -f1
 [ "$(grep -c '^reboot$' "$ACTIONS/log" || : )" = 0 ]
 ! grep -q 'zygote' "$ACTIONS/log"
 ! grep -q 'zygote' "$ACTIONS/toast"
+
+new_case; old_package; touch "$ACTIONS/remove-package-fail"; export PORTABLE_TEST_SH=$t/test-shell
+if run; then echo 'FAIL hid install failure after package deletion'; exit 1; fi
+[ "$(result)" = '결과: failed' ]
+grep -qx update-restore "$ACTIONS/log"
+grep -q 'old-hook' "$app/package-preun.sh"
+[ ! -f "$ACTIONS/retirement-held" ]
+! grep -q '^reboot$' "$ACTIONS/log"
+echo 'PASS failed APK install restores the deleted package tree and held view'
 
 new_case; old_package; touch "$ACTIONS/expect-retirement"; export PORTABLE_TEST_SH=$t/test-shell
 touch "$ACTIONS/retire-fail"

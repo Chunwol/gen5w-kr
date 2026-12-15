@@ -1,8 +1,7 @@
 #!/system/bin/sh
-# Portable USB installer. It only copies the verified package ZIP into /data and
-# asks NEMESIS to install it; the package's own pre/post hooks perform every
-# compatibility, conflict, NEMESIS-version and checksum check. It never removes,
-# replaces or changes other packages, /system, or boot images.
+# Portable USB installer. Stage a verified ZIP, preserve the active package
+# during updates, and let NEMESIS and the package hooks own installation.
+# Rollback is limited to the two Gen5W APKs and the held Gen5W configuration.
 umask 077
 case "$0" in */*) cd "${0%/*}" || exit 1;; esac
 USB=$(pwd) || exit 1
@@ -13,6 +12,7 @@ AM=${PORTABLE_TEST_AM:-/system/bin/am}
 SETTINGS=${PORTABLE_TEST_SETTINGS:-/system/bin/settings}
 REBOOT=${PORTABLE_TEST_REBOOT:-/system/bin/reboot}
 GETPROP=${PORTABLE_TEST_GETPROP:-/system/bin/getprop}
+PM=/system/bin/pm
 ZIP=gen5w.kr.portable.zip
 STAGE=$ROOT/data/gen5w.kr.portable.zip
 APP=$ROOT/data/nemesis/apps/gen5w.kr.portable
@@ -63,9 +63,15 @@ alert() {
 # both inode ownership and authored bytes before restoring anything.
 transaction=
 update_retired=0
+update_backup=
 legacy_disable_attempted=0
 legacy_disabled=0
 wifi_note=
+discard_update_backup() {
+    [ -n "$update_backup" ] || return 0
+    rm -r "$update_backup" || { say "update backup retained at $update_backup"; return 0; }
+    update_backup=
+}
 restore_update() {
     recovery_state=$ROOT/data/local/gen5w-portable/persistent/recovery
     if [ "$update_retired" != 1 ] &&
@@ -74,9 +80,37 @@ restore_update() {
        [ ! -e "$recovery_state/transaction-needs-recovery" ] && [ ! -L "$recovery_state/transaction-needs-recovery" ]; then
         return 0
     fi
+    if [ -n "$update_backup" ] && [ ! -e "$APP" ] && [ ! -L "$APP" ] &&
+       [ ! -e "$recovery_state/transaction-in-progress" ] && [ ! -L "$recovery_state/transaction-in-progress" ] &&
+       [ ! -e "$recovery_state/transaction-needs-recovery" ] && [ ! -L "$recovery_state/transaction-needs-recovery" ]; then
+        # The manager may remove the old tree before an APK failure. Restore
+        # only the tree we saved and only under its existing registration.
+        "$NEM" pkg-list 2>/dev/null | grep -q '^gen5w\.kr\.portable|' || return 1
+        mv "$update_backup/package" "$APP" || return 1
+        if [ -z "$ROOT" ]; then
+            for spec in 'kr.gen5w.core gen5w-core.apk' 'kr.gen5w.wirelesshost wireless-host.apk'; do
+                set -- $spec
+                installed=$("$PM" path "$1" 2>/dev/null)
+                apk=$APP/app/$2
+                if [ -z "$installed" ]; then
+                    "$PM" install -r "$apk" >> "$LOG" 2>&1 || return 1
+                    installed=$("$PM" path "$1" 2>/dev/null)
+                fi
+                backup_apk_digest=$(digest "$apk") || return 1
+                [ -n "$backup_apk_digest" ] || return 1
+                case "$installed" in
+                    package:/data/app/*.apk)
+                        [ "$(digest "${installed#package:}")" = "$backup_apk_digest" ] || return 1;;
+                    *) return 1;;
+                esac
+            done
+        fi
+        say 'previous package tree recovered after NEMESIS removed it'
+    fi
     if [ -f "$APP/boot.sh" ] && [ ! -L "$APP/boot.sh" ]; then
         "$SH" "$APP/boot.sh" update-restore >> "$LOG" 2>&1 || return 1
         update_retired=0
+        discard_update_backup
         say 'held update view restored after installer failure'
         return 0
     fi
@@ -216,6 +250,12 @@ elif [ "$update" = 1 ]; then
     [ -n "$this_boot" ] && grep -qx "attempt|$this_boot|pending" "$LOCAL_REPORT/status-before.txt" &&
         finish refused '이번 부팅에서 범용판 적용이 아직 끝나지 않았습니다. 시동을 완전히 껐다 켠 뒤 다시 하세요.'
 fi
+if [ -z "$ROOT" ]; then
+    [ "$("$GETPROP" sys.boot_completed)" = 1 ] &&
+        [ "$("$GETPROP" init.svc.zygote)" = running ] &&
+        ( "$PM" path android 2>/dev/null | grep -q '^package:' ) ||
+        finish refused '차량 시스템과 앱 설치 서비스가 준비된 뒤 USB를 다시 연결해 주세요.'
+fi
 say 'zip verified; no conflicting package'
 # The stock hotspot flag (wifi_ap_on) is recorded in the report only. An earlier
 # version refused to install unless it read exactly 0 on the theory that stock
@@ -284,6 +324,17 @@ persistent_inplace_ready() {
 }
 if [ "$update" = 1 ]; then
     if grep -qx 'enabled|1' "$LOCAL_REPORT/status-before.txt"; then
+        # Save before retiring or publishing a neutral preuninstall hook.
+        backup=$ROOT/data/gen5w-portable-update-backup.$$
+        [ ! -L "$APP" ] && [ ! -e "$backup" ] && [ ! -L "$backup" ] && mkdir "$backup" ||
+            finish refused '실패 복구용 패키지 폴더를 준비하지 못했습니다.'
+        old_boot_digest=$(digest "$APP/boot.sh") || old_boot_digest=
+        if [ -z "$old_boot_digest" ] || ! cp -pR "$APP" "$backup/package" ||
+           [ "$old_boot_digest" != "$(digest "$backup/package/boot.sh")" ]; then
+            rm -r "$backup"
+            finish refused '이전 패키지 복구 사본을 검증하지 못했습니다.'
+        fi
+        update_backup=$backup
         "$SH" "$APP/boot.sh" update-retire > "$LOCAL_REPORT/update-retire.txt" 2>&1
         retire_rc=$?
         mirror_report update-retire.txt
@@ -391,6 +442,11 @@ if [ "$rc" = 5 ] && [ "$update" = 1 ] && grep -q 'old version could not be remov
 fi
 rm -f "$STAGE"; sync
 if [ "$rc" != 0 ]; then
+    if [ -z "$ROOT" ] && [ -x /system/bin/logcat ]; then
+        /system/bin/logcat -d -t 250 -s PackageManager PackageInstaller 2>/dev/null |
+            grep -E 'kr\.gen5w\.(core|wirelesshost)|gen5w-core\.apk|wireless-host\.apk|INSTALL_FAILED_' |
+            tail -n 25 | while IFS= read -r line; do say "package manager: $line"; done
+    fi
     # NEMESIS keeps the package registered when only its postinstall hook fails.
     if [ -f "$APP/NEMESIS.data" ]; then
         "$SH" "$APP/boot.sh" status > "$LOCAL_REPORT/status.txt" 2>&1 || {
@@ -410,6 +466,7 @@ fi
 }
 mirror_report status.txt
 update_retired=0
+discard_update_backup
 # Which Wi-Fi the package chose (wifi-backend.sh, during the install).
 wifi=; IFS= read -r wifi < "$ROOT/data/local/gen5w-portable/wifi-backend" 2>/dev/null
 wifi_why=; IFS= read -r wifi_why < "$ROOT/data/local/gen5w-portable/wifi-backend-why" 2>/dev/null
