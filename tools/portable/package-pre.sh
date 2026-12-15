@@ -27,11 +27,15 @@ op() {
     healthy) [ "$(getprop sys.boot_completed)" = 1 ] && [ "$(getprop init.svc.zygote)" = running ];;
     installed) pm path "$2" | grep -q '^package:';;
     retirement)
-        marker=/data/local/gen5w-portable/boot/update-held
+        marker=${PORTABLE_TEST_ROOT:-}/data/local/gen5w-portable/boot/update-held
         [ -f "$marker" ] && [ ! -L "$marker" ] || { echo none; return 0; }
         IFS='|' read -r held_boot held_enabled held_overlay held_runtime extra < "$marker" || return 1
-        [ -z "$extra" ] && [ "$held_boot" = "$(cat /proc/sys/kernel/random/boot_id)" ] || return 1
-        echo held;;
+        [ -z "$extra" ] && [ -n "$held_boot" ] || return 1
+        boot=$(cat "${PORTABLE_TEST_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}") && [ -n "$boot" ] || return 1
+        # A handoff only lives within the boot that retired the view. After a
+        # reboot (vehicle 2026-12-16: failed update, car switched off) the
+        # marker is residue; state-reset.sh judges it like any earlier state.
+        if [ "$held_boot" = "$boot" ]; then echo held; else echo stale; fi;;
     overlay-state)
         status=$(PORTABLE_HELPER=$HELPER "$SH" "$BASE/overlay.sh" status) || return 1
         case "$status" in *'state|retired-pending'*) echo retired-pending;; *'state|disabled'*) echo disabled;; *'state|expired'*) echo expired;; *'state|prepared'*) echo prepared;; *'state|retired'*) echo retired;; *'state|committed'*) echo active;; *) echo unknown; return 1;; esac;;
@@ -90,6 +94,7 @@ done
 # retired its live view through its own code, before NEMESIS) is continued;
 # anything else must be inactive and is retired by state-reset.sh.
 retirement=$(op retirement) || fail 'existing update-handoff state is unreadable'
+case "$retirement" in held|none|stale) :;; *) fail 'existing update-handoff state is unreadable';; esac
 if [ "$retirement" = held ]; then
     [ "$own_update" = 1 ] || fail 'update handoff recorded without an installed package'
     overlay_state=$(op overlay-state) || fail 'existing overlay state is unreadable'

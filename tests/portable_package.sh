@@ -105,5 +105,43 @@ run_staged || { echo 'FAIL staged state-reset did not retire disabled earlier st
 [ ! -e "$r/data/local/gen5w-portable/boot" ] && ls -d "$r/data/local/gen5w-portable/retired"/staged-boot-* >/dev/null
 mkdir -p "$r/data/local/gen5w-portable/boot"; echo 1 > "$r/data/local/gen5w-portable/boot/enabled"
 if run_staged >/dev/null 2>&1; then echo 'FAIL staged state-reset accepted an enabled earlier package'; exit 1; fi
+# Vehicle 2026-12-16: an update failed on 2026-12-15 after update-retire wrote
+# update-held; the car was then switched off. Every later install read that
+# marker with the old boot id and refused ("update-handoff state is
+# unreadable") forever. A marker from another boot is no live handoff: the
+# reboot already dropped the retired view, so state-reset.sh judges it.
+cat > "$t/adapter3" <<'SH'
+#!/bin/bash
+case "$1" in
+ version) echo 1.16.7;;
+ packages) echo 'gen5w.kr.portable|0.3.72|installed';;
+ healthy) :;;
+ installed) exit 1;;
+ overlay-state) echo retired-pending;;
+ *) exit 99;;
+esac
+SH
+chmod +x "$t/adapter3"
+run_real() {
+ PORTABLE_TEST_PACKAGE_ADAPTER=$t/adapter3 PORTABLE_TEST_SH=mksh PORTABLE_TEST_MOUNTS=$t/mounts \
+ PORTABLE_TEST_ROOT=$r PORTABLE_TEST_BOOT_ID_FILE=$t/boot_id PORTABLE_TEST_GETPROP=true \
+ mksh "$stage/package-pre.sh"
+}
+B=$r/data/local/gen5w-portable/boot
+rm -rf "$r/data/local/gen5w-portable"; mkdir -p "$B"
+echo 0 > "$B/enabled"; echo update-held > "$B/reason"
+echo 'previous-boot|1|committed|committed' > "$B/update-held"
+out=$(run_real 2>&1) || { echo "FAIL stale update-held from an earlier boot blocked the install: $out"; exit 1; }
+[ ! -e "$B/update-held" ] && ls "$r/data/local/gen5w-portable/retired"/staged-boot-*/boot/update-held >/dev/null ||
+ { echo 'FAIL stale update-held was not retired by state-reset'; exit 1; }
+rm -rf "$r/data/local/gen5w-portable"; mkdir -p "$B"
+echo 1 > "$B/enabled"; echo 'previous-boot|1|committed|committed' > "$B/update-held"
+if run_real >/dev/null 2>&1; then echo 'FAIL stale marker bypassed the enabled-package refusal'; exit 1; fi
+rm -rf "$r/data/local/gen5w-portable"; mkdir -p "$B"
+echo 0 > "$B/enabled"; echo 'staged-boot|1|committed|committed' > "$B/update-held"
+run_real >/dev/null 2>&1 && [ -e "$B/update-held" ] || { echo 'FAIL same-boot handoff was not continued'; exit 1; }
+echo 'staged-boot|1|committed|committed|extra' > "$B/update-held"
+if run_real >/dev/null 2>&1; then echo 'FAIL accepted a malformed update-held marker'; exit 1; fi
+echo 'PASS stale update-held from an earlier boot goes through state-reset; same-boot handoff kept; malformed refused'
 echo 'PASS earlier state: handoff continued, otherwise retired by the verified staged state-reset (enabled refused)'
 echo 'PASS package preflight: version floor, healthy Android, app ownership, retired-pending update gate, exact payload and symlink refusal'
