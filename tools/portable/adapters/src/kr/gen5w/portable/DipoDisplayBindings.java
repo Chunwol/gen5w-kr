@@ -41,6 +41,7 @@ public final class DipoDisplayBindings {
     final Object config;
     final int stockWidth;
     int reads;
+    int widthReads;
     CreateScope(Object config,int stockWidth) {
       this.config = config;
       this.stockWidth = stockWidth;
@@ -218,12 +219,48 @@ public final class DipoDisplayBindings {
     }
     finally {
       createScope.remove();
+      restoreSplitWidth(owner,scope);
       synchronized (LOCK) {
         if (createInFlightTicket == ticket) createInFlightTicket = -1L;
         logInfo("create ok=" + (result ? 1 : 0) + " w=" + width + " h=" + height + " reads=" + scope.reads);
         if (scope.reads != 2) { unsafe = true; DebugTrace.event("cp.display.enum",scope.reads); }
       }
     }
+  }
+  /* V039 createCarPlay passes screenProperties (ay=mU(), mV(), mX(), na()) next to the
+   * stream enum. libCarPlay builds the displays widthPhysical/heightPhysical and the HID
+   * single-touch logical range from screenProperties. With the panel open the OEM gives
+   * 1280 px / 163 mm (getLCDPhysicalSize "SS On") while screen() promotes the stream to
+   * 1920: vehicle 2026-12-16 logged stream 1920x720 with screenProperties 1280x720 163x92 mm,
+   * the iPhone drew its dock at the bottom and touches did not line up. A managed 1280
+   * create therefore announces the full panel the 1920 stream covers: 1920 px (first
+   * width read = the ay assignment) and the OEM's own split-off width mY(). */
+  public static int width(Object config,int stock) {
+    CreateScope scope = createScope.get();
+    if (scope == null || scope.config != config || scope.stockWidth != 1280 || stock != 1280 ||
+        scope.widthReads++ != 0) return stock;
+    logInfo("screen width=1920 stock=" + stock);
+    return 1920;
+  }
+  public static int physicalWidth(Object config,int stock) {
+    CreateScope scope = createScope.get();
+    if (scope == null || scope.config != config || scope.stockWidth != 1280) return stock;
+    int full;
+    try { full = ((Number)call(config,"mY")).intValue(); }
+    catch (Exception unavailable) { full = -1; }
+    // getLCDPhysicalSize: the split width is floor(full*0.67); accept only a wider panel.
+    if (full <= stock || full > 400) { logInfo("screen physical unavailable full=" + full + " stock=" + stock); return stock; }
+    logInfo("screen physical=" + full + " stock=" + stock);
+    return full;
+  }
+  /* ay also answers DipoService.fw() (isCPResolutionFullScreenMode) for OEM layout.
+   * Restore the split value once Create has consumed it. */
+  private static void restoreSplitWidth(Object owner,CreateScope scope) {
+    if (scope == null || scope.stockWidth != 1280 || scope.widthReads == 0) return;
+    try {
+      Field ay = field(owner,"ay");
+      if (ay.getType() == Integer.TYPE && ay.getInt(owner) == 1920) ay.setInt(owner,1280);
+    } catch (Exception absent) { logInfo("screen width restore failed"); }
   }
   @SuppressWarnings({"unchecked","rawtypes"})
   public static Object screen(Object config,Object stock) {

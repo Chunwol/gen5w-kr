@@ -25,10 +25,10 @@ FILES={
  public static int createPixels,createMm,padMm,enumPixels;
  public static Object original(int h,Object receiver,Object[] args)throws Throwable {
  if(h==1){creates++;Config cfg=((Owner)receiver).aj;
-  createPixels=cfg.mU();
-  enumPixels=cfg.mU();
+  createPixels=DipoDisplayBindings.width(cfg,cfg.mU());((Owner)receiver).ay=createPixels;
+  enumPixels=DipoDisplayBindings.width(cfg,cfg.mU());
  main=DipoDisplayBindings.screen(cfg,cfg.mW());
-  createMm=cfg.mX();padMm=cfg.mX();
+  createMm=DipoDisplayBindings.physicalWidth(cfg,cfg.mX());padMm=DipoDisplayBindings.physicalWidth(cfg,cfg.mX());
  legacy=DipoDisplayBindings.screen(cfg,cfg.mW());
  if(probe){Thread t=new Thread(new Runnable(){public void run(){DipoDisplayBindings.changed();lifecycleRan=true;}});t.start();t.join(100);}
  if(explode)throw new Exception("original create failure");return true;}
@@ -42,7 +42,7 @@ FILES={
  public int mX(){return w==1280?163:243;}public int mY(){return 243;}}
  enum Return {OK,NOT_READY;}
  class Service {private boolean created;public Return deleteCarPlay(){return Return.OK;}}
- class Owner {private Service al=new Service();Config aj=new Config();}
+ class Owner {private Service al=new Service();Config aj=new Config();int ay;}
  public class BindingTest {static void ck(boolean b,String m){if(!b)throw new AssertionError(m);}
  public static void main(String[] args)throws Throwable {
  if(args.length>0&&"early".equals(args[0])){Owner early=new Owner();java.lang.reflect.Field service=Owner.class.getDeclaredField("al");service.setAccessible(true);service.set(early,null);Hook.explode=true;
@@ -70,6 +70,7 @@ FILES={
  flag.delete();DebugTrace.modes.clear();
  Owner o=new Owner();DisplayNative.status=0;
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1280x720_60fps,"declined install preserves stock Create");
+ ck(Hook.createPixels==1280&&Hook.createMm==163&&o.ay==1280,"declined install keeps the OEM 1280/163 mm geometry");
  ck(DisplayNative.prepares==1&&DisplayNative.lastArea==1&&DebugTrace.modes.size()==1&&DebugTrace.modes.get(0).equals("[1, 1280, 0, 0]"),
  "no marker: 1280 split asks native for initial area 1 (declined here, so no screen event)");
  DisplayNative.status=1;
@@ -79,13 +80,14 @@ FILES={
  DebugTrace.modes.clear();
  ck(DipoDisplayBindings.create(o,1)&&Hook.main==Screen.VideoStream_1920x720_60fps&&Hook.legacy==Screen.VideoStream_1280x720_60fps&&DisplayNative.lastArea==1,
  "split create is dynamic by default: first enum read promoted to 1920 (initial area 1), second read stays stock");
- ck(Hook.createPixels==1280&&Hook.createMm==163&&Hook.padMm==163,
- "managed stream negotiation preserves OEM pixel and physical widths");
+ ck(Hook.createPixels==1920&&Hook.createMm==243&&Hook.padMm==243,
+ "managed 1920 stream also announces 1920 px and the full-panel 243 mm (vehicle 2026-12-16: 1280/163 mm put the dock at the bottom and the HID touch range at 1280)");
  ck(Hook.enumPixels==1280,"subsequent width queries still get the stock split width");
+ ck(o.ay==1280,"OEM split width field is restored after Create so stock layout decisions stay unchanged");
  ck(DebugTrace.modes.size()==2&&DebugTrace.modes.get(0).equals("[1, 1280, 1, 0]")&&DebugTrace.modes.get(1).equals("[1, 1280, 1, 1]"),
  "dynamic decision traced once in create and once in screen");
- ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value&&o.aj.mU()==1280&&o.aj.mX()==163,
- "only the stream enum changes during managed Create; OEM pixel and physical widths remain stock");
+ ck(o.aj.w==1280&&DipoDisplayBindings.screen(o.aj,o.aj.mW())==o.aj.value&&DipoDisplayBindings.width(o.aj,o.aj.mU())==1280
+ &&DipoDisplayBindings.physicalWidth(o.aj,o.aj.mX())==163,"outside managed Create the OEM pixel and physical widths remain stock");
  Owner nativeOwner=new Owner();nativeOwner.aj.w=1920;nativeOwner.aj.value=Screen.VideoStream_1920x720_60fps;
  ck(DipoDisplayBindings.create(nativeOwner,1),"full-width create installs native lease");
  java.lang.reflect.Field f=Owner.class.getDeclaredField("al");f.setAccessible(true);Object svc=f.get(nativeOwner);
