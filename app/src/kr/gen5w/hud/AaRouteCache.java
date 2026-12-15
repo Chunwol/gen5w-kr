@@ -15,6 +15,7 @@ public final class AaRouteCache {
     private boolean tunnel;
     private Maneuver maneuver;
     private long updatedAt;
+    private long distanceUpdatedAt;
     private boolean routePending, lanePending;
     private byte[] lanes;
 
@@ -39,6 +40,7 @@ public final class AaRouteCache {
         icon = first;
         secondIcon = second;
         distance = meters;
+        distanceUpdatedAt = now;
         road = name;
         tunnel = isTunnel;
         maneuver = m == null ? null : m.copy();
@@ -82,6 +84,8 @@ public final class AaRouteCache {
     public synchronized int icon() { return icon; }
     public synchronized int secondIcon() { return secondIcon; }
     public synchronized long distance() { return distance; }
+    /** Lane/status refreshes must not make an old turn distance fresh. */
+    public synchronized long distanceUpdatedAt() { return distanceUpdatedAt; }
     public synchronized String road() { return road; }
     public synchronized boolean tunnel() { return tunnel; }
     public synchronized Maneuver maneuver() { return maneuver == null ? null : maneuver.copy(); }

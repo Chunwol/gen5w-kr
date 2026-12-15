@@ -60,6 +60,7 @@ public final class GuidanceSession {
     private boolean laneVisible;
     private boolean laneVisibleExplicit;
     private long distance = -1, sentDistance = Long.MIN_VALUE;
+    private long distanceUpdatedAtMs = -1L;
     private long previousTurnDistance = -1;
     private long remaining = -1, sentRemaining = Long.MIN_VALUE;
     private String destination = "", sentDestination;
@@ -184,6 +185,7 @@ public final class GuidanceSession {
         }
         if (update.hasDistance && (previousTurnDistance < 0 || update.distanceToNext != previousTurnDistance)) {
             distance = update.distanceToNext;
+            distanceUpdatedAtMs = clock.nowMs();
             if (distance >= 0) previousTurnDistance = -1;
         }
         if (update.hasRemaining && (update.distanceRemaining >= 0 || !phoneRoute)) remaining = update.distanceRemaining;
@@ -456,6 +458,15 @@ public final class GuidanceSession {
     }
     /** A live phone route may have no displayable turn (rerouting, locating, or input ordering). */
     public boolean hasPhoneRoute() { return phoneRoute; }
+
+    /** Route intent for the offline camera walk; callers must enforce age. */
+    public Maneuver cameraManeuver() {
+        if (!phoneRoute || !isDisplayActive() || current.length == 0) return null;
+        Maneuver m = maneuvers.get(key(component, current[0]));
+        return m == null ? null : m.copy();
+    }
+    public long cameraDistance() { return phoneRoute && isDisplayActive() ? distance : -1L; }
+    public long cameraDistanceUpdatedAt() { return distanceUpdatedAtMs; }
     /** Next maneuver's road name if available, otherwise empty string. */
     public String currentRoad() {
         if (!isDisplayActive() || current.length == 0) return "";

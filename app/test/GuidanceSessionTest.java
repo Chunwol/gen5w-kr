@@ -576,6 +576,31 @@ public final class GuidanceSessionTest {
                 TurnFrame.setFarStraightThresholdMeters(TurnFrame.FAR_STRAIGHT_THRESHOLD_M);
             }
         }
+        {
+            final long[] routeClock = {1000L};
+            GuidanceSession route = new GuidanceSession(new Sink(), new GuidanceSession.Clock() {
+                public long nowMs() { return routeClock[0]; }
+            });
+            route.maneuver(m(0, 1));
+            GuidanceParser.Status turn = s(1, "지도", 0);
+            turn.hasDistance = true; turn.distanceToNext = 200;
+            route.status(turn);
+            check("camera route receives current turn distance and its own timestamp",
+                    route.cameraManeuver() != null && route.cameraDistance() == 200
+                            && route.cameraDistanceUpdatedAt() == 1000);
+            route.cameraManeuver().exitAngle = 90;
+            check("camera consumer cannot mutate route guidance", route.cameraManeuver().exitAngle == -90);
+            routeClock[0] = 2000;
+            GuidanceParser.Status heartbeat = new GuidanceParser.Status();
+            heartbeat.component = 1; heartbeat.hasRemaining = true; heartbeat.distanceRemaining = 900;
+            route.status(heartbeat);
+            check("remaining-distance heartbeat does not renew turn distance",
+                    route.cameraDistanceUpdatedAt() == 1000);
+            route.status(s(1, null, 1));
+            check("turn change without fresh distance cannot expose old camera route", route.cameraDistance() < 0);
+            route.disconnect();
+            check("disconnect clears the camera maneuver", route.cameraManeuver() == null);
+        }
         System.out.println("guidance session: " + passed + " passed");
     }
     static Item text(int id,String value) { Item it = new Item(); it.id=id; it.strings=new String[]{value}; return it; }

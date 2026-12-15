@@ -43,6 +43,7 @@ import kr.gen5w.map.CompactMapPackReader;
 import kr.gen5w.map.HafAipCameraReader;
 import kr.gen5w.map.HafMapReader;
 import kr.gen5w.map.HudMapMatcher;
+import kr.gen5w.map.RoadGraphSource;
 import kr.gen5w.map.VehiclePose;
 import kr.gen5w.probe.Convert;
 import kr.gen5w.probe.Item;
@@ -1450,6 +1451,35 @@ public final class CoreService extends Service {
      * Unresolved road branches end the confirmed approach. A clear is sent when
      * no supported camera is on it. No coordinates are stored or sent.
      */
+    private RoadGraphSource.RouteStep cameraRouteStep(VehiclePose pose, long t) {
+        if (!mapMatchEnabled || mapMatcher == null) return null;
+        Maneuver maneuver;
+        long distance, updated;
+        int icon;
+        if (session != null && session.hasPhoneRoute()) {
+            maneuver = session.cameraManeuver();
+            distance = session.cameraDistance();
+            updated = session.cameraDistanceUpdatedAt();
+            icon = ClusterIcon.of(maneuver);
+        } else if (isAaGuidanceActive()) {
+            maneuver = aaRoute.maneuver();
+            distance = aaRoute.distance();
+            updated = aaRoute.distanceUpdatedAt();
+            icon = aaRoute.icon();
+        } else return null;
+        if (maneuver == null || distance < 0 || updated < 0 || t < updated || t - updated > 5000L) return null;
+        // The pose is current, while the phone's distance may be a few seconds
+        // old. Do not match a junction already driven past to the old distance.
+        long remaining = Math.max(0L, distance - Math.round(pose.speedMps * (t - updated) / 1000.0));
+        try {
+            HudMapMatcher.MatchResult route = mapMatcher.match(pose, maneuver, icon, remaining, t);
+            return route.confident ? route.routeStep : null;
+        } catch (RuntimeException e) {
+            writeDebugLog("CAMERA_ROUTE: reject=" + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     private void cameraShadow() {
         HafAipCameraReader cam = cameraReader;
         if (cam == null || !cam.isAvailable() || poseTracker == null) return;
@@ -1457,13 +1487,14 @@ public final class CoreService extends Service {
         long t = now();
         if (pose == null || t < pose.elapsedMs || t - pose.elapsedMs > 3000L
                 || (!Float.isNaN(pose.accuracyM) && pose.accuracyM > 25f)
-                || !pose.hasSpeed() || pose.speedMps < 2f) {
+                || !pose.hasSpeed() || Float.isInfinite(pose.speedMps) || pose.speedMps < 2f) {
             cameraShadowId = Integer.MIN_VALUE;
             sendCameraFrame(null, Integer.MIN_VALUE);
             return;
         }
+        RoadGraphSource.RouteStep route = cameraRouteStep(pose, t);
         HafAipCameraReader.Ahead a = cam.nearestOnApproach(pose.extrapolate(t),
-                CameraFrame.MAX_START_DISTANCE_M, hafMapReader, HUD_CAMERA_FILTER);
+                CameraFrame.MAX_START_DISTANCE_M, hafMapReader, HUD_CAMERA_FILTER, route);
         CameraFrame.Out out = a == null ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
                 a.camera.speedKmh, a.distM, Math.round(pose.speedMps * 3.6f));
         sendCameraFrame(out, a == null ? Integer.MIN_VALUE : a.camera.id);
@@ -1477,6 +1508,7 @@ public final class CoreService extends Service {
         cameraShadowId = c.id;
         cameraShadowLogMs = t;
         writeDebugLog("CAMERA_SHADOW: grp=" + c.grp + " type=" + c.type + " sub=" + c.sub + " id=" + c.id
+                + " path=" + (route == null ? "approach" : route.roundabout ? "rotary" : "turn")
                 + " limit=" + c.speedKmh + " dist=" + (int) a.distM + " off=" + (int) a.bearingOffsetDeg
                 + " speed=" + (int) (pose.speedMps * 3.6f)
                 + (out == null ? " out=none" : " out=spd" + out.speedInfoType + "/alert" + out.cameraSafetyAlert

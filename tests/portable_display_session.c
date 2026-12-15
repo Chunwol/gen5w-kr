@@ -376,6 +376,63 @@ int main(void) {
     assert(dp_session_touch(&owner,18,snap.serial,1326024,100,100,&x,&y));
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     assert(releases>=8);
+    /* The first real UUID after a native UUID-wait failure starts one fresh
+     * generation without reconnecting the control session or reusing input. */
+    assert(dp_session_created(&owner,&a)==19);
+    assert(dp_session_surface(&owner,0x9060,29,1400000,&old_window));
+    assert(dp_session_begin(&owner,&a,1,1400001));
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x5001,raw,128,1400002));
+    first=owner.header;
+    pthread_mutex_lock(&owner.mutex);
+    assert(!dp_session_uuid_wait_ok_locked(&owner,1405001));
+    pthread_mutex_unlock(&owner.mutex);
+    assert(owner.state.phase==DP_FAILED && owner.suspended && !owner.uuid);
+    assert(dp_session_uuid(&owner,&uuid,1408000));
+    assert(owner.generation==20 && !owner.suspended && owner.state.phase==DP_WAITING);
+    assert(!dp_session_ack(&owner,&first,DP_FRAME,1408001));
+    assert(!dp_session_touch(&owner,20,1,1408001,10,10,&x,&y));
+    assert(dp_session_label(&owner,0x5001,&newer,1408001) && newer.generation==20);
+    dp_session_ack(&owner,&newer,DP_FRAME,1408002);
+    dp_session_ack(&owner,&newer,DP_CROP,1408002);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1408002));
+    assert(dp_session_touch(&owner,20,1,1408003,10,10,&x,&y));
+    assert(dp_session_uuid(&owner,&uuid,1408004));
+    assert(owner.generation==20 && owner.state.phase==DP_COMMITTED);
+    /* A later failed area command is not a first UUID event and is never
+     * rearmed by repeated /info queries. */
+    assert(dp_session_desire(&owner,0,1408005));
+    assert(dp_session_command(&owner,&lease,1408006));
+    dp_session_command_done(&owner,&lease,-1);
+    assert(dp_session_uuid(&owner,&uuid,1408007));
+    assert(owner.generation==20 && owner.state.phase==DP_FAILED && owner.command_failed);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* With no accepted config, first UUID recovery cannot create a frame
+     * label or acknowledge geometry that was never received. */
+    assert(dp_session_created(&owner,&a)==21);
+    assert(dp_session_begin(&owner,&a,1,1500000));
+    pthread_mutex_lock(&owner.mutex);
+    assert(!dp_session_uuid_wait_ok_locked(&owner,1505000));
+    pthread_mutex_unlock(&owner.mutex);
+    assert(dp_session_uuid(&owner,&uuid,1508000) && owner.generation==22);
+    assert(!dp_session_label(&owner,0x5002,&newer,1508001));
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x5002,raw,128,1508002));
+    assert(dp_session_label(&owner,0x5002,&newer,1508002) && newer.generation==22);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* A cache whose label no longer belongs to the active epoch is not
+     * restamped as a current frame by the first UUID event. */
+    assert(dp_session_created(&owner,&a)==23);
+    assert(dp_session_begin(&owner,&a,1,1600000));
+    assert(dp_session_header(&owner,0x5003,raw,128,1600001));
+    owner.header.serial=0;
+    pthread_mutex_lock(&owner.mutex);
+    assert(!dp_session_uuid_wait_ok_locked(&owner,1605000));
+    pthread_mutex_unlock(&owner.mutex);
+    assert(dp_session_uuid(&owner,&uuid,1608000) && owner.generation==24);
+    assert(!dp_session_label(&owner,0x5003,&newer,1608001));
+    assert(!owner.header.generation && !owner.header.serial);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
     return 0;
 }

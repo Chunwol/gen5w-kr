@@ -15,6 +15,27 @@ public interface RoadGraphSource {
     int ATTR_BRIDGE = 1 << 3;
     int ATTR_ROTARY = 1 << 4;
 
+    /** One confirmed phone maneuver in this source's current graph. Consume
+     * during the same lookup; portable parcel edge IDs are not durable IDs. */
+    final class RouteStep {
+        public final RoadGraphSource source;
+        public final EdgeMatch start;
+        public final int approachEdgeId, exitEdgeId;
+        public final boolean roundabout;
+
+        public RouteStep(RoadGraphSource source, EdgeMatch start, int approachEdgeId, int exitEdgeId) {
+            this(source, start, approachEdgeId, exitEdgeId, false);
+        }
+        public RouteStep(RoadGraphSource source, EdgeMatch start, int approachEdgeId, int exitEdgeId,
+                boolean roundabout) {
+            this.source = source;
+            this.start = start;
+            this.approachEdgeId = approachEdgeId;
+            this.exitEdgeId = exitEdgeId;
+            this.roundabout = roundabout;
+        }
+    }
+
     final class EdgeMatch {
         public final int edgeId;
         public final int nodeFrom;

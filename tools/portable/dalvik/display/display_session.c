@@ -45,12 +45,32 @@ int dp_session_uuid(DPSession *s,DPRef uuid,uint64_t now) {
     pthread_mutex_lock(&s->mutex);
     int resume=s->negotiated && s->suspended && s->window &&
         (s->state.phase==DP_WAITING || s->state.phase==DP_COMMITTED);
+    /* A first /info UUID can arrive after the bounded UUID wait failed. This
+     * is fresh session evidence, unlike repeatedly retrying a rejected area
+     * command. Restart once in a new generation and re-observe presentation. */
+    int late_uuid=s->root && s->negotiated && s->suspended && s->window && !s->uuid &&
+        s->state.phase==DP_FAILED && !s->command_failed && !s->leases && !s->input_down &&
+        s->generation<UINT64_MAX && (s->state.pending==0 || s->state.pending==1);
     if (s->negotiated && (now<s->state.last_now ||
-            (resume && now>UINT64_MAX-DP_TIMEOUT_MS))) {
+            ((resume || late_uuid) && now>UINT64_MAX-DP_TIMEOUT_MS))) {
         pthread_mutex_unlock(&s->mutex);s->cf->release(owned);return 0;
     }
     old=s->uuid;s->uuid=owned;
-    if (resume) {
+    if (late_uuid) {
+        DPFrameLabel cached=s->header;
+        int valid=cached.generation==s->generation && cached.serial==s->state.serial &&
+            cached.geometry.w==(s->state.pending?1280u:1920u);
+        int area=s->state.pending;
+        if (dp_begin(&s->state,s->generation+1,area,now)) {
+            s->generation++;s->state.desired=s->desired;s->suspended=0;
+            s->surface_rebind_serial=0;s->header_armed=valid;
+            dp_provenance_reset(&s->provenance);
+            memset(&s->header,0,sizeof(s->header));
+            if (valid) {
+                s->header=cached;s->header.generation=s->generation;s->header.serial=s->state.serial;
+            }
+        }
+    } else if (resume) {
         /* Time awaiting /info is not a failed video transition. Only the first
          * usable presentation starts its deadline; repeated queries do not. */
         s->state.last_now=now;s->state.deadline=now+DP_TIMEOUT_MS;

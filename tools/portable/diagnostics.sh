@@ -126,6 +126,45 @@ copy_debug() {
     mv "$flt" "$OUT/$name"
     rm -f "$raw" "$flt"
 }
+# Inventory the actual map-bank sources without walking the entire map or
+# copying multi-gigabyte geometry. Headers are private forensic samples, not
+# complete speed databases. No map file is changed or permission bypassed.
+map_headers=0
+{
+    for bank in navi navi2; do
+        for kind in MAP KOR; do
+            case "$kind" in
+                MAP) map_dir="$ROOT/storage/$bank/navi/MAP";;
+                KOR) map_dir="$ROOT/storage/$bank/navi/DATA/NATION/KOR";;
+            esac
+            echo "bank=$bank kind=$kind"
+            if ! plain "$map_dir" || [ ! -d "$map_dir" ]; then
+                echo unavailable-or-unsafe
+                continue
+            fi
+            map_count=0
+            for map_file in "$map_dir"/*; do
+                plain "$map_file" || continue
+                [ -f "$map_file" ] || [ -d "$map_file" ] || continue
+                map_count=$((map_count+1))
+                if [ "$map_count" -gt 128 ]; then echo entry-limit-128; break; fi
+                echo "entry=${map_file##*/}"
+                [ -f "$map_file" ] && [ "$map_headers" -lt 8 ] || continue
+                case "${map_file##*/}" in
+                    *SPEED*|*speed*|*Speed*|*.hafhd*|*.HAFHD*)
+                        map_headers=$((map_headers+1))
+                        map_name="map-$bank-$kind-$map_headers.head"
+                        if copy_raw "$map_name" "$map_file"; then
+                            echo "header=$map_name max_bytes=131072"
+                        fi
+                        ;;
+                esac
+            done
+        done
+    done
+} > "$OUT/map-sources.txt"
+copy_raw map-index.cfg "$ROOT/oem_data/map_index.cfg"
+
 for dir in boot session runtime overlay ap; do
     for file in "$STATE/$dir"/*; do
         [ -f "$file" ] && [ ! -L "$file" ] || continue

@@ -396,6 +396,20 @@ public class HafMapReaderTest {
             rightTurn.afterRoad = "테헤란로";
             HudMapMatcher.MatchResult res0 = matcher.match(poseVol0, rightTurn, 0x43, 222L, 1200L);
             check(res0.confident, "vol0 confident match: " + res0.diagnostic);
+            RoadGraphSource.EdgeMatch turnCamera = haf.snap(
+                    new VehiclePose(37.5, 126.951, 90f, 0f, 3f, 1200L), 20, 30);
+            RoadGraphSource.EdgeMatch straightCamera = haf.snap(
+                    new VehiclePose(37.501, 126.95, 0f, 0f, 3f, 1200L), 20, 30);
+            check(turnCamera != null && straightCamera != null && res0.routeStep != null,
+                    "camera fixture has real outgoing turn and straight links");
+            double turnCameraDistance = haf.distanceOnApproach(snap0, turnCamera, 830, res0.routeStep);
+            check(turnCameraDistance > 290 && turnCameraDistance < 330,
+                    "confirmed phone turn admits the camera on its selected road: " + turnCameraDistance);
+            check(Double.isNaN(haf.distanceOnApproach(snap0, straightCamera, 830, res0.routeStep)),
+                    "turn route cannot warn for the next straight-road camera");
+            check(Double.isNaN(haf.distanceOnApproach(snap0, turnCamera, 830,
+                    new RoadGraphSource.RouteStep(null, snap0, res0.routeStep.approachEdgeId,
+                            res0.routeStep.exitEdgeId))), "a route from another source cannot unlock a branch");
             int expectedMask = StockTurn.maskFromAnglesAndMain(new int[]{0, res0.mainExitAngleDeg, -90}, res0.mainExitAngleDeg);
             check(res0.sideStreetMask == expectedMask && (res0.sideStreetMask & 0x0801) == 0x0801,
                     "vol0 15-spoke mask includes North + West spokes while filtering pedestrian 0xb: 0x" + Integer.toHexString(res0.sideStreetMask));
@@ -429,6 +443,17 @@ public class HafMapReaderTest {
                     "rotary exit 2 matches North tunnel exit: " + rotRes2.diagnostic);
             check("영동대로".equals(rotRes2.exitRoadName) && "봉은사로".equals(rotRes2.snappedRoadName),
                     "rotary exit/snapped names populated");
+            RoadGraphSource.EdgeMatch rotaryNorthCamera = haf.snap(
+                    new VehiclePose(37.452, 126.925, 0f, 0f, 3f, 1200L), 20, 30);
+            RoadGraphSource.EdgeMatch rotaryEastCamera = haf.snap(
+                    new VehiclePose(37.45, 126.9267, 90f, 0f, 3f, 1200L), 20, 30);
+            check(rotaryNorthCamera != null && rotaryEastCamera != null && rotRes2.routeStep != null,
+                    "rotary camera fixture has two real exit roads");
+            double rotaryCameraDistance = haf.distanceOnApproach(rotSnap, rotaryNorthCamera, 830, rotRes2.routeStep);
+            check(rotaryCameraDistance > 300 && rotaryCameraDistance < 600,
+                    "camera walk follows the directed rotary ring to the selected exit: " + rotaryCameraDistance);
+            check(Double.isNaN(haf.distanceOnApproach(rotSnap, rotaryEastCamera, 830, rotRes2.routeStep)),
+                    "camera on an earlier rotary exit is not on the phone route");
             check(Math.abs(rotRes2.mainExitAngleDeg) <= 10 && (rotRes2.sideStreetMask & 0x0811) == 0x0811,
                     "rotary exit 2 angle ~0 & mask covers East+North+West spokes: mask=0x"
                             + Integer.toHexString(rotRes2.sideStreetMask) + " dir=" + rotRes2.mainExitAngleDeg);

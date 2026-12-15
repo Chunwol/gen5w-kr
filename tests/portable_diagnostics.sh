@@ -69,9 +69,19 @@ mid = b'M' * ((2 * 1024 * 1024) + 8192 - len(head) - len(tail))
 open(p, 'wb').write(head + mid + tail)
 PY
 export PATH="$t/bin:$PATH" PORTABLE_TEST_ROOT=$R
+mkdir -p "$R/storage/navi/navi/MAP" "$R/storage/navi/navi/DATA/NATION/KOR"
+for n in $(seq 1 10); do truncate -s 2097152 "$R/storage/navi/navi/MAP/SPEED_$n.db"; done
+echo must-not-follow-map-link > "$t/private-map"
+ln -s "$t/private-map" "$R/storage/navi/navi/MAP/SPEED_LINK.db"
+before_map=$(sha256sum "$R/storage/navi/navi/MAP/SPEED_1.db")
 mksh "$B/diagnostics.sh" capture worker-owner
 D=$R/data/local/gen5w-portable/diagnostics/failure-fixture-boot
 [ -s "$D/DONE" ] && grep -q worker-owner "$D/START" && grep -q 'exit=23' "$D/boot-health-lost"
+grep -q 'entry=SPEED_1.db' "$D/map-sources.txt"
+test "$(find "$D" -name 'map-*.head' | wc -l)" -eq 8
+for f in "$D"/map-*.head; do test "$(wc -c < "$f")" -eq 131072; done
+! grep -q 'SPEED_LINK\|must-not-follow-map-link' "$D/map-sources.txt"
+test "$before_map" = "$(sha256sum "$R/storage/navi/navi/MAP/SPEED_1.db")"
 [ "$(wc -c < "$D/logcat-main.txt")" -eq 262144 ] && grep -qx 1 "$D/logcat-main.txt" && grep -qx 'logcat-main.txt|0' "$D/commands.txt"
 ! ls "$D"/*.part "$D"/*.raw "$D"/*.flt "$D"/*.rc >/dev/null 2>&1
 ! find "$R/data/local/gen5w-portable/diagnostics" -maxdepth 1 -name '.stage-*' | grep -q .

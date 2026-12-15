@@ -39,6 +39,7 @@ public final class HudMapMatcher {
         public final boolean roundabout;
         public final boolean exitTunnel;
         public final int roadFeatureIcon;
+        public final RoadGraphSource.RouteStep routeStep;
         /** |map walk - phone distance| in metres for a confident result, NaN otherwise. */
         final double distanceErrorM;
 
@@ -55,7 +56,8 @@ public final class HudMapMatcher {
                 boolean roundabout,
                 boolean exitTunnel,
                 int roadFeatureIcon,
-                double distanceErrorM) {
+                double distanceErrorM,
+                RoadGraphSource.RouteStep routeStep) {
             this.confident = confident;
             this.sideStreetMask = sideStreetMask;
             this.mainExitAngleDeg = mainExitAngleDeg;
@@ -69,11 +71,12 @@ public final class HudMapMatcher {
             this.exitTunnel = exitTunnel;
             this.roadFeatureIcon = roadFeatureIcon;
             this.distanceErrorM = distanceErrorM;
+            this.routeStep = routeStep;
         }
 
         static MatchResult fail(String diag) {
             return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false,
-                    ClusterIcon.NONE, Double.NaN);
+                    ClusterIcon.NONE, Double.NaN, null);
         }
     }
 
@@ -282,7 +285,11 @@ public final class HudMapMatcher {
         String label = exitTun && exitLabel.length() > 2 && exitLabel.endsWith("터널")
                 ? exitLabel : approach.intersectionName;
         return new MatchResult(true, mask, mainRel, dirType, lanes, diag, snappedName, exitName,
-                label, spokes.roundabout, exitTun, roadFeature, pickErr);
+                label, spokes.roundabout, exitTun, roadFeature, pickErr,
+                spokes.outgoingEdgeIds != null
+                        && chosenIdx < spokes.outgoingEdgeIds.length
+                        ? new RoadGraphSource.RouteStep(active, snapped, approach.edgeId,
+                                spokes.outgoingEdgeIds[chosenIdx], spokes.roundabout) : null);
     }
 
     private static int pickGradeIcon(RoadGraphSource.NodeSpokes spokes, int icon, int chosen,

@@ -30,9 +30,10 @@ public final class CoordinatorTest {
  }
  static class View implements DipoDisplayCoordinator.Presentation {
   int width=1280,height=720,requestedWidth,errors,recoveries;
+  DipoDisplayCoordinator acknowledgeFailure;
   public int width(){return width;}public int height(){return height;}
   public void resize(int w,int h){requestedWidth=w;ck(h==720,"native active height");}
-  public void failed(){errors++;}
+  public void failed(){errors++;if(acknowledgeFailure!=null)acknowledgeFailure.abort();}
   public void recover(){recoveries++;}
  }
  public static void main(String[] args){
@@ -79,6 +80,8 @@ public final class CoordinatorTest {
   DipoDisplayCoordinator f=new DipoDisplayCoordinator(heal,back,service);f.surface(new Object());f.update(1280,720,10);
   ck(f.isDynamicManaged(),"healthy negotiated session is dynamic managed");
   heal.s[2]=3;f.update(1280,720,11);ck(!f.isDynamicManaged()&&f.blocksStockTouch(),"degraded negotiated session cannot send unverified stock touches");
+  heal.s[2]=2;heal.s[14]=1;f.update(1280,720,11);
+  ck(!f.isDynamicManaged()&&back.recoveries==0,"a native failure never uses same-generation Java timeout recovery");
   heal.s[0]=heal.s[6]=5;heal.s[2]=2;
   ck(!f.touch(10,20,true),"new session cannot inherit cached presentation before its managed observation");
   f.update(1280,720,12);ck(!f.blocksStockTouch()&&back.recoveries==1&&f.isDynamicManaged(),"a genuinely new session can restore dynamic management");
@@ -86,11 +89,48 @@ public final class CoordinatorTest {
   // the 5 s deadline): press events must not be consumed for ever.
   Native stuck=new Native();View stuckView=new View();stuck.s[2]=1;
   DipoDisplayCoordinator g=new DipoDisplayCoordinator(stuck,stuckView,service);g.surface(new Object());
+  stuckView.acknowledgeFailure=g; // Production UiSession.failed() calls back into abort().
   g.update(1280,720,1000);ck(g.isDynamicManaged()&&stuckView.errors==0,"a fresh waiting header starts managed");
   g.update(1280,720,1000+DipoDisplayCoordinator.WAIT_LIMIT_MS-1);
   ck(g.isDynamicManaged()&&stuckView.errors==0,"waiting inside the limit keeps managed control");
   g.update(1280,720,1000+DipoDisplayCoordinator.WAIT_LIMIT_MS);
   ck(!g.isDynamicManaged()&&stuckView.errors==1,"a header that never commits stops managed control and reports failure");
+  stuck.calls.clear();stuck.s[14]=1;
+  g.update(1280,720,8001);
+  ck(stuck.calls.contains("layout1280")&&!stuck.calls.contains("poll")&&!g.isDynamicManaged()
+     &&g.blocksStockTouch()&&!g.touch(5,6,true),
+     "late frame/crop only retries this timeout's measured presentation; no command or touch before commit");
+  stuck.s[2]=2;g.update(1280,720,8002);
+  ck(g.isDynamicManaged()&&stuckView.recoveries==1&&g.touch(5,6,true),
+     "late native commit in the same generation repairs the Java-only timeout latch");
+  g.touch(5,6,false);
+  Native unmeasured=new Native();View slowView=new View();
+  DipoDisplayCoordinator slow=new DipoDisplayCoordinator(unmeasured,slowView,service);
+  slow.surface(new Object());slow.update(1280,720,1000);slow.update(1280,720,8000);
+  slowView.width=640;unmeasured.s[14]=1;slow.update(1280,720,8001);
+  ck(slowView.requestedWidth==1280&&!slow.isDynamicManaged(),"timeout retry can size only a proven queued frame");
+  slowView.requestedWidth=0;slow.update(1280,720,15001);
+  ck(slowView.requestedWidth==0&&!slow.isDynamicManaged(),"an unmeasured timeout retry is bounded");
+  slowView.width=1280;unmeasured.s[2]=2;slow.update(1280,720,15002);
+  ck(!slow.isDynamicManaged()&&slowView.recoveries==0,"an exhausted retry cannot silently reopen input");
+  Native external=new Native();View externalView=new View();
+  DipoDisplayCoordinator fault=new DipoDisplayCoordinator(external,externalView,service);
+  fault.surface(new Object());fault.update(1280,720,1000);fault.update(1280,720,8000);
+  fault.abort();external.s[14]=1;external.s[2]=2;fault.update(1280,720,8001);
+  ck(!fault.isDynamicManaged()&&externalView.recoveries==0,
+     "an independent presentation failure cancels the timeout-only retry");
+  Native held=new Native();View heldView=new View();held.s[2]=2;
+  DipoDisplayCoordinator heldRetry=new DipoDisplayCoordinator(held,heldView,service);
+  heldRetry.surface(new Object());heldRetry.update(1280,720,10);
+  ck(heldRetry.touch(12,13,true),"HID failure fixture has an accepted press");
+  held.failLift=true;held.s[2]=1;held.s[14]=0;
+  heldRetry.update(1280,720,1000);heldRetry.update(1280,720,8000);
+  held.calls.clear();held.s[14]=1;heldRetry.update(1280,720,8001);
+  ck(!held.calls.contains("layout1280")&&!held.calls.contains("poll")&&!heldRetry.isDynamicManaged(),
+     "failed HID lift cannot retry presentation, send commands, or reopen input");
+  held.failLift=false;heldRetry.update(1280,720,8002);
+  ck(held.calls.contains("layout1280")&&!heldRetry.isDynamicManaged(),
+     "successful exact-coordinate lift permits presentation-only retry");
   Native fresh=new Native();View freshView=new View();fresh.s[2]=1;
   DipoDisplayCoordinator h=new DipoDisplayCoordinator(fresh,freshView,service);h.surface(new Object());
   h.update(1280,720,1000);fresh.s[1]=fresh.s[7]=2;h.update(1280,720,1000+DipoDisplayCoordinator.WAIT_LIMIT_MS);

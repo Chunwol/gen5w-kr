@@ -614,6 +614,11 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
      * alone cannot distinguish a camera past the turn from one on our road.
      * Stop at a branch instead of assuming the stock engine's continuation. */
     public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM) {
+        return distanceOnApproach(start, target, limitM, null);
+    }
+
+    public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM,
+            RouteStep route) {
         if (!available || start == null || target == null || !(limitM > 0) || limitM > 2000
                 || start.edgeId <= 0 || target.edgeId <= 0) return Double.NaN;
         DecodedParcel parcel = parcelBySeq((start.edgeId >>> 17) & 0x3fff);
@@ -621,6 +626,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         boolean rev = (start.edgeId & 1) != 0;
         if (parcel == null || sub >= parcel.subCount) return Double.NaN;
         double endDistance = start.distanceToNodeToM;
+        boolean routeUsed = false;
+        boolean inRotary = false;
         Set<Long> seen = new HashSet<Long>();
         for (int hop = 0; hop < MAX_WALK_HOPS; hop++) {
             long key = (edgeKey(parcel, sub) << 1) | (rev ? 1 : 0);
@@ -634,9 +641,33 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             int point = parcel.polyOff[sub] + (rev ? 0 : (parcel.polyCnt[sub] & 0xffff) - 1);
             ParcelOutgoing out = collectOutgoingWithSeam(parcel, node, parcel.ptsLonU[point],
                     parcel.ptsLatU[point], parcel.key, sub);
-            if (out.spokes.size() != 1) return Double.NaN;
-            SpokeCand next = out.spokes.get(0);
-            if ((next.linkAttrs & ATTR_ROTARY) != 0) return Double.NaN;
+            SpokeCand next = null;
+            boolean routeJunction = !routeUsed && route != null && route.source == this
+                    && route.approachEdgeId == encodeEdgeId(parcel.seq, sub, rev);
+            if (routeJunction && route.roundabout) inRotary = true;
+            if (inRotary || routeJunction) {
+                for (SpokeCand candidate : out.spokes) {
+                    if (encodeEdgeId(candidate.parcel.seq, candidate.subIdx, candidate.rev) == route.exitEdgeId) {
+                        next = candidate;
+                        routeUsed = true;
+                        inRotary = false;
+                        break;
+                    }
+                }
+                // Stay on a uniquely directed map ring until the confirmed
+                // exit. Multiple ring continuations never imply a direction.
+                if (next == null && inRotary) {
+                    for (SpokeCand candidate : out.spokes) {
+                        if ((candidate.linkAttrs & ATTR_ROTARY) == 0) continue;
+                        if (next != null) return Double.NaN;
+                        next = candidate;
+                    }
+                }
+            } else if (out.spokes.size() == 1) {
+                next = out.spokes.get(0);
+            }
+            if (next == null) return Double.NaN;
+            if ((next.linkAttrs & ATTR_ROTARY) != 0 && !inRotary) return Double.NaN;
             parcel = next.parcel; sub = next.subIdx; rev = next.rev;
             endDistance += parcel.lengthM[sub];
         }

@@ -33,9 +33,11 @@ public final class DipoDisplayCoordinator {
   static final long WAIT_LIMIT_MS = 7000;
   static final int SNAPSHOT_LENGTH = 15;
   private static final int FRAME_READY = 14;
-  private boolean visible, intentKnown, negotiated, failed, reported, pressed, liftRequired;
+  private boolean visible, intentKnown, negotiated, failed, reported, pressed, liftRequired, reportingFailure;
   private long generation, pressGeneration, pressSerial, lastNow = -1;
   private long waitingSince = -1, waitingGeneration, waitingSerial;
+  private boolean timeoutRecovery;
+  private long timeoutGeneration, timeoutSerial, timeoutRetrySince = -1;
   private long inputEpoch;
   private float pressX,pressY;
 
@@ -53,14 +55,25 @@ public final class DipoDisplayCoordinator {
         s[10] == 0 && s[11] == 0 && s[13] == 720 &&
         (s[4] == 0 || s[4] == 1) && s[12] == (s[4] == 0 ? 1920 : 1280) && s[12] <= s[8];
   }
-  private void reject() { failed = true; intentKnown = false; liftRequired = pressed; }
+  private void reject() {
+    failed = true; intentKnown = false; liftRequired = pressed;
+    timeoutRecovery = false; timeoutRetrySince = -1;
+  }
   /** Presentation adapter could not apply a verified layout; close input too. */
-  public void abort() { reject(); cancel(); }
+  public void abort() {
+    // Presentation.failed() may acknowledge this callback by calling abort().
+    // Preserve its qualified timeout retry; an independent UI failure cancels it.
+    if (!reportingFailure) reject();
+    cancel();
+  }
   public long inputEpoch() { return inputEpoch; }
   public boolean isDynamicManaged() { return negotiated && !failed; }
   public boolean blocksStockTouch() { return negotiated && failed; }
   private void reportFailure() {
-    if (failed && !reported) { reported = true; cancel(); view.failed(); }
+    if (failed && !reported) {
+      reported = true; cancel(); reportingFailure = true;
+      try { view.failed(); } finally { reportingFailure = false; }
+    }
   }
   public boolean cancel() {
     if (!pressed) { liftRequired = false; return true; }
@@ -79,6 +92,31 @@ public final class DipoDisplayCoordinator {
   }
   public void pause() { surface(null); }
 
+  /** A Java wait can expire while native is suspended awaiting /info. A later
+   * queued frame with this exact label proves presentation can be completed;
+   * it does not yet authorize input or another area command. */
+  private void recoverTimedOutPresentation(long[] s,long now) {
+    if (!failed || !timeoutRecovery || !visible || !negotiated) return;
+    if (s[0] != timeoutGeneration || s[1] != timeoutSerial) {
+      timeoutRecovery = false; return;
+    }
+    if (!header(s) || s[FRAME_READY] != 1 || (s[2] != 1 && s[2] != 2)) return;
+    if (!cancel()) return;
+    int width = (int)s[12], height = (int)s[13];
+    if (s[2] == 2 && view.layoutFits(width,height)) {
+      failed = reported = false; timeoutRecovery = false;
+      timeoutRetrySince = -1; waitingSince = -1; inputEpoch++;
+      view.recover();
+      return;
+    }
+    if (timeoutRetrySince < 0) timeoutRetrySince = now;
+    if (now - timeoutRetrySince >= WAIT_LIMIT_MS) {
+      timeoutRecovery = false; return;
+    }
+    if (!view.layoutFits(width,height)) view.resize(width,height);
+    else if (s[2] == 1) nativePort.layout(s.clone(),width,height);
+  }
+
   public void update(int parentWidth,int parentHeight,long now) {
     long[] s = nativePort.snapshot();
     if (!shape(s)) { reject(); }
@@ -90,6 +128,7 @@ public final class DipoDisplayCoordinator {
         negotiated = false;
         pressed = liftRequired = false;
         failed = reported = false; inputEpoch++;
+        timeoutRecovery = false; timeoutRetrySince = -1;
         if (recover) view.recover();
       }
       negotiated = s[5] == 1;
@@ -99,11 +138,15 @@ public final class DipoDisplayCoordinator {
       // A usable header that never commits (native suspended, or no frames to tick its deadline)
       // must not keep accepting input forever. The presentation retains its
       // last dimensions until a verified recovery or Surface teardown.
-      if (visible && negotiated && s[2] == 1 && header(s)) {
+      if (!failed && visible && negotiated && s[2] == 1 && header(s)) {
         if (waitingSince < 0 || waitingGeneration != s[0] || waitingSerial != s[1]) {
           waitingSince = now; waitingGeneration = s[0]; waitingSerial = s[1];
-        } else if (now - waitingSince >= WAIT_LIMIT_MS) reject();
+        } else if (now - waitingSince >= WAIT_LIMIT_MS) {
+          reject();
+          timeoutRecovery = true; timeoutGeneration = s[0]; timeoutSerial = s[1];
+        }
       } else waitingSince = -1;
+      recoverTimedOutPresentation(s,now);
       int desired = area(parentWidth,parentHeight);
       intentKnown = visible && desired >= 0 && !failed;
       if (!intentKnown) cancel();

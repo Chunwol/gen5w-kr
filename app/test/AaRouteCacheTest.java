@@ -57,6 +57,7 @@ public final class AaRouteCacheTest {
         cache.update(0x41, 0, 300, "road D", 50000);
         check(!cache.expired(10000 + AaRouteCache.EXPIRE_MS));
         cache.updateLanes(new byte[]{6}, 100000);
+        check(cache.distanceUpdatedAt() == 50000);
         check(!cache.expired(50000 + AaRouteCache.EXPIRE_MS));
         check(cache.expired(100000 + AaRouteCache.EXPIRE_MS));
         cache.clear();

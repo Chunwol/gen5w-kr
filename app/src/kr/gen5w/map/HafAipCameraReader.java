@@ -185,8 +185,14 @@ public final class HafAipCameraReader implements Closeable {
      * route branch. This also follows curved links outside a forward cone. */
     public synchronized Ahead nearestOnApproach(VehiclePose pose, double rangeM, HafMapReader roads,
             AheadFilter filter) {
+        return nearestOnApproach(pose, rangeM, roads, filter, null);
+    }
+
+    public synchronized Ahead nearestOnApproach(VehiclePose pose, double rangeM, HafMapReader roads,
+            AheadFilter filter, RoadGraphSource.RouteStep route) {
         if (roads == null || !roads.isAvailable() || pose == null || !pose.hasBearing()) return null;
-        RoadGraphSource.EdgeMatch start = roads.snap(pose, 20.0, 30.0);
+        RoadGraphSource.EdgeMatch start = route != null && route.source == roads
+                ? route.start : roads.snap(pose, 20.0, 30.0);
         if (start == null || start.confidence < 0.5f) return null;
         Ahead best = null;
         for (Camera c : camerasNear(pose.lonDeg, pose.latDeg, rangeM)) {
@@ -195,7 +201,7 @@ public final class HafAipCameraReader implements Closeable {
                     (float)c.headingDeg, Float.NaN, Float.NaN, pose.elapsedMs);
             RoadGraphSource.EdgeMatch target = roads.snap(cameraPose, 20.0, 30.0);
             if (target == null || target.confidence < 0.5f) continue;
-            double distance = roads.distanceOnApproach(start, target, rangeM);
+            double distance = roads.distanceOnApproach(start, target, rangeM, route);
             if (!Double.isNaN(distance) && (filter == null || filter.accepts(c, distance))
                     && (best == null || distance < best.distM)) {
                 best = new Ahead(c, distance, angleDiff(target.headingDeg, pose.bearingDeg));
