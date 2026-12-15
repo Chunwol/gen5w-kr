@@ -407,7 +407,16 @@ static THUMB int crop(void *renderer,int left,int top,int right,int bottom) {
 }
 static THUMB int render_local(void *renderer,void *buffer,int64_t timestamp) {
     typedef int (*RenderLocal)(void *,void *,int64_t);
-    Local *l=dynamic_mode()?local():0;if (l && l->in_render) l->local_called=1;
+    Local *l=dynamic_mode()?local():0;
+    if (l && l->in_render) {
+        l->local_called=1;
+        const DPGeometry *g=&l->render.geometry;
+        /* Render may replace or reconfigure the producer. Apply the active
+         * area to the live producer immediately before its queue operation. */
+        if (!renderer || !*(const uintptr_t *)renderer ||
+            crop(renderer,(int)g->x,(int)g->y,
+                 (int)(g->x+g->w-1),(int)(g->y+g->h-1))) l->crop_ok=0;
+    }
     return ((RenderLocal)original(DP_RENDER_LOCAL_ENTRY))(renderer,buffer,timestamp);
 }
 static THUMB int render_log(int priority,const char *tag,const char *format,...) {
@@ -461,7 +470,6 @@ static THUMB int render(void *renderer,uint32_t y,uint32_t u,uint32_t v,int flag
                          int64_t timestamp,void *private_buffer) {
     typedef int (*Render)(void *,uint32_t,uint32_t,uint32_t,int,int64_t,void *);
     typedef int (*Skip)(void *,void *);
-    typedef int (*SetConfig)(void *,int,void *);
     uintptr_t caller=(uintptr_t)__builtin_return_address(0);Local *l=local();
     Render fn=(Render)original(DP_RENDER_ENTRY);
     if (!dynamic_mode() || (caller&~1u)!=native->modules[3].base+0x8ba6)
@@ -484,8 +492,6 @@ static THUMB int render(void *renderer,uint32_t y,uint32_t u,uint32_t v,int flag
         return ((Skip)(native->modules[3].base+0x703d))(renderer,private_buffer);
     l->render=l->decoded;l->in_render=1;l->crop_ok=1;l->local_called=l->queue_error=0;
     const DPGeometry *g=&l->render.geometry;
-    int rect[4]={(int)g->x,(int)g->y,(int)(g->x+g->w-1),(int)(g->y+g->h-1)};
-    if (((SetConfig)(native->modules[3].base+0x7451))(renderer,1,rect)) l->crop_ok=0;
     int rc=fn(renderer,y,u,v,flag,timestamp,private_buffer);l->in_render=0;
     if (!rc && l->crop_ok && l->local_called && !l->queue_error) {
         uint64_t now=now_ms();
