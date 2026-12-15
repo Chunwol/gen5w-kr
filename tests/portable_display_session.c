@@ -132,9 +132,8 @@ int main(void) {
     assert(dp_session_surface(&owner,0x9001,3,90002,&old_window) && !old_window);
     assert(!dp_session_ack(&owner,&first,DP_FRAME,90002));
     assert(dp_session_label(&owner,0x5678,&newer,90002) && newer.serial==3);
-    dp_session_ack(&owner,&newer,DP_LAYOUT,90002);
-    dp_session_ack(&owner,&newer,DP_CROP,90002);
-    assert(dp_session_ack(&owner,&newer,DP_FRAME,90002));
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,90002));
+    assert(!dp_session_ack(&owner,&newer,DP_FRAME,90002));
     assert(dp_session_input_begin(&owner,&input,4,3,90002,10,10,1));
     dp_session_input_done(&owner,&input,0);
     assert(dp_session_surface(&owner,0,4,90003,&old_window) && old_window==0x9001);
@@ -366,6 +365,15 @@ int main(void) {
     dp_session_ack(&owner,&newer,DP_CROP,1326002);
     assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1326002));
     assert(dp_session_touch(&owner,18,newer.serial,1326003,100,100,&x,&y));
+    /* An unchanged, previously presented image can be static after resume. */
+    assert(dp_session_surface(&owner,0,27,1326010,&old_window));
+    assert(dp_session_surface(&owner,0x9052,28,1326020,&old_window));
+    dp_session_snapshot(&owner,&snap);
+    assert(snap.phase==DP_WAITING && snap.frame_ready && snap.serial!=newer.serial);
+    assert(!dp_session_touch(&owner,18,snap.serial,1326021,100,100,&x,&y));
+    assert(!dp_session_ack(&owner,&newer,DP_LAYOUT,1326022));
+    assert(dp_session_ack(&owner,&snap.header,DP_LAYOUT,1326023));
+    assert(dp_session_touch(&owner,18,snap.serial,1326024,100,100,&x,&y));
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     assert(releases>=8);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");

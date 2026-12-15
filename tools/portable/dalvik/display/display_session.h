@@ -15,7 +15,7 @@ typedef struct DPSession {
     uintptr_t stream,retired_stream;
     int stream_rebind;
     uintptr_t window;
-    uint64_t surface_epoch;
+    uint64_t surface_epoch,surface_rebind_serial;
     DPFrameLabel header;
     int input_down;
     uint64_t input_generation,input_serial;

@@ -18,7 +18,7 @@ static void clear_locked(DPSession *s) {
     if (s->state.generation) dp_stop(&s->state,s->state.generation);
     s->negotiated=0;s->feature_offered=0;s->offer_area=0;s->header_armed=0;
     s->command_failed=0;
-    s->stream=0;s->retired_stream=0;s->stream_rebind=0;memset(&s->header,0,sizeof(s->header));
+    s->stream=0;s->surface_rebind_serial=0;s->retired_stream=0;s->stream_rebind=0;memset(&s->header,0,sizeof(s->header));
     s->input_down=0;s->input_generation=s->input_serial=0;
     dp_provenance_reset(&s->provenance);
 }
@@ -131,8 +131,13 @@ int dp_session_surface(DPSession *s,uintptr_t window,uint64_t epoch,uint64_t now
             s->state.deadline=now+DP_TIMEOUT_MS;
         if (dp_rebind(&s->state,s->generation,now) && s->header.generation==s->generation &&
             s->header.serial==previous && s->header.geometry.w==(s->state.pending?1280u:1920u))
+        {
             s->header.serial=s->state.serial;
-        else memset(&s->header,0,sizeof(s->header));
+            s->surface_rebind_serial=s->state.serial;
+        } else {
+            s->surface_rebind_serial=0;
+            memset(&s->header,0,sizeof(s->header));
+        }
     }
     pthread_mutex_unlock(&s->mutex);return 1;
 }
@@ -228,8 +233,20 @@ int dp_session_ack(DPSession *s,const DPFrameLabel *label,unsigned boundary,uint
     int ok=0;
     if (!s || !s->initialized || !label) return 0;
     pthread_mutex_lock(&s->mutex);
-    if (s->root && s->negotiated && !s->suspended)
+    if (s->root && s->negotiated && !s->suspended) {
+        /* Resume can have a static image. Reuse the committed crop only for the
+         * same stream and geometry, once the new Surface layout is measured. */
+        if (boundary==DP_LAYOUT && label->generation==s->generation &&
+            label->serial==s->surface_rebind_serial && label->serial==s->state.serial &&
+            label->generation==s->header.generation && label->serial==s->header.serial &&
+            s->state.committed==s->state.pending &&
+            !memcmp(&label->geometry,&s->header.geometry,sizeof(label->geometry)) &&
+            !memcmp(&label->geometry,&s->state.geometry,sizeof(label->geometry))) {
+            dp_ack(&s->state,label->generation,label->serial,DP_FRAME,&label->geometry,now);
+            dp_ack(&s->state,label->generation,label->serial,DP_CROP,&label->geometry,now);
+        }
         ok=dp_ack(&s->state,label->generation,label->serial,boundary,&label->geometry,now);
+    }
     pthread_mutex_unlock(&s->mutex);return ok;
 }
 int dp_session_touch(DPSession *s,uint64_t generation,uint64_t serial,uint64_t now,

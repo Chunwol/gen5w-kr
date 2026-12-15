@@ -381,12 +381,17 @@ public final class DipoDisplayBindings {
         s == null ? -1 : s[0],s == null ? -1 : s[2],s == null ? -1 : s[5],
         s == null ? -1 : s[3],s == null ? -1 : s[4]);
   }
-  public static void changed() {
+  public static void changed() { panelChanged(-1); }
+
+  public static void panelChanged(int panel) {
     synchronized (LOCK) {
       observe(2);
       final UiSession ui = current.get();
       if (ui != null) ui.main.postDelayed(new Runnable() { public void run() {
-        synchronized (LOCK) { if (!ui.closed && current.get() == ui) ui.update(); }
+        synchronized (LOCK) { if (!ui.closed && current.get() == ui) {
+          if (panel >= 0) ui.panelState = panel;
+          ui.update();
+        } }
       }},0);
     }
   }
@@ -404,6 +409,7 @@ public final class DipoDisplayBindings {
     int lastResizeW = -1, lastResizeH = -1;
     int lastSurfaceW = -1, lastVideoW = -1, lastWindowW = -1;
     long gestureEpoch;
+    int panelState = -1;
     UiSession(Object activity) throws Exception {
       screen = new WeakReference<Object>(activity);
       surface = field(activity,"kL").get(activity);
@@ -515,15 +521,18 @@ public final class DipoDisplayBindings {
           logInfo("ui.geometry window=" + width + " surface=" + surfaceWidth + " video=" + videoWidth
               + " height=" + height);
         }
-        // On V039 the decor can stay 1920 wide while INFO occupies 640px.
-        // Query the actual panel state, not the driver's saved preference or
-        // our own resized video ancestry (which would feed back into intent).
+        // The service can report the panel hidden while DiPO is still entering.
+        // Seed from the user's panel state until the visible activity gets an on/off event.
         if (width == 1920 && height == 720) {
-          Object activity = screen.get();
-          try {
-            Object panel = field(activity,"iO").get(activity);
-            if (Boolean.TRUE.equals(call(panel,"isSplitScreenOn"))) width = 1280;
-          } catch (Exception unavailable) { /* keep measured window boundary */ }
+          if (panelState < 0) {
+            try {
+              Object panel = field(screen.get(),"iO").get(screen.get());
+              Object wanted = call(panel,"isSSUserOn",
+                  new Class<?>[]{Boolean.TYPE,Boolean.TYPE},false,false);
+              if (wanted instanceof Boolean) panelState = Boolean.TRUE.equals(wanted) ? 1 : 0;
+            } catch (Exception unavailable) { /* wait for a panel report */ }
+          }
+          width = panelState < 0 ? 0 : panelState == 1 ? 1280 : 1920;
         }
         coordinator.update(width,height,SystemClock.elapsedRealtime());
         observe(3);

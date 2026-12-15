@@ -697,7 +697,7 @@ public final class DipoAdapters {
   }
   public static void splitPanelChanged(Object receiver, boolean on, int handle) throws Throwable {
     Hook.original(handle, receiver, new Object[] {on});
-    DipoDisplayBindings.changed();
+    DipoDisplayBindings.panelChanged(on ? 1 : 0);
     try { DipoDisplayProbe.changed(splitListenerOwner.get(receiver), on ? 1 : 0); }
     catch (Exception unavailable) { kr.gen5w.diag.DebugTrace.event("cp.display.unavailable", 2); }
   }
