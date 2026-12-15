@@ -49,7 +49,7 @@ public final class ClusterIcon {
                 if (d == 1 && j == 1 && a == -120) return 0xc8;
                 if (d == 1 && j == 1 && a == -90) return 0xc9;
                 if (d == 1 && j == 1 && a == -30) return 0xcb;
-                return noAngle(d, j, a) ? refineManeuver(0x46, m.afterRoad, m.desc) : NONE;
+                return d == 0 && j == 0 ? refineManeuver(0x46, m.afterRoad, m.desc) : NONE;
             case 2:
                 if (j == 0 && a == 60) return d == 0 ? refineManeuver(0x42, m.afterRoad, m.desc) : 0x42;
                 if (d == 0 && j == 0 && a == 90) return 0x43;
@@ -61,7 +61,7 @@ public final class ClusterIcon {
                 if (d == 1 && j == 1 && a == 120) return 0xc4;
                 if (d == 1 && j == 1 && a == 180) return 0xc6;
                 if (d == 0 && j == 0 && a == 45) return refineManeuver(0x90, m.afterRoad, m.desc);
-                return noAngle(d, j, a) ? 0x43 : NONE;
+                return d == 0 && j == 0 ? 0x43 : NONE;
             case 3:
                 if (d == 0 && j == 1) return roundaboutByAngle(a);
                 return noAngle(d, j, a) ? refineManeuver(0x41, m.afterRoad, m.desc) : NONE;

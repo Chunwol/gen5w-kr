@@ -20,7 +20,7 @@ stubs['android/os/SystemClock.java'] = 'package android.os; public class SystemC
 stubs['kr/gen5w/wireless/BtRelayPipe.java'] = 'package kr.gen5w.wireless; class BtRelayPipe { enum Event { CLOSED } interface Diagnostics { void event(Event e,int c); } }'
 stubs['kr/gen5w/wireless/V039BtRelayAdapter.java'] = '''package kr.gen5w.wireless;
 class V039BtRelayAdapter {
- interface Listener {void ready();void sppConnected(long g);void iap2Connected(long g,int c);void disconnected(long g,int c);void failed(long g,Failure f);}
+ interface Listener {void ready();void sppConnected(long g);void iap2Connected(long g,int c);void authenticated(long g);void disconnected(long g,int c);void failed(long g,Failure f);}
  enum Failure { SPP_CONNECT,IAP2_START,IAP2_UNAVAILABLE,BTCM_UNAVAILABLE,TRANSPORT,OTHER }
  static int connects, fallbacks; static long generation; static boolean reject=true;
  V039BtRelayAdapter(android.content.Context c,Listener l,BtRelayPipe.Diagnostics d){}
@@ -58,7 +58,7 @@ public class RelayCoordinatorIntegrationTest {
  }finally{c.close();}}
  static void cleanupOwnsGate()throws Exception{V039RelayCoordinator c=fresh();try{
  V039BtRelayAdapter.reject=false;c.start("phone");long g=V039BtRelayAdapter.generation;
- c.credentialsReady();c.sppConnected(g);
+ c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);c.authenticated(g);
  kr.gen5w.hotspot.ApBrokerClient.stopping=new java.util.concurrent.CountDownLatch(1);kr.gen5w.hotspot.ApBrokerClient.release=new java.util.concurrent.CountDownLatch(1);
  c.failed(g,V039BtRelayAdapter.Failure.OTHER);check(kr.gen5w.hotspot.ApBrokerClient.stopping.await(2,java.util.concurrent.TimeUnit.SECONDS),"AP cleanup started");
  c.tick();c.tick();c.tick();check(failures==1,"failure reported once while cleanup is still running");
@@ -66,7 +66,7 @@ public class RelayCoordinatorIntegrationTest {
  c.candidateLost();c.start("other");check(V039BtRelayAdapter.connects==1,"no second owner during cleanup");
  kr.gen5w.hotspot.ApBrokerClient.release.countDown();
  }finally{if(kr.gen5w.hotspot.ApBrokerClient.release!=null)kr.gen5w.hotspot.ApBrokerClient.release.countDown();c.close();}}
- static void shutdownCleansAp()throws Exception{V039RelayCoordinator c=fresh();V039BtRelayAdapter.reject=false;c.start("phone");c.credentialsReady();c.sppConnected(V039BtRelayAdapter.generation);
+ static void shutdownCleansAp()throws Exception{V039RelayCoordinator c=fresh();V039BtRelayAdapter.reject=false;c.start("phone");long g=V039BtRelayAdapter.generation;c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);c.authenticated(g);
  java.lang.reflect.Field f=c.getClass().getDeclaredField("apCalls");f.setAccessible(true);java.util.concurrent.ExecutorService executor=(java.util.concurrent.ExecutorService)f.get(c);
  int before=kr.gen5w.hotspot.ApBrokerClient.stopped;c.close();check(executor.awaitTermination(2,java.util.concurrent.TimeUnit.SECONDS),"AP worker terminates");check(kr.gen5w.hotspot.ApBrokerClient.stopped==before+1,"shutdown drains owned AP stop with valid guard");}
  static BtRelaySession.Phase phase(V039RelayCoordinator c)throws Exception{java.lang.reflect.Field f=c.getClass().getDeclaredField("session");f.setAccessible(true);return ((BtRelaySession)f.get(c)).phase();}
@@ -74,7 +74,7 @@ public class RelayCoordinatorIntegrationTest {
  static void wifiSessionOutlivesBluetooth()throws Exception{V039RelayCoordinator c=fresh();try{
  kr.gen5w.hotspot.ApBrokerClient.stopping=null;
  V039BtRelayAdapter.reject=false;c.start("phone");long g=V039BtRelayAdapter.generation;
- c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);c.handoverRequested();c.handoverConnected();
+ c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);c.authenticated(g);c.handoverRequested();c.handoverConnected();
  waitPhase(c,BtRelaySession.Phase.ACTIVE);
  int before=kr.gen5w.hotspot.ApBrokerClient.stopped;
  c.disconnected(g,4);c.bluetoothLost();c.failed(0,V039BtRelayAdapter.Failure.BTCM_UNAVAILABLE);c.failed(g,V039BtRelayAdapter.Failure.TRANSPORT);c.tick();
@@ -82,7 +82,7 @@ public class RelayCoordinatorIntegrationTest {
  c.failed(g,V039BtRelayAdapter.Failure.IAP2_UNAVAILABLE);waitPhase(c,BtRelaySession.Phase.FAILED);
  check(kr.gen5w.hotspot.ApBrokerClient.stopped==before+1,"losing the iAP2 service (component 5) still stops the AP");
  android.os.SystemClock.time=50000;c.start("phone");g=V039BtRelayAdapter.generation;
- c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);c.handoverRequested();c.handoverConnected();
+ c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);c.authenticated(g);c.handoverRequested();c.handoverConnected();
  waitPhase(c,BtRelaySession.Phase.ACTIVE);before=kr.gen5w.hotspot.ApBrokerClient.stopped;
  c.handoverDisconnected();waitPhase(c,BtRelaySession.Phase.CANCELLED);
  check(kr.gen5w.hotspot.ApBrokerClient.stopped==before+1,"DiPO's session end stops the AP");
@@ -121,7 +121,10 @@ public class RelayCoordinatorIntegrationTest {
  }finally{c.close();}}
  static void component5EndReconcilesActive()throws Exception{V039RelayCoordinator c=fresh();try{
  V039BtRelayAdapter.reject=false;android.os.SystemClock.time=900000;c.start("phone");long g=c.generation();
- c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);c.handoverRequested();c.handoverConnected();
+ c.credentialsReady();c.sppConnected(g);c.iap2Connected(g,4);
+ c.authenticated(g-1);c.handoverRequested();c.handoverConnected();
+ check(phase(c)==BtRelaySession.Phase.CARPLAY_HANDOVER,"link alone or stale authentication must not activate");
+ c.authenticated(g);
  waitPhase(c,BtRelaySession.Phase.ACTIVE);
  c.disconnected(g-1,5);check(c.carPlayOwned(),"stale component5 end cannot cancel current generation");
  c.retryNow();check(c.carPlayOwned(),"retry alone cannot invent evidence of session end");

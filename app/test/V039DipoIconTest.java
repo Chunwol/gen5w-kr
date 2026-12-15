@@ -1,5 +1,6 @@
 import kr.gen5w.hud.ClusterIcon;
 import kr.gen5w.hud.Maneuver;
+import kr.gen5w.hud.StockTurn;
 
 /** Exact regression vectors transcribed from V039 HKMC_DiPO RouteGuidanceAnalyzer. */
 public final class V039DipoIconTest {
@@ -20,6 +21,18 @@ public final class V039DipoIconTest {
         int U = Maneuver.UNKNOWN_ANGLE;
         icon("left, no angle", 0x46, m(1, 0, 0, U));
         icon("right, no angle", 0x43, m(2, 0, 0, U));
+        icon("left with non-stock angle", 0x46, m(1, 0, 0, -72));
+        icon("right with non-stock angle", 0x43, m(2, 0, 0, 72));
+        icon("explicit left with contradictory angle", 0x46, m(1, 0, 0, 90));
+        icon("explicit right with contradictory angle", 0x43, m(2, 0, 0, -90));
+        for (int type : new int[]{1, 2}) {
+            Maneuver reference = m(type, 0, 0, U);
+            Maneuver contradictory = m(type, 0, 0, type == 1 ? 90 : -90);
+            if (StockTurn.direction(reference) != StockTurn.direction(contradictory)
+                    || StockTurn.mask(reference) != StockTurn.mask(contradictory)) {
+                throw new AssertionError("HUD geometry must follow the reported turn side");
+            }
+        }
         icon("sharp left, no angle", 0x45, m(47, 0, 0, U));
         icon("sharp right, no angle", 0x44, m(48, 0, 0, U));
         icon("slight left, no angle", 0x47, m(49, 0, 0, 0));

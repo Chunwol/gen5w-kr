@@ -177,6 +177,7 @@ public final class StockTurn {
     }
 
     public static int mask(Maneuver m, int icon) {
+        if (ignoreTurnAngle(m)) return maskForIcon(icon);
         if (m != null && m.hasJunctionElementAngles && m.junctionElementAngles.length > 0) {
             return maskFromAnglesAndMain(m.junctionElementAngles, m.exitAngle);
         }
@@ -191,10 +192,18 @@ public final class StockTurn {
     }
 
     public static int direction(Maneuver m, int icon) {
-        if (m != null && m.exitAngle != Maneuver.UNKNOWN_ANGLE) {
+        if (m != null && m.exitAngle != Maneuver.UNKNOWN_ANGLE && !ignoreTurnAngle(m)) {
             return directionFromAngle(m.exitAngle);
         }
         return directionForIcon(icon);
+    }
+
+    /** On an ordinary intersection, a reported left/right turn owns its side. */
+    private static boolean ignoreTurnAngle(Maneuver m) {
+        if (m == null || m.junctionType > 0 || (m.type != 1 && m.type != 2)
+                || m.exitAngle == Maneuver.UNKNOWN_ANGLE) return false;
+        int angle = normalize(m.exitAngle);
+        return m.type == 1 ? angle <= 180 : angle == 0 || angle >= 180;
     }
 
     public static int combi(Maneuver m) {

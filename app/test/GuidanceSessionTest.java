@@ -291,9 +291,9 @@ public final class GuidanceSessionTest {
         missing.drivingSide = Maneuver.UNKNOWN_DRIVING_SIDE;
         check("missing angle and side is not guessed", ClusterIcon.of(missing) == ClusterIcon.NONE);
         Maneuver curve = m(0,1); curve.exitAngle = -77;
-        check("non-stock curve angle is not guessed", ClusterIcon.of(curve) == ClusterIcon.NONE);
+        check("explicit left keeps its icon at a non-stock angle", ClusterIcon.of(curve) == 0x46);
         curve.exitAngle = -25;
-        check("shallow text-free angle is not guessed", ClusterIcon.of(curve) == ClusterIcon.NONE);
+        check("shallow angle does not turn an explicit left into a different maneuver", ClusterIcon.of(curve) == 0x46);
         check("known unsupported type returns none", ClusterIcon.of(m(0,999)) == ClusterIcon.NONE);
         byte[] frame = TurnFrame.encode(new int[]{0x46,0x43,0x41}, "한글");
         check("turn frame header and icon slots", frame.length == 87 && frame[0] == (byte)0xf2 && frame[1] == 3 && frame[4] == 0x41);
