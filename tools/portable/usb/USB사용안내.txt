@@ -1,7 +1,11 @@
-Gen5W KR 차량 시험판 0.3.140 (versionCode 75)
+Gen5W KR 차량 시험판 0.3.141 (versionCode 76)
 실차 및 실제 iPhone 검증 전입니다. 호스트 시험 통과와 실차 성공은 별도입니다.
 
 이번 수정
+- DiPO와 PhoneProjection의 Android UI를 소프트웨어로 그립니다. CarPlay 영상은 별도 SurfaceView 경로를 사용합니다.
+- 화면 복귀 뒤 늦게 도착한 같은 스트림의 영상과 목표 크기 헤더로 다시 동기화합니다.
+
+0.3.140 수정
 - CarPlay와 PhoneProjection의 별도 실행 프로세스에서 공유 비트맵 아틀라스 초기화를 생략합니다. 12월 15일 연결 직후 그래픽 초기화 중 종료된 경로를 수정했습니다.
 
 0.3.139 수정

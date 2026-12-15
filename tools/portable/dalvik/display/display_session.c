@@ -162,7 +162,8 @@ static int recover_stream_locked(DPSession *s,uintptr_t stream,DPGeometry geomet
 }
 static int pending_area_header_locked(const DPSession *s,uintptr_t stream) {
     return !s->suspended && s->stream==stream && s->state.committed>=0 &&
-        s->state.committed!=s->state.pending && s->header.generation==s->generation &&
+        (s->state.committed!=s->state.pending || s->stream_rebind) &&
+        s->header.generation==s->generation &&
         s->header.serial==s->state.serial;
 }
 int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,size_t size,uint64_t now) {
@@ -175,7 +176,11 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
     int valid_rect=parsed==1 && (g.coded_w==1280 || g.coded_w==1920) && g.coded_h==720 &&
         !g.x && !g.y && g.h==720 && (g.w==1280u || g.w==1920u) && g.w<=g.coded_w;
     int geometry_ok=valid_rect && g.w==(s->state.pending?1280u:1920u);
-    int late_area=geometry_ok && pending_area_header_locked(s,stream);
+    /* A new exact header is evidence in its own right, even if intermediate
+     * animation headers invalidated the previous label. Packets without a
+     * header still need the stricter generation/serial checks below. */
+    int late_area=geometry_ok && !s->suspended && stream==s->stream &&
+        s->state.committed>=0 && (s->state.committed!=s->state.pending || s->stream_rebind);
     if (!replacement) memset(&s->header,0,sizeof(s->header));
     /* OEM can replace the video stream without replacing its control session,
      * either after a Surface removal or after an AirPlay stream SETUP.

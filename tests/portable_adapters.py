@@ -285,17 +285,21 @@ HARNESS=HARNESS.replace('CarPlayService$1iAPSendMessage packet=', '''PanelListen
  com.daudio.app.dipo.ui.DipoActivity probeScreen=new com.daudio.app.dipo.ui.DipoActivity();Hook.call("displayResumed",probeScreen);Hook.call("displayPaused",probeScreen);check(probeScreen.resumes==1&&probeScreen.pauses==1,"display probe preserves lifecycle exactly once");
  CarPlayService$1iAPSendMessage packet=''')
 
-def main():
+def adapter_stubs():
+ stubs=dict(STUBS)
  module=ast.parse((ROOT/'tests/portable_projection_consent.py').read_text(encoding='utf-8'))
  consent=ast.literal_eval(next(n.value for n in module.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='FILES' for t in n.targets)))
  for name in ('android/app/Activity.java','android/app/AlertDialog.java','android/widget/Button.java'):
-  STUBS[name]=consent[name]
- STUBS['com/daudio/app/dipo/telechips/CarPlayReturn.java']=(ROOT/'tools/v039-relay/dipo-stubs/com/daudio/app/dipo/telechips/CarPlayReturn.java').read_text()
+  stubs[name]=consent[name]
+ stubs['com/daudio/app/dipo/telechips/CarPlayReturn.java']=(ROOT/'tools/v039-relay/dipo-stubs/com/daudio/app/dipo/telechips/CarPlayReturn.java').read_text()
+ return stubs
+
+def main():
  source=ROOT/'tools/portable/adapters/src/kr/gen5w/portable/ProjectionAdapters.java'
  assert source.exists(),'app-local structural adapter is missing'
  with tempfile.TemporaryDirectory(dir=ROOT/'tests') as temporary:
   tmp=Path(temporary);sources=[]
-  for name,content in dict(STUBS,**{'AdapterTest.java':HARNESS,'GpmOnlyTest.java':GPM_HARNESS}).items():
+  for name,content in dict(adapter_stubs(),**{'AdapterTest.java':HARNESS,'GpmOnlyTest.java':GPM_HARNESS}).items():
    path=tmp/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content);sources.append(path)
   sources+=list((ROOT/'tools/portable/adapters/src').rglob('*.java'))
   sources += [ROOT/'shared/src/kr/gen5w/diag/DebugTrace.java']

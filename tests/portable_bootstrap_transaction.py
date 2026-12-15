@@ -8,19 +8,19 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from portable_adapters import ROOT, STUBS
+from portable_adapters import ROOT, adapter_stubs
 
-BOUNDARIES = dict(STUBS)
-BOUNDARIES['android/content/Context.java'] = '''package android.content;
-import java.io.File;public class Context {
- public String pkg="com.daudio.app.dipo";public File root;
- public String getPackageName(){return pkg;}
- public String getPackageCodePath(){return "fake.dex";}
- public ClassLoader getClassLoader(){return getClass().getClassLoader();}
+BOUNDARIES = adapter_stubs()
+BOUNDARIES['android/view/HardwareRenderer.java'] = """package android.view;
+public class HardwareRenderer {public static boolean software;
+ public static void disable(boolean system){if(system)throw new AssertionError("system renderer");software=true;}
+}"""
+ctx = 'android/content/Context.java'
+BOUNDARIES[ctx] = BOUNDARIES[ctx].replace('package android.content;', 'package android.content;import java.io.File;').replace(
+ 'public class Context{', '''public class Context{public File root;
  public File getFilesDir(){File f=new File(root,"files");f.mkdirs();return f;}
  public File getDir(String name,int mode){File f=new File(root,"app_"+name);f.mkdirs();return f;}
- public ComponentName startService(Intent i){return null;}
-}'''
+''')
 BOUNDARIES['dalvik/system/DexClassLoader.java'] = '''package dalvik.system;
 public class DexClassLoader extends ClassLoader {public static int created;
  public DexClassLoader(String jar,String cache,String lib,ClassLoader parent){super(parent);created++;}
@@ -45,9 +45,9 @@ public class BootstrapTransactionTest {
   field("ownerPackage",c.pkg);field("adapterJar",new File(c.root,"adapter.jar").getAbsolutePath());
   if(mode.endsWith("existing"))ProjectionAdapters.install(c);
   if(mode.equals("transaction")){
-   Object attempt=begin(c);check(Hook.live.size()==15,"provisional group installed");call(attempt,"rollback");check(Hook.live.isEmpty(),"rollback all provisional hooks");
-   attempt=begin(c);check(Hook.live.size()==15,"retry installs complete group");call(attempt,"commit");call(attempt,"rollback");check(Hook.live.size()==15,"committed group preserved");
-   Object existing=begin(c);call(existing,"rollback");check(Hook.live.size()==15,"preexisting group preserved");return;
+   Object attempt=begin(c);check(Hook.live.size()==25,"provisional group installed");call(attempt,"rollback");check(Hook.live.isEmpty(),"rollback all provisional hooks");
+   attempt=begin(c);check(Hook.live.size()==25,"retry installs complete group");call(attempt,"commit");call(attempt,"rollback");check(Hook.live.size()==25,"committed group preserved");
+   Object existing=begin(c);call(existing,"rollback");check(Hook.live.size()==25,"preexisting group preserved");return;
   }
   if(mode.equals("partial-rollback-failure")){
    Hook.fail=5;Hook.failRemove=3;
@@ -63,13 +63,14 @@ public class BootstrapTransactionTest {
   }else if(!mode.equals("success")){check(temporary.mkdir(),"create actual marker-open failure");}
   if(mode.endsWith("rollback-failure")){Hook.failRemove=3;if(mode.startsWith("partial-bootstrap"))Hook.fail=5;}
   boolean threw=false;try{Bootstrap.attach(null,c,-1);}catch(Throwable failure){threw=true;check(mode.endsWith("rollback-failure"),"unexpected attach failure: "+failure);}
-  int count=mode.startsWith("gpm")?1:15;
-  if(mode.equals("success")){check(ready.isFile(),"ready marker published");check(Hook.live.size()==15,"successful group retained");Bootstrap.attach(null,c,-1);check(Hook.targets.size()==15,"successful attach cannot duplicate install");return;}
+  int count=mode.startsWith("gpm")?1:25;
+  check(android.view.HardwareRenderer.software==!mode.startsWith("gpm"),"process-local software UI scope");
+  if(mode.equals("success")){check(ready.isFile(),"ready marker published");check(Hook.live.size()==25,"successful group retained");Bootstrap.attach(null,c,-1);check(Hook.targets.size()==25,"successful attach cannot duplicate install");return;}
   if(mode.endsWith("rollback-failure")){check(threw,"rollback failure cannot be reported as unavailable/stock");check(Hook.live.size()==1,"remaining hook accounted for");int installed=Hook.targets.size();try{Bootstrap.attach(null,c,-1);throw new AssertionError("retry hid unresolved hooks");}catch(IllegalStateException expected){}check(Hook.targets.size()==installed,"unresolved rollback cannot install duplicate hooks");return;}
   if(mode.endsWith("existing")){check(Hook.live.size()==count,"readiness failure preserves preexisting group");return;}
   check(Hook.live.isEmpty(),"readiness failure must roll back this attempt's hooks");
   check(!ready.isFile(),"failed publication must not leave ready marker");
-  if(!mode.contains("rename")){check(temporary.delete(),"remove marker-open blocker");Bootstrap.attach(null,c,-1);check(ready.isFile(),"retry publishes readiness");check(Hook.live.size()==count,"retry installs one complete group");check(dalvik.system.DexClassLoader.created==1,"retry must retain adapter loader transaction state");}
+  if(!mode.contains("rename")){check(temporary.delete(),"remove marker-open blocker");Bootstrap.attach(null,c,-1);check(ready.isFile(),"retry publishes readiness");check(Hook.live.size()==count,"retry installs one complete group: "+Hook.live.size());check(dalvik.system.DexClassLoader.created==1,"retry must retain adapter loader transaction state");}
  }
 }'''
 
@@ -88,7 +89,7 @@ def main():
             sources.append(path)
         sources += list((ROOT / 'tools/portable/adapters/src').rglob('*.java'))
         sources += [ROOT / 'tools/portable/dalvik/src/kr/gen5w/portable' / name for name in ('Bootstrap.java', 'AppLocalLoader.java')]
-        sources += [ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java', ROOT / 'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
+        sources += [ROOT / 'shared/src/kr/gen5w/diag/DebugTrace.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java', ROOT / 'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
         subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-d', str(tmp / 'classes'), *map(str, sources)], check=True)
         def guest(path):
             if os.name != 'nt':

@@ -267,8 +267,10 @@ int main(void) {
     assert(dp_session_surface(&owner,0x9021,16,1202000,&old_window));
     assert(!dp_session_desire(&owner,1,1207100)); /* 5s elapsed without frames -> DP_FAILED */
     dp_session_snapshot(&owner,&snap);assert(snap.phase==DP_FAILED && snap.generation==12);
-    /* Same stream cannot revive a failed session. */
+    /* The same stream cannot use an intermediate animation width to recover. */
+    header(raw,1920,1670);
     assert(!dp_session_header(&owner,0x2001,raw,128,1207200));
+    header(raw,1920,1920);
     /* Pause/resume followed by a fresh replacement stream recovers into gen 13. */
     assert(dp_session_surface(&owner,0,17,1208000,&old_window));
     assert(dp_session_surface(&owner,0x9022,18,1209000,&old_window));
@@ -345,6 +347,25 @@ int main(void) {
     assert(snap.generation==16 && snap.pending==1 && snap.frame_ready==0);
     assert(!dp_session_desire(&owner,1,1317000));
     assert(!dp_session_header(&owner,0x3003,raw,128,1317001));
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    assert(dp_session_created(&owner,&a)==17);
+    assert(dp_session_surface(&owner,0x9050,24,1320000,&old_window));
+    assert(dp_session_uuid(&owner,&uuid,1320000));
+    assert(dp_session_begin(&owner,&a,0,1320000));
+    header(raw,1920,1920);
+    assert(dp_session_header(&owner,0x4001,raw,128,1320001));
+    assert(dp_session_label(&owner,0x4001,&first,1320002));
+    dp_session_ack(&owner,&first,DP_FRAME,1320003);
+    dp_session_ack(&owner,&first,DP_CROP,1320003);
+    assert(dp_session_ack(&owner,&first,DP_LAYOUT,1320003));
+    assert(dp_session_surface(&owner,0,25,1320010,&old_window));
+    assert(dp_session_surface(&owner,0x9051,26,1320020,&old_window));
+    assert(dp_session_label(&owner,0x4001,&newer,1326000) && newer.generation==18);
+    assert(!dp_session_touch(&owner,18,newer.serial,1326001,100,100,&x,&y));
+    dp_session_ack(&owner,&newer,DP_FRAME,1326002);
+    dp_session_ack(&owner,&newer,DP_CROP,1326002);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1326002));
+    assert(dp_session_touch(&owner,18,newer.serial,1326003,100,100,&x,&y));
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     assert(releases>=8);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
