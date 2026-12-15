@@ -103,6 +103,11 @@ public final class CoreService extends Service {
     private VehiclePoseTracker poseTracker;
     private volatile HafMapReader hafMapReader;
     private volatile HafAipCameraReader cameraReader;
+    private static final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
+        public boolean accepts(HafAipCameraReader.Camera camera, double distanceM) {
+            return CameraFrame.of(camera.grp, camera.type, camera.sub, camera.speedKmh, distanceM, -1) != null;
+        }
+    };
     private int cameraShadowId = Integer.MIN_VALUE;
     private long cameraShadowLogMs = -1L;
     private final Runnable cameraShadowTick = new Runnable() {
@@ -168,6 +173,13 @@ public final class CoreService extends Service {
             }
             public boolean tbt(Maneuver maneuver, int icon, int secondIcon, long meters) {
                 if (!refreshOwnership()) return false;
+                if (icon <= 0) {
+                    Maneuver resolved = resolveMapRoundabout(maneuver, meters);
+                    if (resolved != null) {
+                        maneuver = resolved;
+                        icon = ClusterIcon.of(resolved);
+                    }
+                }
                 int previousStockIcon = cpStockIcon;
                 byte[] previousMapLanes = lastMapMatchedLanes;
                 cpStockIcon = ClusterIcon.NONE;
@@ -1236,6 +1248,23 @@ public final class CoreService extends Service {
         if ((!java.util.Arrays.equals(held, next) || featureChanged) && aaRoute.updateDerivedLanes(next)) writeAaLanes(next);
     }
 
+    private Maneuver resolveMapRoundabout(Maneuver maneuver, long meters) {
+        if (meters < 0 || !mapMatchEnabled || mapMatcher == null || poseTracker == null
+                || !ClusterIcon.isRoundabout(maneuver) || maneuver.drivingSide != 0) return null;
+        try {
+            HudMapMatcher.MatchResult rotary = mapMatcher.match(
+                    poseTracker.latestPose(), maneuver, 0, meters, now());
+            if (!rotary.confident || !rotary.roundabout) return null;
+            Maneuver resolved = maneuver.copy();
+            resolved.junctionType = 1;
+            resolved.exitAngle = rotary.mainExitAngleDeg;
+            return resolved;
+        } catch (RuntimeException e) {
+            writeDebugLog("MAPMATCH[CP]: rotary_reject=" + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     private StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
         matchedStockLabel = "";
         matchedMapTunnel = -1;
@@ -1282,11 +1311,8 @@ public final class CoreService extends Service {
                     + " display=0x" + Integer.toHexString(feature.displayType) + " " + res.diagnostic);
             return feature.withRoadFeatureIcon(res.roadFeatureIcon);
         }
-        boolean phoneHasAngles = maneuver != null && maneuver.hasJunctionElementAngles
-                && maneuver.junctionElementAngles != null && maneuver.junctionElementAngles.length > 0;
-        boolean phoneHasExitAngle = maneuver != null && maneuver.exitAngle != Maneuver.UNKNOWN_ANGLE;
-        boolean appliedSide = mapMatchEnabled && res.confident && !phoneHasAngles && res.sideStreetMask != 0;
-        boolean appliedDir = mapMatchEnabled && res.confident && !phoneHasExitAngle
+        boolean appliedSide = mapMatchEnabled && res.confident && res.sideStreetMask != 0;
+        boolean appliedDir = appliedSide
                 && res.directionType >= 0 && res.directionType < 48;
         boolean forkKept = base.displayType == StockTurn.DISPLAY_FORK_Y && res.confident
                 && !StockTurn.forkSideAgrees(base.directionType, res.mainExitAngleDeg);
@@ -1419,22 +1445,25 @@ public final class CoreService extends Service {
     /**
      * Safety-camera output. The nearest camera ahead (stock TP layer) is turned into the stock trap-frame
      * values by {@link CameraFrame} and sent to the wrapped com.mnsoft.navi, whose trap-frame hook writes
-     * them into the stock idle frame (speed limit, camera type, overspeed). It also logs the nearest camera
+     * them into the phone-owned trap frame (speed limit, camera type, overspeed). It also logs the nearest camera
      * (CAMERA_SHADOW) about once a second so the output can be compared with the stock warning on the car.
-     * A clear is sent once when no camera is in range; stock frames that already carry a camera are never
-     * overwritten (the hook checks that). No coordinates are stored or sent.
+     * Unresolved road branches end the confirmed approach. A clear is sent when
+     * no supported camera is on it. No coordinates are stored or sent.
      */
     private void cameraShadow() {
         HafAipCameraReader cam = cameraReader;
         if (cam == null || !cam.isAvailable() || poseTracker == null) return;
         VehiclePose pose = poseTracker.latestPose();
         long t = now();
-        if (pose == null || t - pose.elapsedMs > 3000L || !pose.hasSpeed() || pose.speedMps < 2f) {
+        if (pose == null || t < pose.elapsedMs || t - pose.elapsedMs > 3000L
+                || (!Float.isNaN(pose.accuracyM) && pose.accuracyM > 25f)
+                || !pose.hasSpeed() || pose.speedMps < 2f) {
             cameraShadowId = Integer.MIN_VALUE;
             sendCameraFrame(null, Integer.MIN_VALUE);
             return;
         }
-        HafAipCameraReader.Ahead a = cam.nearestAhead(pose, CameraFrame.MAX_START_DISTANCE_M, 30.0, 45.0);
+        HafAipCameraReader.Ahead a = cam.nearestOnApproach(pose.extrapolate(t),
+                CameraFrame.MAX_START_DISTANCE_M, hafMapReader, HUD_CAMERA_FILTER);
         CameraFrame.Out out = a == null ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
                 a.camera.speedKmh, a.distM, Math.round(pose.speedMps * 3.6f));
         sendCameraFrame(out, a == null ? Integer.MIN_VALUE : a.camera.id);

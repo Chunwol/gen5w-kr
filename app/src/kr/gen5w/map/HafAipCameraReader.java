@@ -58,6 +58,10 @@ public final class HafAipCameraReader implements Closeable {
         }
     }
 
+    public interface AheadFilter {
+        boolean accepts(Camera camera, double distanceM);
+    }
+
     private final String status;
     private final RandomAccessFile file;
     private final long fileLen;
@@ -173,6 +177,29 @@ public final class HafAipCameraReader implements Closeable {
             if (Math.abs(off) > (dist <= 15.0 ? 90.0 : bearingTolDeg)) continue;
             if (Math.abs(angleDiff(c.headingDeg, pose.bearingDeg)) > headingTolDeg) continue;
             if (best == null || dist < best.distM) best = new Ahead(c, dist, off);
+        }
+        return best;
+    }
+
+    /** Camera confirmed on the connected approach, stopping before an unknown
+     * route branch. This also follows curved links outside a forward cone. */
+    public synchronized Ahead nearestOnApproach(VehiclePose pose, double rangeM, HafMapReader roads,
+            AheadFilter filter) {
+        if (roads == null || !roads.isAvailable() || pose == null || !pose.hasBearing()) return null;
+        RoadGraphSource.EdgeMatch start = roads.snap(pose, 20.0, 30.0);
+        if (start == null || start.confidence < 0.5f) return null;
+        Ahead best = null;
+        for (Camera c : camerasNear(pose.lonDeg, pose.latDeg, rangeM)) {
+            if (!c.isReportable()) continue;
+            VehiclePose cameraPose = new VehiclePose(c.latU / 360000.0, c.lonU / 360000.0,
+                    (float)c.headingDeg, Float.NaN, Float.NaN, pose.elapsedMs);
+            RoadGraphSource.EdgeMatch target = roads.snap(cameraPose, 20.0, 30.0);
+            if (target == null || target.confidence < 0.5f) continue;
+            double distance = roads.distanceOnApproach(start, target, rangeM);
+            if (!Double.isNaN(distance) && (filter == null || filter.accepts(c, distance))
+                    && (best == null || distance < best.distM)) {
+                best = new Ahead(c, distance, angleDiff(target.headingDeg, pose.bearingDeg));
+            }
         }
         return best;
     }

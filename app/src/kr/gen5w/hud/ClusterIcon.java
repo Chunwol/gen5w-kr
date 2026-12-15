@@ -25,6 +25,20 @@ public final class ClusterIcon {
      * icons (0x51..0x5b) when road/description text indicates them.
      */
     public static int of(Maneuver m) {
+        int stock = stockIcon(m);
+        if (stock != NONE) return stock;
+        // The structured junction flag is sufficient to identify a rotary even
+        // when the app uses a maneuver type absent from V039's switch table.
+        return m != null && m.junctionType == 1 && m.drivingSide == 0
+                ? roundaboutByAngle(m.exitAngle) : NONE;
+    }
+
+    public static boolean isRoundabout(Maneuver m) {
+        return m != null && (m.junctionType == 1 || m.type == 6 || m.type == 7
+                || m.type == 18 || m.type == 19 || (m.type >= 28 && m.type <= 46));
+    }
+
+    private static int stockIcon(Maneuver m) {
         if (m == null || m.type < 0 || m.type > 53) return NONE;
         final int d = m.drivingSide, j = m.junctionType < 0 ? 0 : m.junctionType, a = m.exitAngle;
         switch (m.type) {

@@ -610,6 +610,39 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return out;
     }
 
+    /** Along-road distance before any unresolved junction. A direction cone
+     * alone cannot distinguish a camera past the turn from one on our road.
+     * Stop at a branch instead of assuming the stock engine's continuation. */
+    public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM) {
+        if (!available || start == null || target == null || !(limitM > 0) || limitM > 2000
+                || start.edgeId <= 0 || target.edgeId <= 0) return Double.NaN;
+        DecodedParcel parcel = parcelBySeq((start.edgeId >>> 17) & 0x3fff);
+        int sub = (start.edgeId >>> 1) & 0xffff;
+        boolean rev = (start.edgeId & 1) != 0;
+        if (parcel == null || sub >= parcel.subCount) return Double.NaN;
+        double endDistance = start.distanceToNodeToM;
+        Set<Long> seen = new HashSet<Long>();
+        for (int hop = 0; hop < MAX_WALK_HOPS; hop++) {
+            long key = (edgeKey(parcel, sub) << 1) | (rev ? 1 : 0);
+            if (!seen.add(key)) return Double.NaN;
+            if (encodeEdgeId(parcel.seq, sub, rev) == target.edgeId) {
+                double distance = endDistance - target.distanceToNodeToM;
+                return distance > 0 && distance <= limitM ? distance : Double.NaN;
+            }
+            if (endDistance > limitM) return Double.NaN;
+            int node = rev ? parcel.sNode[sub] : parcel.eNode[sub];
+            int point = parcel.polyOff[sub] + (rev ? 0 : (parcel.polyCnt[sub] & 0xffff) - 1);
+            ParcelOutgoing out = collectOutgoingWithSeam(parcel, node, parcel.ptsLonU[point],
+                    parcel.ptsLatU[point], parcel.key, sub);
+            if (out.spokes.size() != 1) return Double.NaN;
+            SpokeCand next = out.spokes.get(0);
+            if ((next.linkAttrs & ATTR_ROTARY) != 0) return Double.NaN;
+            parcel = next.parcel; sub = next.subIdx; rev = next.rev;
+            endDistance += parcel.lengthM[sub];
+        }
+        return Double.NaN;
+    }
+
     @Override
     public synchronized NodeSpokes walkToJunction(
             EdgeMatch start,

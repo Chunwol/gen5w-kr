@@ -188,7 +188,8 @@ public final class V039DipoIconTest {
         icon("left without exit angle uses default", 0x46,
                 m(1, 0, 0, Maneuver.UNKNOWN_ANGLE));
         icon("enter roundabout with stock angle", 0x63, m(6, 0, 1, 90));
-        icon("ordinal alone does not imply angle", ClusterIcon.NONE, m(30, 0, 1, 90));
+        icon("structured rotary with explicit angle", 0x63, m(30, 0, 1, 90));
+        icon("ordinal alone does not imply angle", ClusterIcon.NONE, m(30, 0, 1, U));
         icon("end road left unsupported", ClusterIcon.NONE, m(20, 0, 0, -90));
         icon("change highway generic unsupported", ClusterIcon.NONE, m(51, 0, 0, 0));
 

@@ -105,7 +105,8 @@ public final class HudMapMatcher {
             int effectiveIcon,
             long distanceMeters,
             long nowMs) {
-        if (effectiveIcon <= 0 || distanceMeters < 0 || distanceMeters > MAX_MATCH_DIST_M) {
+        if ((effectiveIcon <= 0 && !ClusterIcon.isRoundabout(maneuver))
+                || distanceMeters < 0 || distanceMeters > MAX_MATCH_DIST_M) {
             return MatchResult.fail("out_of_range");
         }
         if (rawPose == null || !rawPose.isValidCoordinate()) {
@@ -394,6 +395,7 @@ public final class HudMapMatcher {
         if (!afterNorm.isEmpty()) {
             int bestNameIdx = -1;
             int bestNameAngleErr = 999;
+            boolean tiedName = false;
             for (int i = 0; i < n; i++) {
                 String outNorm = CompactMapPackReader.normalizeRoad(
                         spokes.outgoingRoadNames != null && i < spokes.outgoingRoadNames.length
@@ -405,10 +407,13 @@ public final class HudMapMatcher {
                     if (err <= 60 && err < bestNameAngleErr) {
                         bestNameAngleErr = err;
                         bestNameIdx = i;
+                        tiedName = false;
+                    } else if (err <= 60 && err == bestNameAngleErr) {
+                        tiedName = true;
                     }
                 }
             }
-            if (bestNameIdx >= 0) return bestNameIdx;
+            if (bestNameIdx >= 0 && !tiedName) return bestNameIdx;
         }
 
         // Next, for roundabouts with explicit exit number, walk exits in rotary travel order.

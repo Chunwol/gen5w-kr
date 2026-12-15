@@ -288,7 +288,11 @@ public final class GuidanceSession {
         }
         int firstCode = selectedIcon < 0 ? 0 : selectedIcon;
         int secondCode = secondIcon < 0 ? 0 : secondIcon;
-        emitTbt(active ? selected : null, firstCode, secondCode, selectedIcon < 0 ? -1 : distance);
+        // Keep the distance for a structured rotary whose angle is missing:
+        // Core can resolve its explicit exit number against the offline graph.
+        boolean mapRotary = active && ClusterIcon.isRoundabout(selected);
+        emitTbt(active ? selected : null, firstCode, secondCode,
+                selectedIcon < 0 && !mapRotary ? -1 : distance);
         renderLanes();
         emitRemaining(phoneRoute ? remaining : -1);
         emitDestination(phoneRoute ? destination : "");

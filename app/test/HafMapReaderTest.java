@@ -371,6 +371,22 @@ public class HafMapReaderTest {
             VehiclePose poseVol0 = new VehiclePose(37.498, 126.95, 0.0f, 12.0f, 3.0f, 1000L);
             RoadGraphSource.EdgeMatch snap0 = haf.snap(poseVol0, 35.0, 45.0);
             check(snap0 != null && "강남대로".equals(snap0.roadName), "vol0 snap decoded UTF-16LE 강남대로: " + (snap0 == null ? "null" : snap0.roadName));
+            RoadGraphSource.EdgeMatch ahead = new RoadGraphSource.EdgeMatch(snap0.edgeId,
+                    snap0.nodeFrom, snap0.nodeTo, snap0.roadName, snap0.headingDeg,
+                    snap0.distanceToNodeToM - 25, 0, 2, null, 1, 1);
+            check(Math.abs(haf.distanceOnApproach(snap0, ahead, 830) - 25) < 0.01,
+                    "camera on current directed link uses along-road distance");
+            check(Double.isNaN(haf.distanceOnApproach(ahead, snap0, 830)),
+                    "passed camera is not selected on the same link");
+            check(Double.isNaN(haf.distanceOnApproach(snap0, ahead, 20)),
+                    "camera outside along-road warning range is rejected");
+            RoadGraphSource.NodeSpokes cameraJunction = haf.walkToJunction(snap0, 222, 80, null);
+            check(cameraJunction != null && cameraJunction.outgoingEdgeIds.length > 1,
+                    "camera fixture contains an actual branching junction");
+            RoadGraphSource.EdgeMatch beyondTurn = new RoadGraphSource.EdgeMatch(
+                    cameraJunction.outgoingEdgeIds[0], 0, 0, "", 0, 10, 0, 2, null, 1, 1);
+            check(Double.isNaN(haf.distanceOnApproach(snap0, beyondTurn, 830)),
+                    "camera beyond an unresolved route branch cannot warn for the straight-ahead road");
 
             // Test full HudMapMatcher + 15-spoke mask (East right turn onto 테헤란로 + North + West spokes, ignoring linkType=0xb pedestrian):
             HudMapMatcher matcher = new HudMapMatcher(haf);

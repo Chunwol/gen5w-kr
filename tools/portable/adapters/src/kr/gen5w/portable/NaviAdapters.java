@@ -40,6 +40,31 @@ public final class NaviAdapters {
   private static long yieldedAtMs;
   private static long lastSentAtMs;
   private static long guidingUntilMs;
+  private static boolean guidingExpiryQueued;
+  private static final Runnable GUIDING_EXPIRY = new Runnable() {
+    public void run() {
+      synchronized (STATE_LOCK) {
+        guidingExpiryQueued = false;
+        if (guidingUntilMs > SystemClock.elapsedRealtime()) {
+          scheduleGuidingExpiryLocked();
+          return;
+        }
+      }
+      resendLatestTrap();
+    }
+  };
+
+  private static void scheduleGuidingExpiryLocked() {
+    if (guidingExpiryQueued) return;
+    guidingExpiryQueued = true;
+    TRAP_RESEND_EXEC.schedule(GUIDING_EXPIRY,
+        Math.max(0L, guidingUntilMs - SystemClock.elapsedRealtime()),
+        java.util.concurrent.TimeUnit.MILLISECONDS);
+  }
+
+  private static boolean ownsMapWarningsLocked() {
+    return !stockActive && guidingUntilMs > SystemClock.elapsedRealtime();
+  }
   private static int phoneBarGraphLevel;
   private static long phoneBarAtMs;
   // Safety-camera lease: speedInfoType, cameraSafetyAlert, speedLimit, overSpeed, map record ID.
@@ -204,10 +229,13 @@ public final class NaviAdapters {
         if (yieldedAtMs > 0L && sentAtMs <= yieldedAtMs) return;
         long expiry = sentAtMs + LEASE_MS;
         if (expiry <= now) return;
+        boolean alreadyOwned = ownsMapWarningsLocked();
         lastSentAtMs = sentAtMs;
         guidingUntilMs = expiry;
+        cameraSuppressed = null;
+        scheduleGuidingExpiryLocked();
         int bounded = Math.max(0, Math.min(100, barGraphLevel));
-        resendNeeded = phoneBarAtMs == 0L || phoneBarGraphLevel != bounded;
+        resendNeeded = !alreadyOwned || phoneBarAtMs == 0L || phoneBarGraphLevel != bounded;
         phoneBarGraphLevel = bounded;
         phoneBarAtMs = sentAtMs;
       }
@@ -265,12 +293,26 @@ public final class NaviAdapters {
     f.setInt(o, v);
   }
 
-  /** Writes the camera into the outgoing copy only over a stock IDLE frame (no camera, road limit or warning in it).
-   * Returns a non-zero signature when applied, 0 otherwise. */
+  /** Phone guidance owns route warnings, including an empty map result. Outside
+   * phone guidance retain the stock-idle overlay behavior. Never mutate stock.
+   * Returns -1 for map-owned empty, a positive camera signature, or 0 for stock. */
   private static int applyCamera(Object out, Object stock, int[] cam) {
-    if (cam == null) return 0;
+    boolean mapOwned;
+    synchronized (STATE_LOCK) { mapOwned = ownsMapWarningsLocked(); }
+    if (cam == null && !mapOwned) return 0;
     try {
-      if (trapInt(stock, "cameraSafetyAlert") != 0 || trapInt(stock, "speedInfoType") != 0 || trapInt(stock, "speedLimit") != 0
+      if (mapOwned) {
+        // These warnings describe the stock engine's route, which may continue
+        // straight after the phone has asked for a turn. Never mix the routes.
+        String[] fields = {"fixedSpeed", "mobileSpeed", "redlineSpeed", "busSpeed",
+            "speedInfoType", "cameraSafetyAlert", "speedLimit", "speedLimitType",
+            "nonSpeed", "warningZone", "warningZone2", "warningZone3", "warningZone4",
+            "curveWarning", "mergeWarning", "displayTG", "tollGate", "tollGateCurrency"};
+        for (String field : fields) setTrapInt(out, field, 0);
+        setTrapInt(out, "speedLimitUnit", 1);
+        setTrapInt(out, "overSpeedAlarm", 3);
+        if (cam == null) return -1;
+      } else if (trapInt(stock, "cameraSafetyAlert") != 0 || trapInt(stock, "speedInfoType") != 0 || trapInt(stock, "speedLimit") != 0
           || trapInt(stock, "nonSpeed") != 0 || trapInt(stock, "warningZone") != 0
           || trapInt(stock, "warningZone2") != 0 || trapInt(stock, "warningZone3") != 0
           || trapInt(stock, "warningZone4") != 0 || trapInt(stock, "curveWarning") != 0) return 0;
@@ -593,7 +635,7 @@ public final class NaviAdapters {
         int[] cam;
         boolean stockHasCamera = trapInt(info, "cameraSafetyAlert") != 0 || trapInt(info, "speedInfoType") != 0;
         synchronized (STATE_LOCK) {
-          if (lastStockHadCamera && !stockHasCamera && cameraValues != null) {
+          if (!ownsMapWarningsLocked() && lastStockHadCamera && !stockHasCamera && cameraValues != null) {
             cameraSuppressed = cameraValues;
             cameraValues = null;
           }

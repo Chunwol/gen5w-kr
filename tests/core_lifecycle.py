@@ -193,6 +193,7 @@ public class CoreLifecycleTest {
     int matchedMapTunnel = -1, cpMapTunnel = -1, aaMapTunnel = -1, stubMapTunnel = -1;
     int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
     int stubRoadFeatureIcon;
+    Maneuver resolveMapRoundabout(Maneuver maneuver, long meters) { return null; }
     StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
         lastMapMatchedLanes = stubMapMatchedLanes;
         matchedStockLabel = stubStockLabel;

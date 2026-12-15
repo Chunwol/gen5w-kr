@@ -323,7 +323,9 @@ public final class GuidanceSessionTest {
         Maneuver round = m(0, 28); round.junctionType = 1; round.exitAngle = 135;
         check("roundabout uses angle rather than exit ordinal", ClusterIcon.of(round) == 0x64);
         round.type = 46; round.exitAngle = 90;
-        check("unsupported nineteenth exit is not interpolated", ClusterIcon.of(round) == ClusterIcon.NONE);
+        check("nineteenth-exit type uses explicit bearing without ordinal interpolation", ClusterIcon.of(round) == 0x63);
+        round.exitAngle = Maneuver.UNKNOWN_ANGLE;
+        check("nineteenth exit without bearing remains unresolved", ClusterIcon.of(round) == ClusterIcon.NONE);
         round.type = 31; round.exitAngle = 0; round.drivingSide = 1;
         check("left-driving stock roundabout code", ClusterIcon.of(round) == 0xc0);
         round.drivingSide = 0; round.exitAngle = Maneuver.UNKNOWN_ANGLE;

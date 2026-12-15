@@ -152,6 +152,17 @@ public class HudMapMatcherTest {
         rot1.type = 6;
         rot1.junctionType = 1;
         rot1.roundaboutExit = 1;
+        HudMapMatcher.MatchResult missingAngle = rotMatcher.match(rotPose, rot1, 0, 50L, 1100L);
+        check(missingAngle.confident && missingAngle.mainExitAngleDeg == 90,
+                "missing phone icon is resolved by the map rotary exit ordinal: " + missingAngle.diagnostic);
+        Maneuver ambiguousRotary = rot1.copy();
+        ambiguousRotary.roundaboutExit = -1;
+        check(!rotMatcher.match(rotPose, ambiguousRotary, 0, 50L, 1100L).confident,
+                "a rotary without angle, exit number or road stays unresolved");
+        Maneuver extraRotaryType = rot1.copy();
+        extraRotaryType.type = 36; extraRotaryType.drivingSide = 0; extraRotaryType.exitAngle = 90;
+        check(kr.gen5w.hud.ClusterIcon.of(extraRotaryType) == 0x63,
+                "structured rotary uses its angle for maneuver types absent from the stock table");
         HudMapMatcher.MatchResult rr1 = rotMatcher.match(rotPose, rot1, 0x63, 50L, 1100L);
         check(rr1.confident && rr1.roundabout && "EastRd".equals(rr1.exitRoadName)
                 && "한강대로".equals(rr1.snappedRoadName) && rr1.mainExitAngleDeg == 90,

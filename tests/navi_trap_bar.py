@@ -67,10 +67,12 @@ public class NaviTrapBarTest {
         Hook.call("updateTBTTrapInfoNew", nc, stock);
         check(nc.trapCalls == 1, "updateTBTTrapInfoNew invoked");
         check(nc.lastTrapBar == 70, "barGraphLevel replaced with phone bar 70");
-        check(nc.lastTrapSpeedLimit == 80 && nc.lastTrapFixedSpeed == 80
-                && nc.lastTrapWarningZone2 == 3 && nc.lastTrapCountry == 1
-                && nc.lastTrapCameraAlert == 2,
-                "all non-bar NaviTbtTrapInfo fields preserved");
+        check(nc.lastTrapSpeedLimit == 0 && nc.lastTrapFixedSpeed == 0
+                && nc.lastTrapWarningZone2 == 0 && nc.lastTrapCountry == 1
+                && nc.lastTrapCameraAlert == 0 && nc.lastTrapOver == 3,
+                "phone guidance removes stock route warnings while preserving country");
+        check(stock.speedLimit == 80 && stock.warningZone2 == 3,
+                "caller warnings remain available for stock restoration");
         check(stock.barGraphLevel == 0, "caller NaviTbtTrapInfo object must not be mutated");
 
         // Bar change resends asynchronously off the receiver thread.
@@ -78,7 +80,7 @@ public class NaviTrapBarTest {
         on.tsExtra = 1005L; on.barExtra = 40;
         c.registeredReceiver.onReceive(c, on);
         awaitResend();
-        check(nc.trapCalls == 2 && nc.lastTrapBar == 40 && nc.lastTrapSpeedLimit == 80,
+        check(nc.trapCalls == 2 && nc.lastTrapBar == 40 && nc.lastTrapSpeedLimit == 0,
                 "bar change resends cached stock trap copy with updated bar");
         check(nc.lastTrapThread != callerThread,
                 "resend must run asynchronously off com.mnsoft.navi main receiver thread");
@@ -191,6 +193,31 @@ public class NaviTrapBarTest {
         awaitResend();
         check(nc.lastTrapSpdInfo == 0 && nc.lastTrapOver == 3,
                 "a silent Core expires the overlay and restores idle without any new stock frame");
+
+        android.os.SystemClock.nowMs = 35000L;
+        on.tsExtra = 35000L;
+        c.registeredReceiver.onReceive(c, on);
+        Hook.call("updateTBTTrapInfoNew", nc, stockCam);
+        check(nc.lastTrapSpdInfo == 0 && nc.lastTrapSpeedLimit == 0,
+                "phone route with no map camera emits no stock camera warning");
+        cam.tsExtra = 35000L; cam.cameraId = 700;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        check(nc.lastTrapSpdInfo == 5 && nc.lastTrapSpeedLimit == 80,
+                "map camera replaces a conflicting stock camera during phone guidance");
+        Hook.call("updateTBTTrapInfoNew", nc, idle);
+        check(nc.lastTrapSpdInfo == 5,
+                "stock route camera clear cannot cancel the map route camera");
+        camOff.tsExtra = 35000L;
+        c.registeredReceiver.onReceive(c, camOff);
+        awaitResend();
+        Hook.call("updateTBTTrapInfoNew", nc, stockCam);
+        check(nc.lastTrapSpdInfo == 0, "map camera clear does not revive the stock route warning");
+        off.tsExtra = 35000L;
+        c.registeredReceiver.onReceive(c, off);
+        awaitResend();
+        check(nc.lastTrapSpdInfo == 1 && nc.lastTrapSpeedLimit == 60,
+                "phone guidance end restores the latest unmodified stock frame");
 
         System.out.println("PASS navi trap bar runtime tests");
     }
