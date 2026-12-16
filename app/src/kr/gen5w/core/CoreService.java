@@ -40,6 +40,7 @@ import kr.gen5w.hud.NativeWarningSupport;
 import kr.gen5w.hud.TurnFrame;
 import kr.gen5w.hud.StockTurn;
 import kr.gen5w.map.CompactMapPackReader;
+import kr.gen5w.map.HafAdasSpeedReader;
 import kr.gen5w.map.HafAipCameraReader;
 import kr.gen5w.map.HafMapReader;
 import kr.gen5w.map.HudMapMatcher;
@@ -104,6 +105,11 @@ public final class CoreService extends Service {
     private VehiclePoseTracker poseTracker;
     private volatile HafMapReader hafMapReader;
     private volatile HafAipCameraReader cameraReader;
+    private volatile HafAdasSpeedReader roadLimitReader;
+    /** Road limit accepted after two equal readings; cleared after three blank ones. */
+    private int roadLimitShown, roadLimitCandidate, roadLimitCandidateCount, roadLimitBlankCount;
+    private String roadLimitLogged = "";
+    private long roadLimitLogMs = -1L;
     private static final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
         public boolean accepts(HafAipCameraReader.Camera camera, double distanceM) {
             return CameraFrame.of(camera.grp, camera.type, camera.sub, camera.speedKmh, distanceM, -1) != null;
@@ -164,7 +170,10 @@ public final class CoreService extends Service {
                 HafAipCameraReader cam = HafAipCameraReader.openDefault();
                 cameraReader = cam;
                 writeDebugLog("CAMERA_INIT: tp=" + cam.getStatus());
-                if (cam.isAvailable()) io.postDelayed(cameraShadowTick, 1000L);
+                HafAdasSpeedReader adas = HafAdasSpeedReader.openDefault();
+                roadLimitReader = adas;
+                writeDebugLog("ROAD_LIMIT_INIT: adas=" + adas.getStatus());
+                if (cam.isAvailable() || adas.isAvailable()) io.postDelayed(cameraShadowTick, 1000L);
             }
         });
         stockGuidance = new StockGuidance();
@@ -413,6 +422,7 @@ public final class CoreService extends Service {
         if (hafMapReader != null) hafMapReader.close();
         if (io != null) io.removeCallbacks(cameraShadowTick);
         if (cameraReader != null) cameraReader.close();
+        if (roadLimitReader != null) roadLimitReader.close();
         stopAaSocketServer();
         epoch.close();
         main.removeCallbacksAndMessages(null);
@@ -1316,7 +1326,7 @@ public final class CoreService extends Service {
         boolean appliedDir = appliedSide
                 && res.directionType >= 0 && res.directionType < 48;
         boolean forkKept = base.displayType == StockTurn.DISPLAY_FORK_Y && res.confident
-                && !StockTurn.forkSideAgrees(base.directionType, res.mainExitAngleDeg);
+                && !StockTurn.forkSideAgrees(base.directionType, res.sideStreetMask, res.mainExitAngleDeg);
         boolean rampKept = res.confident && ((displayIcon == ClusterIcon.IC_ENTER_R && res.mainExitAngleDeg < 12)
                 || (displayIcon == ClusterIcon.IC_ENTER_L && res.mainExitAngleDeg > -12));
         if (forkKept || rampKept) {
@@ -1482,22 +1492,33 @@ public final class CoreService extends Service {
 
     private void cameraShadow() {
         HafAipCameraReader cam = cameraReader;
-        if (cam == null || !cam.isAvailable() || poseTracker == null) return;
+        if (poseTracker == null) return;
+        if (cam != null && !cam.isAvailable()) cam = null;
         VehiclePose pose = poseTracker.latestPose();
         long t = now();
-        if (pose == null || t < pose.elapsedMs || t - pose.elapsedMs > 3000L
-                || (!Float.isNaN(pose.accuracyM) && pose.accuracyM > 25f)
-                || !pose.hasSpeed() || Float.isInfinite(pose.speedMps) || pose.speedMps < 2f) {
+        boolean fresh = pose != null && t >= pose.elapsedMs && t - pose.elapsedMs <= 3000L
+                && (Float.isNaN(pose.accuracyM) || pose.accuracyM <= 25f)
+                && pose.hasSpeed() && !Float.isInfinite(pose.speedMps);
+        if (!fresh || pose.speedMps < 2f) {
             cameraShadowId = Integer.MIN_VALUE;
-            sendCameraFrame(null, Integer.MIN_VALUE);
+            // Standing still (red light) keeps the road's limit: the heading is unreliable, the road is not.
+            if (!fresh) { roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0; }
+            CameraFrame.Out hold = roadLimitShown > 0 && lastPhoneGuidingSent ? CameraFrame.road(roadLimitShown, 0) : null;
+            sendCameraFrame(hold, hold != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE);
             return;
         }
-        RoadGraphSource.RouteStep route = cameraRouteStep(pose, t);
-        HafAipCameraReader.Ahead a = cam.nearestOnApproach(pose.extrapolate(t),
+        RoadGraphSource.RouteStep route = cam == null ? null : cameraRouteStep(pose, t);
+        HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
                 CameraFrame.MAX_START_DISTANCE_M, hafMapReader, HUD_CAMERA_FILTER, route);
+        int speedKmh = Math.round(pose.speedMps * 3.6f);
         CameraFrame.Out out = a == null ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
-                a.camera.speedKmh, a.distM, Math.round(pose.speedMps * 3.6f));
-        sendCameraFrame(out, a == null ? Integer.MIN_VALUE : a.camera.id);
+                a.camera.speedKmh, a.distM, speedKmh);
+        int road = roadLimit(pose.extrapolate(t), t, speedKmh);
+        // A camera owns the frame while it is shown; otherwise the posted limit of the current road, if any.
+        // Only while the phone guides: then the navi hook owns every map warning. Without phone guidance the
+        // stock engine shows its own road limit, and an overlay would only meet its camera-passed suppression.
+        CameraFrame.Out roadOut = out == null && road > 0 && lastPhoneGuidingSent ? CameraFrame.road(road, speedKmh) : null;
+        sendCameraFrame(out != null ? out : roadOut, out != null ? a.camera.id : roadOut != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE);
         if (a == null) {
             if (cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
             cameraShadowId = Integer.MIN_VALUE;
@@ -1513,6 +1534,42 @@ public final class CoreService extends Service {
                 + " speed=" + (int) (pose.speedMps * 3.6f)
                 + (out == null ? " out=none" : " out=spd" + out.speedInfoType + "/alert" + out.cameraSafetyAlert
                 + "/over" + out.overSpeedAlarm));
+    }
+
+    /** Frame id of a road-limit frame (camera ids are record ids). */
+    private static final int ROAD_LIMIT_FRAME_ID = -2;
+
+    /**
+     * Posted limit of the road being driven, from the stock ADAS layer, in the direction of travel. Two equal
+     * readings are needed to show or change it and three blank ones to clear it, so a single GPS jump onto a side
+     * road does not flash a wrong value. Logged on change and every 5 s (ROAD_LIMIT), never with coordinates.
+     */
+    private int roadLimit(VehiclePose pose, long t, int speedKmh) {
+        HafAdasSpeedReader adas = roadLimitReader;
+        if (adas == null || !adas.isAvailable()) return 0;
+        HafAdasSpeedReader.Limit l;
+        try { l = adas.limitAt(pose); }
+        catch (RuntimeException e) { l = null; writeDebugLog("ROAD_LIMIT: error=" + e.getClass().getSimpleName()); }
+        int now = l != null && l.known() ? l.limitKmh : 0;
+        if (now == 0) {
+            if (++roadLimitBlankCount >= 3) roadLimitShown = 0;
+            roadLimitCandidateCount = 0;
+        } else {
+            roadLimitBlankCount = 0;
+            if (now == roadLimitCandidate) roadLimitCandidateCount++;
+            else { roadLimitCandidate = now; roadLimitCandidateCount = 1; }
+            if (roadLimitCandidateCount >= 2) roadLimitShown = now;
+        }
+        String line = "shown=" + roadLimitShown + " read=" + now + " reason=" + (l == null ? "error" : l.reason)
+                + (l != null && !Double.isNaN(l.distanceM) ? " d=" + (int) l.distanceM : "")
+                + " n=" + (l == null ? 0 : l.candidates);
+        String key = roadLimitShown + "/" + now + "/" + (l == null ? "error" : l.reason);
+        if (!key.equals(roadLimitLogged) || roadLimitLogMs < 0 || t - roadLimitLogMs >= 5000L) {
+            roadLimitLogged = key;
+            roadLimitLogMs = t;
+            writeDebugLog("ROAD_LIMIT: " + line + " speed=" + speedKmh + " out=" + (CameraFrame.ROAD_LIMIT_OUTPUT ? 1 : 0));
+        }
+        return roadLimitShown;
     }
 
     private CameraFrame.Out lastCameraSent;

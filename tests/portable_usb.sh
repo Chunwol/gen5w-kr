@@ -33,8 +33,11 @@ install)
    grep -qx 'retirement|held' "$ACTIONS/retirement-status" || exit 1
    echo update-retired-and-verified >> "$ACTIONS/log"
  fi
- if [ -f "$ACTIONS/remove-package-fail" ]; then
-   rm -rf "$app"
+ # pm refused the APKs: NEMESIS rolls back by removing the old folder and
+ # its registration (vehicle 2026-12-16); only the first pm line is logged.
+ if [ -f "$ACTIONS/remove-package-fail-always" ] || { [ -f "$ACTIONS/remove-package-fail" ] && [ "$3" = --update ]; }; then
+   rm -rf "$app"; rm -f "$ACTIONS/pkg-list"
+   echo "	pkg: $app/app/gen5w-core.apk"
    echo 'pm install failed'
    exit 1
  fi
@@ -125,6 +128,9 @@ esac
 SH
 chmod +x "$t/test-shell"
 export PATH=$t/bin:$PATH ACTIONS=$t/actions PORTABLE_TEST_NEM=$t/nemesis PORTABLE_TEST_SH=/bin/sh
+printf '#!/bin/sh\necho "12-16 08:52:23.100 W/PackageManager( 512): Package couldn\x27t be installed"\necho "12-16 08:52:23.101 I/Pm      ( 900): Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"\n' > "$t/logcat"
+chmod +x "$t/logcat"
+export PORTABLE_TEST_LOGCAT=$t/logcat
 export PORTABLE_TEST_AM=$t/am PORTABLE_TEST_SETTINGS=$t/settings PORTABLE_TEST_REBOOT=$t/bin/reboot
 new_case() {
     rm -rf "$t/usb" "$t/root"; mkdir -p "$t/usb" "$t/root/data"
@@ -132,7 +138,7 @@ new_case() {
     head -c 4096 /dev/urandom > "$t/usb/gen5w.kr.portable.zip"
     cp "$t/usb/gen5w.kr.portable.zip" "$ACTIONS/expected.zip"
     printf '%s\r\n' "$(md5sum "$t/usb/gen5w.kr.portable.zip" | cut -d' ' -f1)" > "$t/usb/gen5w.kr.portable.zip.md5"
-    rm -f "$ACTIONS/ap-puts" "$ACTIONS/ap-sticky" "$ACTIONS/wifi" "$ACTIONS/log" "$ACTIONS/refuse" "$ACTIONS/pkg-list" "$ACTIONS/ap" "$ACTIONS/toast" "$ACTIONS/ap-fail" "$ACTIONS/new-hook-fail" "$ACTIONS/inplace-hook-fail" "$ACTIONS/remove-package-fail" "$ACTIONS/retirement-held" "$ACTIONS/retire-fail" "$ACTIONS/new-package" "$ACTIONS/migration-ready" "$ACTIONS/migration-fail" "$ACTIONS/expect-retirement" "$ACTIONS/retirement-status" "$ACTIONS/legacy-no-handoff" "$ACTIONS/legacy-disabled"
+    rm -f "$ACTIONS/ap-puts" "$ACTIONS/ap-sticky" "$ACTIONS/wifi" "$ACTIONS/log" "$ACTIONS/refuse" "$ACTIONS/pkg-list" "$ACTIONS/ap" "$ACTIONS/toast" "$ACTIONS/ap-fail" "$ACTIONS/new-hook-fail" "$ACTIONS/inplace-hook-fail" "$ACTIONS/remove-package-fail" "$ACTIONS/remove-package-fail-always" "$ACTIONS/retirement-held" "$ACTIONS/retire-fail" "$ACTIONS/new-package" "$ACTIONS/migration-ready" "$ACTIONS/migration-fail" "$ACTIONS/expect-retirement" "$ACTIONS/retirement-status" "$ACTIONS/legacy-no-handoff" "$ACTIONS/legacy-disabled"
 export PORTABLE_TEST_ROOT=$t/root
 }
 run() { mksh "$t/usb/NEMESIS.sh"; }
@@ -156,7 +162,8 @@ echo 'PASS verified ZIP staged, NEMESIS install, staged copy removed, status/bas
 
 # The larger dongle payload must be refused before any change when /data is short.
 fake_df() { printf '#!/bin/sh\necho "Filesystem Size Used Free Blksize"\necho "/data 1.9G 1.8G %s 4096"\n' "$1" > "$t/df-fake"; chmod +x "$t/df-fake"; }
-for free in 63.9M 512.0K; do
+# 1.9G /data: Android's low threshold is 194 MB, plus 64 MB peak staging (fresh install).
+for free in 257M 63.9M 512.0K; do
     new_case; fake_df "$free"
     if PORTABLE_TEST_DF=$t/df-fake run; then echo "FAIL installed with $free free on /data"; exit 1; fi
     [ "$(result)" = '결과: refused' ] || { echo "FAIL $free was not refused"; exit 1; }
@@ -164,7 +171,7 @@ for free in 63.9M 512.0K; do
     [ ! -e "$t/root/data/gen5w.kr.portable.zip" ]
     if grep -q '^install ' "$ACTIONS/log" 2>/dev/null; then echo "FAIL install ran with $free free"; exit 1; fi
 done
-for free in 64.0M 1.9G; do
+for free in 258M 1.9G; do
     new_case; fake_df "$free"
     PORTABLE_TEST_DF=$t/df-fake run
     [ "$(result)" = '결과: ok' ] || { echo "FAIL $free free was refused"; exit 1; }
@@ -173,7 +180,22 @@ new_case; printf '#!/bin/sh\necho "/data ? ? unknown 4096"\n' > "$t/df-fake"
 PORTABLE_TEST_DF=$t/df-fake run
 [ "$(result)" = '결과: ok' ] || { echo 'FAIL unreadable df blocked the install'; exit 1; }
 grep -q 'data free MB: unknown' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
-echo 'PASS short /data refused before any change; unreadable df left to later checks'
+# Leftover whole-package copies of failed updates are reclaimed first.
+new_case; mkdir -p "$t/root/data/gen5w-portable-update-backup.123/package" "$t/root/data/local/gen5w-portable/retired/old" "$t/root/data/local/gen5w-portable/retired/new"
+touch -d '2026-12-01' "$t/root/data/local/gen5w-portable/retired/old"
+printf '#!/bin/sh\nif [ -e "%s" ]; then f=240M; else f=300M; fi\necho "/data 1.9G 1.6G $f 4096"\n' "$t/root/data/gen5w-portable-update-backup.123" > "$t/df-fake"; chmod +x "$t/df-fake"
+PORTABLE_TEST_DF=$t/df-fake run
+[ "$(result)" = '결과: ok' ] || { echo 'FAIL reclaim did not admit the install'; cat "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"; exit 1; }
+[ ! -e "$t/root/data/gen5w-portable-update-backup.123" ]
+[ -d "$t/root/data/local/gen5w-portable/retired/new" ] && [ ! -e "$t/root/data/local/gen5w-portable/retired/old" ]
+grep -q 'android-low MB: 194 (need 258)' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
+grep -q '== after-reclaim' "$t/usb/GEN5W-PORTABLE-REPORT/space.txt"
+# The driver's explicit override still installs on a short /data.
+new_case; fake_df 100M; : > "$t/usb/GEN5W-IGNORE-SPACE"
+PORTABLE_TEST_DF=$t/df-fake run
+[ "$(result)" = '결과: ok' ] || { echo 'FAIL GEN5W-IGNORE-SPACE did not override'; exit 1; }
+grep -q 'GEN5W-IGNORE-SPACE: continuing' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
+echo 'PASS short /data refused before any change; Android low threshold counted; own leftovers reclaimed; unreadable df left to later checks'
 
 # A hung system_server (am never returns) must not stall the installer.
 new_case
@@ -316,13 +338,23 @@ retire_line=$(grep -n '^update-retire$' "$ACTIONS/log" | head -n 1 | cut -d: -f1
 ! grep -q 'zygote' "$ACTIONS/toast"
 
 new_case; old_package; touch "$ACTIONS/remove-package-fail"; export PORTABLE_TEST_SH=$t/test-shell
+run || { echo 'FAIL same-run fresh retry did not finish the install'; cat "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"; exit 1; }
+[ "$(result)" = '결과: ok' ]
+grep -q 'retrying as a fresh install' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
+grep -q 'pm reason: .*INSTALL_FAILED_INSUFFICIENT_STORAGE' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
+grep -q 'Package couldn' "$t/usb/GEN5W-PORTABLE-REPORT/nemesis-logcat.txt"
+[ "$(grep -c '^install ' "$ACTIONS/log")" = 2 ]
+[ -z "$(find "$t/root/data" -maxdepth 1 -name 'gen5w-portable-update-backup.*' -print)" ]
+[ "$(grep -c '^reboot$' "$ACTIONS/log")" = 1 ]
+new_case; old_package; touch "$ACTIONS/remove-package-fail-always"; export PORTABLE_TEST_SH=$t/test-shell
 if run; then echo 'FAIL hid install failure after package deletion'; exit 1; fi
 [ "$(result)" = '결과: failed' ]
-grep -qx update-restore "$ACTIONS/log"
-grep -q 'old-hook' "$app/package-preun.sh"
-[ ! -f "$ACTIONS/retirement-held" ]
+grep -q '설치되지 않은 상태' "$t/usb/GEN5W-PORTABLE-REPORT/RESULT.txt"
+! grep -q '복원하지 못했습니다' "$t/usb/GEN5W-PORTABLE-REPORT/RESULT.txt"
+grep -q '== fresh-retry' "$t/usb/GEN5W-PORTABLE-REPORT/nemesis-logcat.txt"
+[ ! -e "$t/root/data/gen5w.kr.portable.zip" ]
 ! grep -q '^reboot$' "$ACTIONS/log"
-echo 'PASS failed APK install restores the deleted package tree and held view'
+echo 'PASS pm refusal after NEMESIS removed the package: logcat saved, fresh retry in the same run, honest result'
 
 new_case; old_package; touch "$ACTIONS/expect-retirement"; export PORTABLE_TEST_SH=$t/test-shell
 touch "$ACTIONS/retire-fail"

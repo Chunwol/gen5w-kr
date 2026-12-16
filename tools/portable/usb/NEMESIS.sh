@@ -21,14 +21,14 @@ LOCAL_REPORT=$ROOT/data/local/tmp/gen5w-usb-report
 [ ! -L "$REPORT" ] || exit 1
 mkdir -p "$REPORT" 2>/dev/null || :
 if [ -d "$REPORT" ] && [ ! -L "$REPORT" ]; then
-    for file in LOG.txt RESULT.txt nemesis-install.txt status.txt baseline.txt status-before.txt nemesis-uninstall.txt nemesis-install-2.txt update-retire.txt legacy-disable.txt; do
+    for file in LOG.txt RESULT.txt nemesis-install.txt status.txt baseline.txt status-before.txt nemesis-uninstall.txt nemesis-install-2.txt update-retire.txt legacy-disable.txt space.txt nemesis-logcat.txt; do
         [ ! -L "$REPORT/$file" ] || exit 1
     done
 fi
 p_rep=$LOCAL_REPORT
 while [ "$p_rep" != / ] && [ -n "$p_rep" ]; do [ ! -L "$p_rep" ] || exit 1; p_rep=${p_rep%/*}; [ -n "$p_rep" ] || p_rep=/; done
 mkdir -p "$LOCAL_REPORT" && chmod 700 "$LOCAL_REPORT" || exit 1
-for file in LOG.txt RESULT.txt nemesis-install.txt status.txt baseline.txt status-before.txt nemesis-uninstall.txt nemesis-install-2.txt update-retire.txt legacy-disable.txt; do
+for file in LOG.txt RESULT.txt nemesis-install.txt status.txt baseline.txt status-before.txt nemesis-uninstall.txt nemesis-install-2.txt update-retire.txt legacy-disable.txt space.txt nemesis-logcat.txt; do
     [ ! -L "$LOCAL_REPORT/$file" ] || exit 1
 done
 LOG=$LOCAL_REPORT/LOG.txt
@@ -63,15 +63,9 @@ alert() {
 # both inode ownership and authored bytes before restoring anything.
 transaction=
 update_retired=0
-update_backup=
 legacy_disable_attempted=0
 legacy_disabled=0
 wifi_note=
-discard_update_backup() {
-    [ -n "$update_backup" ] || return 0
-    rm -r "$update_backup" || { say "update backup retained at $update_backup"; return 0; }
-    update_backup=
-}
 restore_update() {
     recovery_state=$ROOT/data/local/gen5w-portable/persistent/recovery
     if [ "$update_retired" != 1 ] &&
@@ -80,42 +74,24 @@ restore_update() {
        [ ! -e "$recovery_state/transaction-needs-recovery" ] && [ ! -L "$recovery_state/transaction-needs-recovery" ]; then
         return 0
     fi
-    if [ -n "$update_backup" ] && [ ! -e "$APP" ] && [ ! -L "$APP" ] &&
-       [ ! -e "$recovery_state/transaction-in-progress" ] && [ ! -L "$recovery_state/transaction-in-progress" ] &&
-       [ ! -e "$recovery_state/transaction-needs-recovery" ] && [ ! -L "$recovery_state/transaction-needs-recovery" ]; then
-        # The manager may remove the old tree before an APK failure. Restore
-        # only the tree we saved and only under its existing registration.
-        "$NEM" pkg-list 2>/dev/null | grep -q '^gen5w\.kr\.portable|' || return 1
-        mv "$update_backup/package" "$APP" || return 1
-        if [ -z "$ROOT" ]; then
-            for spec in 'kr.gen5w.core gen5w-core.apk' 'kr.gen5w.wirelesshost wireless-host.apk'; do
-                set -- $spec
-                installed=$("$PM" path "$1" 2>/dev/null)
-                apk=$APP/app/$2
-                if [ -z "$installed" ]; then
-                    "$PM" install -r "$apk" >> "$LOG" 2>&1 || return 1
-                    installed=$("$PM" path "$1" 2>/dev/null)
-                fi
-                backup_apk_digest=$(digest "$apk") || return 1
-                [ -n "$backup_apk_digest" ] || return 1
-                case "$installed" in
-                    package:/data/app/*.apk)
-                        [ "$(digest "${installed#package:}")" = "$backup_apk_digest" ] || return 1;;
-                    *) return 1;;
-                esac
-            done
-        fi
-        say 'previous package tree recovered after NEMESIS removed it'
-    fi
     if [ -f "$APP/boot.sh" ] && [ ! -L "$APP/boot.sh" ]; then
         "$SH" "$APP/boot.sh" update-restore >> "$LOG" 2>&1 || return 1
         update_retired=0
-        discard_update_backup
         say 'held update view restored after installer failure'
         return 0
     fi
-    say 'update view remains held; restore helper is unavailable'
-    return 1
+    # NEMESIS removed the old package folder. Its held marker belongs to this
+    # boot only; there is no copy to put back (by design since 0.3.152). An
+    # interrupted persistent /system transaction is still a restore failure.
+    for marker in transaction-in-progress transaction-needs-recovery; do
+        if [ -e "$recovery_state/$marker" ] || [ -L "$recovery_state/$marker" ]; then
+            say "old package folder is gone with persistent $marker"
+            return 1
+        fi
+    done
+    say 'old package folder is gone; nothing to restore'
+    update_retired=0
+    return 0
 }
 settle_preun() {
     [ -n "$transaction" ] || return 0
@@ -270,18 +246,24 @@ ap=$( ( "$SH" "$SETTINGS" get global wifi_ap_on 2>/dev/null & reader=$!
         exit "$status" ) ) || ap='(읽기 실패)'
 ap=${ap%$'\r'}
 say "wifi_ap_on=$ap (기록만 합니다. 설치를 막지 않습니다)"
-# The package unpacks to about 24 MB beside its 9 MB staged ZIP. Refuse before any
-# change when /data is short. Toolbox df prints human sizes ("/data 1.9G 46.5M 1.9G
-# 4096"); an unreadable value is logged and left to the copy and install checks.
+# Space. The ZIP is staged (9 MB), NEMESIS unpacks it (24 MB) and copies the
+# package (24 MB) before pm runs. Android 4.4 pm then refuses an APK unless free
+# space stays above the low-storage threshold, 10% of /data capped at 500 MB
+# (INSTALL_FAILED_INSUFFICIENT_STORAGE). Vehicle 2026-12-15/16: free fell 493 ->
+# 230 MB over the updates and pm failed only at 249/272/230 MB, just above that
+# threshold plus the staging, never below 258/279 with the same package
+# (inferred; the pm reason itself was never captured). Toolbox df prints human
+# sizes ("/data 1.9G 46.5M 1.9G 4096").
 NEED_DATA_MB=64
-data_free_mb() {
-    local filesystem size used free extra whole tenth
+data_mb() {
+    local filesystem size used free extra value whole tenth
     "${PORTABLE_TEST_DF:-df}" /data 2>/dev/null | while IFS=' ' read -r filesystem size used free extra; do
         [ "$filesystem" = /data ] || continue
-        whole=${free%?}; tenth=0
+        case "$1" in size) value=$size;; *) value=$free;; esac
+        whole=${value%?}; tenth=0
         case "$whole" in *.*) tenth=${whole#*.}; whole=${whole%%.*};; esac
         case "$whole:$tenth" in :*|*:|*[!0-9:]*) exit 1;; esac
-        case "$free" in
+        case "$value" in
         *G) print -r -- "$((whole * 1024 + ${tenth%"${tenth#?}"} * 102))";;
         *M) print -r -- "$whole";;
         *K) print -r -- "$((whole / 1024))";;
@@ -290,10 +272,66 @@ data_free_mb() {
         exit 0
     done
 }
-data_free=$(data_free_mb) || data_free=
-say "data free MB: ${data_free:-unknown} (need $NEED_DATA_MB)"
+# Where /data went, for the report: our own state and NEMESIS' trees.
+space_report() {
+    {
+        print -r -- "== $1"
+        "${PORTABLE_TEST_DF:-df}" /data 2>&1
+        for dir in "$ROOT"/data/local/gen5w-portable "$ROOT"/data/local/gen5w-portable/* "$ROOT"/data/local/gen5w-portable/retired/* \
+                   "$ROOT"/data/nemesis/apps/* "$ROOT"/data/nemesis/logs "$ROOT"/data/nemesis/gen5wkr.logs "$ROOT"/data/nemesis/update \
+                   "$ROOT"/data/local/tmp/nemesis "$ROOT"/data/gen5w-portable-update-backup.* "$ROOT"/data/dalvik-cache "$ROOT"/data/app; do
+            [ -e "$dir" ] || continue
+            du -sk "$dir" 2>/dev/null || print -r -- "? $dir"
+        done
+    } >> "$LOCAL_REPORT/space.txt" 2>&1
+    mirror_report space.txt
+}
+# Only what this installer and earlier failed runs of it left behind, never
+# live state: whole-package copies of failed updates (24 MB each, kept by
+# 0.3.151 and older) and NEMESIS' unpacked copy of this package from an
+# aborted install. Earlier state-reset generations are trimmed to the newest.
+reclaim_space() {
+    local entry kept=0
+    for entry in "$ROOT"/data/gen5w-portable-update-backup.*; do
+        [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+        rm -r "$entry" && say "reclaimed failed-update copy ${entry##*/}" || say "could not remove ${entry##*/}"
+    done
+    entry=$ROOT/data/local/tmp/nemesis/stage/gen5w.kr.portable
+    if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+        rm -r "$entry" && say 'reclaimed leftover NEMESIS stage of this package' || say 'could not remove leftover NEMESIS stage'
+    fi
+    entry=$ROOT/data/local/gen5w-portable/retired
+    if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+        for entry in $(ls -1dt "$entry"/* 2>/dev/null); do
+            [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+            kept=$((kept + 1)); [ "$kept" -gt 1 ] || continue
+            rm -r "$entry" && say "reclaimed old retired state ${entry##*/}" || say "could not remove ${entry##*/}"
+        done
+    fi
+    sync
+}
+: > "$LOCAL_REPORT/space.txt" 2>/dev/null
+space_report before
+data_size=$(data_mb size) || data_size=
+data_free=$(data_mb free) || data_free=
+low_mb=
+if [ -n "$data_size" ]; then
+    # Peak before pm: ZIP + NEMESIS stage + new folder (57 MB) for a fresh
+    # install; an update first removes the old folder (about 33 MB).
+    low_mb=$((data_size / 10)); [ "$low_mb" -le 500 ] || low_mb=500
+    if [ "$update" = 1 ]; then NEED_DATA_MB=$((low_mb + 40)); else NEED_DATA_MB=$((low_mb + 64)); fi
+fi
+say "data free MB: ${data_free:-unknown} size MB: ${data_size:-unknown} android-low MB: ${low_mb:-unknown} (need $NEED_DATA_MB)"
 if [ -n "$data_free" ] && [ "$data_free" -lt "$NEED_DATA_MB" ]; then
-    finish refused "/data 여유 공간이 ${data_free}MB입니다. ${NEED_DATA_MB}MB 이상 필요합니다. 설치하지 않았고 바뀐 것은 없습니다."
+    reclaim_space
+    space_report after-reclaim
+    data_free=$(data_mb free) || data_free=
+    say "data free MB after reclaim: ${data_free:-unknown} (need $NEED_DATA_MB)"
+fi
+if [ -n "$data_free" ] && [ "$data_free" -lt "$NEED_DATA_MB" ] && [ -f GEN5W-IGNORE-SPACE ] && [ ! -L GEN5W-IGNORE-SPACE ]; then
+    say "GEN5W-IGNORE-SPACE: continuing with ${data_free} MB free (need $NEED_DATA_MB)"
+elif [ -n "$data_free" ] && [ "$data_free" -lt "$NEED_DATA_MB" ]; then
+    finish refused "/data 여유 공간이 ${data_free}MB입니다. 안드로이드 설치 하한(${low_mb:-?}MB)을 포함해 ${NEED_DATA_MB}MB 이상 필요합니다. 설치하지 않았고 범용판 상태는 바뀌지 않았습니다. 보고서(space.txt)를 PC로 가져오세요. 그래도 시도하려면 USB에 빈 파일 GEN5W-IGNORE-SPACE를 만드세요."
 fi
 # Stage under the fixed name the package documentation uses.
 if [ -e "$STAGE" ] || [ -L "$STAGE" ]; then
@@ -324,17 +362,9 @@ persistent_inplace_ready() {
 }
 if [ "$update" = 1 ]; then
     if grep -qx 'enabled|1' "$LOCAL_REPORT/status-before.txt"; then
-        # Save before retiring or publishing a neutral preuninstall hook.
-        backup=$ROOT/data/gen5w-portable-update-backup.$$
-        [ ! -L "$APP" ] && [ ! -e "$backup" ] && [ ! -L "$backup" ] && mkdir "$backup" ||
-            finish refused '실패 복구용 패키지 폴더를 준비하지 못했습니다.'
-        old_boot_digest=$(digest "$APP/boot.sh") || old_boot_digest=
-        if [ -z "$old_boot_digest" ] || ! cp -pR "$APP" "$backup/package" ||
-           [ "$old_boot_digest" != "$(digest "$backup/package/boot.sh")" ]; then
-            rm -r "$backup"
-            finish refused '이전 패키지 복구 사본을 검증하지 못했습니다.'
-        fi
-        update_backup=$backup
+        # No whole-package copy is kept for a rollback any more: it cost 24 MB of
+        # /data right when pm needs the space, and a failed update now retries
+        # as a fresh install in the same run instead (2026-12-16).
         "$SH" "$APP/boot.sh" update-retire > "$LOCAL_REPORT/update-retire.txt" 2>&1
         retire_rc=$?
         mirror_report update-retire.txt
@@ -427,6 +457,45 @@ else
 fi
 mirror_report nemesis-install.txt
 say "nemesis install rc=$rc"
+# NEMESIS logs only the first line pm prints ("pkg: <path>"); the reason
+# (Failure [INSTALL_FAILED_...]) and PackageManagerService's own lines go to
+# the system log buffer. Save that whole tail at once, before it rotates.
+LOGCAT=${PORTABLE_TEST_LOGCAT:-/system/bin/logcat}
+capture_failure() {
+    local tag=$1
+    {
+        print -r -- "== $tag rc=$rc"
+        if [ -x "$LOGCAT" ]; then
+            "$LOGCAT" -d -v time -b main -b system 2>&1 | tail -n 3000
+        else
+            print -r -- 'logcat unavailable'
+        fi
+        if [ -z "$ROOT" ]; then
+            for package in kr.gen5w.core kr.gen5w.wirelesshost; do
+                print -r -- "pm path $package: $("$PM" path "$package" 2>&1)"
+            done
+        fi
+    } >> "$LOCAL_REPORT/nemesis-logcat.txt" 2>&1
+    mirror_report nemesis-logcat.txt
+    grep -E 'INSTALL_FAILED_|Failure \[|[Ii]nsufficient|[Nn]o space|DexOpt.*(fail|error)|installd.*(fail|error)' \
+        "$LOCAL_REPORT/nemesis-logcat.txt" 2>/dev/null | tail -n 20 | while IFS= read -r line; do say "pm reason: $line"; done
+    space_report "$tag"
+}
+registered() { "$NEM" pkg-list 2>/dev/null | grep -q '^gen5w\.kr\.portable|'; }
+# A fresh install in this same run, after NEMESIS removed the old package and
+# its registration. The old package's update hold (same boot) is then
+# continued by the new package only through this one-boot marker.
+RETRY_MARKER=$ROOT/data/local/gen5w-portable/boot/update-retry
+fresh_install() {
+    local out=$1 boot
+    boot=$(cat "${PORTABLE_TEST_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null)
+    if [ "$update_retired" = 1 ] && [ -n "$boot" ] && [ -d "${RETRY_MARKER%/*}" ] && [ ! -L "${RETRY_MARKER%/*}" ] && [ ! -L "$RETRY_MARKER" ]; then
+        print -r -- "$boot" > "$RETRY_MARKER" || say 'could not record the same-run retry'
+    fi
+    (umask 022; exec "$NEM" install "$STAGE") > "$LOCAL_REPORT/$out" 2>&1; rc=$?
+    rm -f "$RETRY_MARKER"
+    mirror_report "$out"
+}
 if [ "$rc" = 5 ] && [ "$update" = 1 ] && grep -q 'old version could not be removed' "$LOCAL_REPORT/nemesis-install.txt"; then
     # Never armed in this or a later boot (checked above): remove it plainly and
     # install fresh. Uninstall does not depend on the old hook succeeding.
@@ -435,18 +504,25 @@ if [ "$rc" = 5 ] && [ "$update" = 1 ] && grep -q 'old version could not be remov
     mirror_report nemesis-uninstall.txt
     say "nemesis uninstall rc=$urc"
     if [ "$urc" = 0 ] && [ ! -e "$APP" ]; then
-        (umask 022; exec "$NEM" install "$STAGE") > "$LOCAL_REPORT/nemesis-install-2.txt" 2>&1; rc=$?
-        mirror_report nemesis-install-2.txt
+        fresh_install nemesis-install-2.txt
         say "nemesis fresh install rc=$rc"
+    fi
+elif [ "$rc" != 0 ]; then
+    capture_failure first-install
+    # An update whose APKs pm refused: NEMESIS rolled back by removing the old
+    # folder and the registration too (vehicle 2026-12-15/16), so the old
+    # package cannot be put back. Install once more as a fresh package with
+    # the same staged ZIP rather than leave the car without one.
+    if [ "$update" = 1 ] && [ ! -e "$APP" ] && [ ! -L "$APP" ] && ! registered; then
+        alert '설치가 한 번 실패해 새로 한 번 더 설치합니다. USB를 빼지 마세요.'
+        say 'old package and registration removed by NEMESIS; retrying as a fresh install'
+        fresh_install nemesis-install-2.txt
+        say "nemesis fresh install rc=$rc"
+        [ "$rc" = 0 ] || capture_failure fresh-retry
     fi
 fi
 rm -f "$STAGE"; sync
 if [ "$rc" != 0 ]; then
-    if [ -z "$ROOT" ] && [ -x /system/bin/logcat ]; then
-        /system/bin/logcat -d -t 250 -s PackageManager PackageInstaller 2>/dev/null |
-            grep -E 'kr\.gen5w\.(core|wirelesshost)|gen5w-core\.apk|wireless-host\.apk|INSTALL_FAILED_' |
-            tail -n 25 | while IFS= read -r line; do say "package manager: $line"; done
-    fi
     # NEMESIS keeps the package registered when only its postinstall hook fails.
     if [ -f "$APP/NEMESIS.data" ]; then
         "$SH" "$APP/boot.sh" status > "$LOCAL_REPORT/status.txt" 2>&1 || {
@@ -458,7 +534,7 @@ if [ "$rc" != 0 ]; then
             finish failed "설치 마무리가 실패했는데(rc=$rc) 자동 적용이 켜져 있습니다. 재시동하지 말고 보고서를 PC로 가져오세요."
         finish failed "범용판 등록이 남아 있지만 자동 적용은 켜지지 않았습니다(rc=$rc). 설치 상태를 확인해야 합니다. 보고서를 PC로 가져오세요."
     fi
-    finish failed "NEMESIS 설치가 거부/실패했습니다(rc=$rc). 설치 상태를 확인해야 합니다. 보고서를 PC로 가져오세요."
+    finish failed "NEMESIS 설치가 거부/실패했습니다(rc=$rc). 범용판은 설치되지 않은 상태입니다. 시동을 껐다 켠 뒤 다시 꽂으면 새로 설치합니다. 보고서(LOG.txt, nemesis-logcat.txt, space.txt)를 PC로 가져오세요."
 fi
 "$SH" "$APP/persistent-start.sh" verify > "$LOCAL_REPORT/status.txt" 2>&1 || {
     mirror_report status.txt
@@ -466,7 +542,6 @@ fi
 }
 mirror_report status.txt
 update_retired=0
-discard_update_backup
 # Which Wi-Fi the package chose (wifi-backend.sh, during the install).
 wifi=; IFS= read -r wifi < "$ROOT/data/local/gen5w-portable/wifi-backend" 2>/dev/null
 wifi_why=; IFS= read -r wifi_why < "$ROOT/data/local/gen5w-portable/wifi-backend-why" 2>/dev/null

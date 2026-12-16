@@ -95,8 +95,16 @@ done
 # anything else must be inactive and is retired by state-reset.sh.
 retirement=$(op retirement) || fail 'existing update-handoff state is unreadable'
 case "$retirement" in held|none|stale) :;; *) fail 'existing update-handoff state is unreadable';; esac
+if [ "$retirement" = held ] && [ "$own_update" = 0 ]; then
+    # The USB installer's same-run fresh retry after NEMESIS removed the old
+    # package and its registration: it records this boot's id just for it.
+    retry=${PORTABLE_TEST_ROOT:-}/data/local/gen5w-portable/boot/update-retry
+    [ -f "$retry" ] && [ ! -L "$retry" ] && IFS= read -r retry_boot < "$retry" &&
+        [ -n "$retry_boot" ] && [ "$retry_boot" = "$(cat "${PORTABLE_TEST_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}")" ] ||
+        fail 'update handoff recorded without an installed package'
+    echo 'portable install: continuing the update handoff of this boot after the old package was removed'
+fi
 if [ "$retirement" = held ]; then
-    [ "$own_update" = 1 ] || fail 'update handoff recorded without an installed package'
     overlay_state=$(op overlay-state) || fail 'existing overlay state is unreadable'
     case "$overlay_state" in retired-pending|disabled|expired|prepared|retired) :;; *) fail 'existing overlays are not held or inactive';; esac
 else

@@ -162,6 +162,14 @@ public final class StockTurnTest {
         check("left fork, map main exit -6 keeps the fork", !StockTurn.forkSideAgrees(36, -6));
         check("left fork, map main exit +8 keeps the fork", !StockTurn.forkSideAgrees(36, 8));
         check("left fork, map main exit -87 may upgrade", StockTurn.forkSideAgrees(36, -87));
+        // Car 2026-12-11 16:07 / 2026-12-13 08:19: keep-left into an underpass, map = straight route + right branch.
+        check("left fork, map straight exit with a right branch draws the map junction", StockTurn.forkSideAgrees(36, 0x3, 0));
+        check("left fork, map exit -2 with a right branch draws the map junction", StockTurn.forkSideAgrees(36, 0x3, -2));
+        check("right fork, map straight exit with a left branch draws the map junction", StockTurn.forkSideAgrees(12, 0x4001, 0));
+        // 2026-12-10 09:52: both branches within 12 degrees quantise to one spoke; the phone's Y stays.
+        check("right fork, both branches straight keeps the fork", !StockTurn.forkSideAgrees(12, 0x1, 8));
+        check("left fork, the only other branch also on the left keeps the fork", !StockTurn.forkSideAgrees(36, 0x4001, 0));
+        check("right fork, map straight exit with only a right branch keeps the fork", !StockTurn.forkSideAgrees(12, 0x3, 0));
         // Tunnel text never becomes the underpass glyph 0x5b (stock: 0x5b -> 0x2e underpass) and never a synthesized
         // 0xb0: 0xb0 is the stock FERRY glyph (0.3.123-0.3.126 drew it for tunnels and the car showed a boat).
         Maneuver tunnel = new Maneuver(); tunnel.type = 3; tunnel.drivingSide = 0; tunnel.junctionType = 0; tunnel.afterRoad = "남산1호터널";

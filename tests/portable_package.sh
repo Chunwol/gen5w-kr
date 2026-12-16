@@ -75,6 +75,15 @@ rm -f "$ACTIONS/reset-fail" "$ACTIONS/log"; echo held > "$ACTIONS/retirement"; e
 run; [ ! -f "$ACTIONS/log" ] || ! grep -q state-reset "$ACTIONS/log"
 : > "$ACTIONS/packages"
 if run >/dev/null 2>&1; then echo 'FAIL accepted a handoff without an installed package'; exit 1; fi
+# The USB installer's same-run fresh retry (NEMESIS removed the old package
+# and its registration) continues the handoff only with this boot's marker.
+rr=$t/retry-root; mkdir -p "$rr/data/local/gen5w-portable/boot"; echo this-boot > "$t/retry-boot"
+echo other-boot > "$rr/data/local/gen5w-portable/boot/update-retry"
+if PORTABLE_TEST_ROOT=$rr PORTABLE_TEST_BOOT_ID_FILE=$t/retry-boot run >/dev/null 2>&1; then echo 'FAIL accepted a retry marker from another boot'; exit 1; fi
+echo this-boot > "$rr/data/local/gen5w-portable/boot/update-retry"
+out=$(PORTABLE_TEST_ROOT=$rr PORTABLE_TEST_BOOT_ID_FILE=$t/retry-boot run); case "$out" in *'continuing the update handoff'*) :;; *) echo 'FAIL same-boot retry marker was not honoured'; exit 1;; esac
+[ ! -f "$ACTIONS/log" ] || ! grep -q state-reset "$ACTIONS/log"
+echo 'PASS same-boot retry marker continues a handoff after NEMESIS removed the package'
 echo none > "$ACTIONS/retirement"; rm -f "$ACTIONS/log"
 r=$t/root; stage=$r/data/local/tmp/nemesis/stage/gen5w.kr.portable
 mkdir -p "$stage/bin" "$r/data/local/gen5w-portable/boot"

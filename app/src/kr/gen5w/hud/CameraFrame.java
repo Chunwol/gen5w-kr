@@ -74,6 +74,26 @@ public final class CameraFrame {
     public static final int MAX_START_DISTANCE_M = 830;
 
     /**
+     * Whether the posted limit of the current road (stock ADAS layer, HafAdasSpeedReader) is written into the trap
+     * frame while no camera is shown. Off: on the Korean build the stock engine sends no trap frame for an ordinary
+     * road limit (SpeedLimit::GetItem = CInformation::GetItem 0x2781878 only yields a section-end camera's value;
+     * GetSpeedLimitInfo 0x2292f4a can only produce speedInfoType 0/9-14, and no 9-14 appears in two car log sets).
+     * The speedInfoType 1 frames with limit 60/70/80 seen on the car are fixed cameras, so {@link #road} would make
+     * the HUD draw a camera (.build/task152-road-limit-trap.md). The limit is only logged (ROAD_LIMIT) until a stock
+     * display channel for it is established.
+     */
+    public static final boolean ROAD_LIMIT_OUTPUT = false;
+
+    /**
+     * Trap values for the posted limit of the road being driven (no camera). Null while
+     * {@link #ROAD_LIMIT_OUTPUT} is off or the limit is not a posted value.
+     */
+    public static Out road(int limitKmh, int speedKmh) {
+        if (!ROAD_LIMIT_OUTPUT || limitKmh < 30 || limitKmh > 120) return null;
+        return new Out(1, 1, limitKmh, speedKmh > limitKmh ? 1 : 0);
+    }
+
+    /**
      * @param speedKmh current vehicle speed in km/h, or &lt; 0 when unknown (then no overspeed alarm)
      * @return frame values, or null when this camera is not shown or it is farther than the stock start distance
      */

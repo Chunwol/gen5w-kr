@@ -147,13 +147,13 @@ public class AdapterTest {
   com.hkmc.cluster.NavigationCluster.NaviTbtTrapInfo trap=new com.hkmc.cluster.NavigationCluster.NaviTbtTrapInfo();
   trap.barGraphLevel=0; trap.speedLimit=13; trap.fixedSpeed=80;
   Hook.call("updateTBTTrapInfoNew",nc,trap);
-  check(nc.trapCalls==1&&nc.lastTrapBar==70&&nc.lastTrapSpeedLimit==13,"trap changes only bar and preserves speed limit");
+  check(nc.trapCalls==1&&nc.lastTrapBar==70&&nc.lastTrapSpeedLimit==0,"phone guidance sets its bar and blanks the stock route speed limit (0.3.147 map-owned warnings)");
   check(trap.barGraphLevel==0,"original NaviTbtTrapInfo is not mutated");
   java.lang.reflect.Method awaitResend=NaviAdapters.class.getDeclaredMethod("awaitTrapResendForTest");
   awaitResend.setAccessible(true);
   trapOn.tsExtra=34001L; trapOn.barExtra=40; c.registeredReceiver.onReceive(c,trapOn);
   awaitResend.invoke(null);
-  check(nc.trapCalls==2&&nc.lastTrapBar==40&&nc.lastTrapSpeedLimit==13,"bar change resends last stock trap asynchronously");
+  check(nc.trapCalls==2&&nc.lastTrapBar==40&&nc.lastTrapSpeedLimit==0,"bar change resends last stock trap asynchronously, still map-owned");
   android.os.SystemClock.nowMs=40000L;
   trap.barGraphLevel=0;
   Hook.call("updateTBTTrapInfoNew",nc,trap);
@@ -162,7 +162,7 @@ public class AdapterTest {
   awaitResend.invoke(null);
   trap.barGraphLevel=5;
   Hook.call("updateTBTTrapInfoNew",nc,trap);
-  check(nc.trapCalls==4&&nc.lastTrapBar==5,"guidance end restores stock trap bar");
+  check(nc.trapCalls==5&&nc.lastTrapBar==5,"guidance end resends the latest stock frame once (0.3.147), then stock passes unchanged");
   return;
  }
  if(mode.equals("reconnect")) {

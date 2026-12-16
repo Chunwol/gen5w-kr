@@ -255,6 +255,39 @@ public final class StockTurn {
         return true;
     }
 
+    /**
+     * Same question with the map's whole junction: the phone's keep side also agrees when the map shows another
+     * branch on the opposite side of the route exit. Car logs 2026-12-11 16:07 (장곡지하차도) and 2026-12-13 08:19
+     * (신길지하차도): a keep-left into an underpass, map mask 0x3 = route straight (bit 0) plus a branch at 12..34
+     * degrees right (bit 1). The exit itself is straight, so the lean test above kept the generic Y and the HUD drew a
+     * fork where the road actually continues straight past a right-hand exit. Both branches quantised to the same
+     * spoke (2026-12-10 09:52, mask 0x1) still keep the fork.
+     * @param mask map side-street mask (SetSideStreetBit) including the route exit
+     */
+    public static boolean forkSideAgrees(int baseDirection, int mask, int mainExitAngleDeg) {
+        if (forkSideAgrees(baseDirection, mainExitAngleDeg)) return true;
+        boolean right = baseDirection > 0 && baseDirection < 24;
+        boolean left = baseDirection > 24 && baseDirection < 48;
+        if (!right && !left) return true;
+        int mainBit = spokeBit(mainExitAngleDeg, true);
+        if (mainBit == 0) return false;
+        int mainPos = spokePosition(mainBit);
+        int others = mask & 0x7fff & ~mainBit;
+        for (int bit = 0; bit < 15; bit++) {
+            if ((others & (1 << bit)) == 0) continue;
+            int pos = spokePosition(1 << bit);
+            if (left ? pos > mainPos : pos < mainPos) return true;
+        }
+        return false;
+    }
+
+    /** Signed spoke order, clockwise from straight: bit 0 = 0, bits 1..7 = right (+1..+7), bits 8..14 = left (-7..-1). */
+    private static int spokePosition(int bit) {
+        int index = Integer.numberOfTrailingZeros(bit);
+        if (index == 0) return 0;
+        return index <= 7 ? index : index - 15;
+    }
+
     /** Safe fallback when the phone omitted junction angles. */
     public static int maskForIcon(int icon) {
         switch (icon) {
