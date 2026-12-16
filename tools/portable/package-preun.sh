@@ -9,7 +9,9 @@ if [ -z "${PORTABLE_TEST_ROOT:-}" ] && [ "$(getprop persist.sys.key.custom 2>/de
     prev_star=
     [ -f /data/nemesis/gen5wkr.star-key.prev ] && [ ! -L /data/nemesis/gen5wkr.star-key.prev ] && IFS= read -r prev_star < /data/nemesis/gen5wkr.star-key.prev 2>/dev/null || :
     [ -n "$prev_star" ] && [ "$prev_star" != "kr.gen5w.action.STAR_SHORTCUT" ] || prev_star=com.mobis.intent.action.CUSTOM_SHORTCUT
-    /system/bin/setprop persist.sys.key.custom "$prev_star" >/dev/null 2>&1 || :
+    # Stock setter also rewrites the per-user backup that restoreCustomKeyCode() replays at boot.
+    "$BASE/bin/dex-patch" supervise 8 /system/bin/true /system/bin/service call com.hkmc.micom.mode 37 s16 "$prev_star" >/dev/null 2>&1 || :
+    [ "$(getprop persist.sys.key.custom 2>/dev/null)" = "$prev_star" ] || /system/bin/setprop persist.sys.key.custom "$prev_star" >/dev/null 2>&1 || :
 fi
 rm -f /data/nemesis/gen5wkr.star-key /data/nemesis/gen5wkr.star-key.prev 2>/dev/null || :
 # Restore only our owned network-ADB values before disabling startup.

@@ -106,6 +106,10 @@ op() {
         "$HELPER" supervise 10 /system/bin/true /system/bin/sh /system/bin/am broadcast -a "$2" --ez status "$3" &&
         "$HELPER" supervise 10 /system/bin/true /system/bin/sh /system/bin/am broadcast -a com_phoneprojection_status_change;;
     set-prop) [ -z "$ROOT" ] && "$HELPER" supervise 5 /system/bin/true /system/bin/setprop "$2" "$3" >/dev/null 2>&1 || :;;
+    # Stock IModeManager.setCustomKey (transaction 37, ModeKeyDispatcher.setCustomKey): sets the
+    # property AND /oem_data/mode/<user>_persist.sys.key.custom, which restoreCustomKeyCode()
+    # re-applies at every systemReady/user change. setprop alone is reverted on the next boot.
+    set-custom-key) [ -z "$ROOT" ] && "$HELPER" supervise 8 /system/bin/true /system/bin/service call com.hkmc.micom.mode 37 s16 "$2" >/dev/null 2>&1;;
     disable) /system/bin/sh "$2" disable;;
     sync) sync;;
     *) return 1;;
@@ -508,6 +512,13 @@ apply_requests() {
     handle_request
     rm -f "$UI_DIR/request.copy"
 }
+star_apply() { # action: stock setter first (survives reboot), plain setprop only as a fallback
+    op set-custom-key "$1" || :
+    if [ "$(op get persist.sys.key.custom 2>/dev/null)" = "$1" ]; then note "star key -> $1 (stock)"; return 0; fi
+    op set-prop persist.sys.key.custom "$1" || :
+    if [ "$(op get persist.sys.key.custom 2>/dev/null)" = "$1" ]; then note "star key -> $1 (setprop only: reverts at next boot)"
+    else note "FAIL star key -> $1"; fi
+}
 set_off_marker() { # marker_path state(on|off)
     local marker=$1 state=$2
     plain "$marker" && [ ! -L "$marker" ] && { [ ! -e "$marker" ] || [ -f "$marker" ]; } || return 0
@@ -596,12 +607,12 @@ handle_request() {
                 print -r -- "$cur" > "$STAR_KEY_PREV" 2>/dev/null && chmod 644 "$STAR_KEY_PREV" 2>/dev/null || :
             fi
             : > "$STAR_KEY" 2>/dev/null && chmod 644 "$STAR_KEY" 2>/dev/null || :
-            op set-prop persist.sys.key.custom "$STAR_ACTION" || :
+            star_apply "$STAR_ACTION"
         else
             prev=$(small "$STAR_KEY_PREV")
             [ -n "$prev" ] && [ "$prev" != "$STAR_ACTION" ] || prev=$STAR_DEFAULT
             rm -f "$STAR_KEY" "$STAR_KEY_PREV" 2>/dev/null || :
-            op set-prop persist.sys.key.custom "$prev" || :
+            star_apply "$prev"
         fi
         return 0
     fi

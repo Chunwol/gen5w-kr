@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="kr.gen5w.core" android:versionCode="92" android:versionName="0.3.157">
+    package="kr.gen5w.core" android:versionCode="93" android:versionName="0.3.158">
     <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="19" />
     <permission android:name="kr.gen5w.permission.HUD_INPUT" android:protectionLevel="signatureOrSystem" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

@@ -412,6 +412,8 @@ public final class CoreService extends Service {
         stockIdleLaneEnabled = HudSwitch.isStockIdleLaneEnabled(dataDir);
         hafLaneEnabled = HudSwitch.isHafLaneEnabled(dataDir);
         if (!mapMatchEnabled || !hafLaneEnabled) lastMapMatchedLanes = null;
+        writeDebugLog("HUD_PREFS: far3km=" + limit3km + " mapMatch=" + mapMatchEnabled
+                + " idleLane=" + stockIdleLaneEnabled + " hafLane=" + hafLaneEnabled);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {

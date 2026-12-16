@@ -50,6 +50,11 @@ settings-put)
     fi
     printf '%s\n' "$3" > "$ACTIONS/settings/$2";;
 broadcast-cp-split) echo "broadcast-cp-split $2" >> "$ACTIONS/calls";;
+set-custom-key)
+    echo "set-custom-key $2" >> "$ACTIONS/calls"
+    [ ! -f "$ACTIONS/stock-key-fail" ] || exit 1
+    printf '%s\n' "$2" > "$ACTIONS/props/persist.sys.key.custom";;
+set-prop) echo "set-prop $2 $3" >> "$ACTIONS/calls"; printf '%s\n' "$3" > "$ACTIONS/props/$2";;
 broadcast-pp-status) echo "broadcast-pp-status $2 $3" >> "$ACTIONS/calls";;
 restart-carplay) echo "restart-carplay ${2:-}" >> "$ACTIONS/calls"; [ ! -f "$ACTIONS/restart-fail" ];;
 disable)
@@ -227,6 +232,22 @@ for fk in cp_consent cp_autolaunch cp_display drivelog; do
     expect "sw_$fk" on "$fk on"
 done
 pass 'timer/bluelink and portable feature flag switches manage only their own markers; adb reported unsupported'
+
+# 4b. Star key goes through the stock setter (persists across boot), setprop only as fallback.
+: > "$A/calls"; echo com.hkmc.intent.action.MAP_SHORTCUT > "$A/props/persist.sys.key.custom"
+envelope star_key=on; collect
+grep -qx 'set-custom-key kr.gen5w.action.STAR_SHORTCUT' "$A/calls" || fail "star on not via stock setter: $(cat "$A/calls")"
+! grep -q '^set-prop' "$A/calls" || fail 'setprop used although stock setter worked'
+[ "$(cat "$N/gen5wkr.star-key.prev")" = com.hkmc.intent.action.MAP_SHORTCUT ] || fail 'previous star action not kept'
+expect sw_star_key on 'star on'
+: > "$A/calls"; envelope star_key=off; collect
+grep -qx 'set-custom-key com.hkmc.intent.action.MAP_SHORTCUT' "$A/calls" || fail "star off did not restore previous: $(cat "$A/calls")"
+expect sw_star_key off 'star off'
+: > "$A/calls"; : > "$A/stock-key-fail"; envelope star_key=on; collect
+grep -qx 'set-prop persist.sys.key.custom kr.gen5w.action.STAR_SHORTCUT' "$A/calls" || fail 'no setprop fallback'
+grep -q 'setprop only' "$UI/log" "$N"/gen5wkr.ui/notes 2>/dev/null || fail 'fallback not noted'
+rm "$A/stock-key-fail"; envelope star_key=off; collect; : > "$A/calls"
+pass 'star key uses stock IModeManager.setCustomKey (boot-persistent backup), setprop fallback noted, off restores previous'
 
 # 5. Removal routes only to this package's boot.sh disable, exactly once per token.
 envelope remove=42 wireless=off; collect
