@@ -143,6 +143,8 @@ export PORTABLE_TEST_ROOT=$t/root
 }
 # The car's toolbox has no tail or head: shadow them so a use fails here too.
 mkdir -p "$t/car-missing"
+# ls is shadowed by a toolbox-like one that refuses -t.
+printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -*t*) echo "ls: unknown option" >&2; exit 1;; esac; done\nexec /bin/ls "$@"\n' > "$t/car-missing/ls"; chmod +x "$t/car-missing/ls"
 for tool in tail head; do printf '#!/bin/sh\necho "%s: not found" >&2\nexit 127\n' "$tool" > "$t/car-missing/$tool"; chmod +x "$t/car-missing/$tool"; done
 run() { PATH="$t/car-missing:$PATH" mksh "$t/usb/NEMESIS.sh"; }
 result() { head -n 1 "$t/usb/GEN5W-PORTABLE-REPORT/RESULT.txt"; }
@@ -196,9 +198,12 @@ grep -q 'android-low MB: 194 (need 300)' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
 grep -q '== after-reclaim' "$t/usb/GEN5W-PORTABLE-REPORT/space.txt"
 # Old retired generations are trimmed before every install, even with plenty of space.
 new_case; fake_df 1.9G; mkdir -p "$t/root/data/local/gen5w-portable/retired/old" "$t/root/data/local/gen5w-portable/retired/new"
+mkdir -p "$t/root/data/local/gen5w-portable/retired/older/sub"; touch -d '2026-11-01' "$t/root/data/local/gen5w-portable/retired/older"
 touch -d '2026-12-01' "$t/root/data/local/gen5w-portable/retired/old"
 PORTABLE_TEST_DF=$t/df-fake run
 [ "$(result)" = '결과: ok' ] || { echo 'FAIL install with plenty of space'; exit 1; }
+[ ! -e "$t/root/data/local/gen5w-portable/retired/older" ] || { echo 'FAIL older retired state kept'; exit 1; }
+grep -q 'reclaimed 2 old retired states (kept new)' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt" || { echo 'FAIL reclaim not reported'; exit 1; }
 [ -d "$t/root/data/local/gen5w-portable/retired/new" ] && [ ! -e "$t/root/data/local/gen5w-portable/retired/old" ] ||
     { echo 'FAIL old retired state kept although nothing reads it'; exit 1; }
 grep -q 'storage threshold percentage:' "$t/usb/GEN5W-PORTABLE-REPORT/space.txt" || { echo 'FAIL threshold not recorded'; exit 1; }

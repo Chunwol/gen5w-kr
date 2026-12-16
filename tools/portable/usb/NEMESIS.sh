@@ -300,7 +300,7 @@ space_report() {
 # Runs before every install since 0.3.155: retired/ had grown to 565 MB of a
 # 991 MB /data (car 2026-12-16), about 13 MB per install, and nothing reads it.
 reclaim_space() {
-    local entry kept=0
+    local entry
     for entry in "$ROOT"/data/gen5w-portable-update-backup.*; do
         [ -d "$entry" ] && [ ! -L "$entry" ] || continue
         rm -r "$entry" && say "reclaimed failed-update copy ${entry##*/}" || say "could not remove ${entry##*/}"
@@ -309,13 +309,19 @@ reclaim_space() {
     if [ -d "$entry" ] && [ ! -L "$entry" ]; then
         rm -r "$entry" && say 'reclaimed leftover NEMESIS stage of this package' || say 'could not remove leftover NEMESIS stage'
     fi
-    entry=$ROOT/data/local/gen5w-portable/retired
-    if [ -d "$entry" ] && [ ! -L "$entry" ]; then
-        for entry in $(ls -1dt "$entry"/* 2>/dev/null); do
+    # Newest by mtime with the shell's own -nt: the car's toolbox ls has no -t
+    # (0.3.155 kept all 565 MB because of that).
+    local dir=$ROOT/data/local/gen5w-portable/retired newest= removed=0
+    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+        for entry in "$dir"/*; do
             [ -d "$entry" ] && [ ! -L "$entry" ] || continue
-            kept=$((kept + 1)); [ "$kept" -gt 1 ] || continue
-            rm -r "$entry" && say "reclaimed old retired state ${entry##*/}" || say "could not remove ${entry##*/}"
+            if [ -z "$newest" ] || [ "$entry" -nt "$newest" ]; then newest=$entry; fi
         done
+        for entry in "$dir"/*; do
+            [ -d "$entry" ] && [ ! -L "$entry" ] && [ "$entry" != "$newest" ] || continue
+            if rm -r "$entry"; then removed=$((removed + 1)); else say "could not remove ${entry##*/}"; fi
+        done
+        [ "$removed" = 0 ] || say "reclaimed $removed old retired states (kept ${newest##*/})"
     fi
     sync
 }
@@ -332,8 +338,9 @@ if [ -n "$data_size" ]; then
     low_mb=$((data_size / 10)); [ "$low_mb" -le 500 ] || low_mb=500
     if [ "$update" = 1 ]; then NEED_DATA_MB=$((low_mb + 40)); else NEED_DATA_MB=$((low_mb + 64)); fi
 fi
-# Car record: pm refused at 230-272 MB free and accepted from 258 MB, so the
-# head unit's real threshold is above 10%. Require 300 MB until it is known.
+# df counts blocks Android cannot use: at df 232 MB free the car's
+# DeviceStorageMonitor saw 114 MB against its 99 MB threshold (2026-12-16).
+# pm refused at df 230-272 MB and accepted from 258 MB. Require 300 MB by df.
 [ "$NEED_DATA_MB" -ge 300 ] || NEED_DATA_MB=300
 say "data free MB: ${data_free:-unknown} size MB: ${data_size:-unknown} android-low MB: ${low_mb:-unknown} (need $NEED_DATA_MB)"
 if [ -n "$data_free" ] && [ "$data_free" -lt "$NEED_DATA_MB" ] && [ -f GEN5W-IGNORE-SPACE ] && [ ! -L GEN5W-IGNORE-SPACE ]; then
