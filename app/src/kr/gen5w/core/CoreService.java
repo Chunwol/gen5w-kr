@@ -731,6 +731,7 @@ public final class CoreService extends Service {
         flushAaClear();
         retryAaOutput();
         session.expireLocating(now());
+        session.expireTurnHold(now());
         if (session.expireStale(now())) {
             Log.i(TAG, "CarPlay guidance expired without a disconnect signal");
             rearmGuidanceRequest();

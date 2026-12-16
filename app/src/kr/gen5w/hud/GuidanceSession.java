@@ -62,6 +62,14 @@ public final class GuidanceSession {
     private long distance = -1, sentDistance = Long.MIN_VALUE;
     private long distanceUpdatedAtMs = -1L;
     private long previousTurnDistance = -1;
+    /**
+     * CarPlay selects the next turn first and sends its distance 0.7-4 s later (car 2026-12-14/16). Without a
+     * distance the HUD can only draw the phone's generic arrow, which the map-shaped arrow replaces once the
+     * distance arrives: a 1-4 s flash of another arrow (9 of 1315 turn updates). The shown turn is kept for up to
+     * TURN_HOLD_MS instead.
+     */
+    public static final long TURN_HOLD_MS = 5000L;
+    private long turnHoldSinceMs = -1L;
     private long remaining = -1, sentRemaining = Long.MIN_VALUE;
     private String destination = "", sentDestination;
     private long timeLeft = -1, sentTimeMinute = Long.MIN_VALUE, timeLeftAtMs = System.currentTimeMillis();
@@ -126,7 +134,7 @@ public final class GuidanceSession {
         if (update == null) { disconnect(); return; }
         boolean wasActive = isDisplayActive();
         boolean changed = component >= 0 && component != update.component;
-        if (changed) { phoneRoute = false; maneuvers.clear(); clearLaneState(); current = new int[0]; state = -1; holdingLocating = false; locatingSinceMs = -1L; source = null; distance = -1; previousTurnDistance = -1; remaining = -1; destination = ""; timeLeft = -1; wasActive = false; }
+        if (changed) { phoneRoute = false; maneuvers.clear(); clearLaneState(); current = new int[0]; state = -1; holdingLocating = false; locatingSinceMs = -1L; source = null; distance = -1; previousTurnDistance = -1; turnHoldSinceMs = -1L; remaining = -1; destination = ""; timeLeft = -1; wasActive = false; }
         component = update.component;
         if (update.hasSource) {
             if (source != null && !source.equals(update.source)) {
@@ -134,7 +142,7 @@ public final class GuidanceSession {
                 maneuvers.clear(); current = new int[0];
                 clearLaneState();
                 holdingLocating = false; locatingSinceMs = -1L;
-                distance = -1; previousTurnDistance = -1; remaining = -1; destination = ""; timeLeft = -1;
+                distance = -1; previousTurnDistance = -1; turnHoldSinceMs = -1L; remaining = -1; destination = ""; timeLeft = -1;
                 wasActive = false;
             }
             source = update.source;
@@ -174,19 +182,21 @@ public final class GuidanceSession {
         if (update.hasCurrent && !keepEmptyLocatingCurrent) {
             if (current.length == 0 || update.current.length == 0) {
                 distance = -1;
-                previousTurnDistance = -1;
+                previousTurnDistance = -1; turnHoldSinceMs = -1L;
             } else if (current[0] != update.current[0]) {
                 // CarPlay can select the next turn while still repeating the
                 // previous turn's distance, including in distance-only updates.
                 if (distance >= 0) previousTurnDistance = distance;
                 distance = -1;
+                // Hold only a turn shown with a distance; a turn without one has nothing to keep.
+                if (sentIcon > 0 && sentDistance >= 0) turnHoldSinceMs = clock.nowMs();
             }
             current = update.current.clone();
         }
         if (update.hasDistance && (previousTurnDistance < 0 || update.distanceToNext != previousTurnDistance)) {
             distance = update.distanceToNext;
             distanceUpdatedAtMs = clock.nowMs();
-            if (distance >= 0) previousTurnDistance = -1;
+            if (distance >= 0) { previousTurnDistance = -1; turnHoldSinceMs = -1L; }
         }
         if (update.hasRemaining && (update.distanceRemaining >= 0 || !phoneRoute)) remaining = update.distanceRemaining;
         if (update.hasTime && (update.timeRemaining >= 0 || !phoneRoute)) { timeLeft = update.timeRemaining; timeLeftAtMs = System.currentTimeMillis(); }
@@ -216,7 +226,7 @@ public final class GuidanceSession {
             if (!(phoneRoute && state == STATE_LOCATING)) { maneuvers.clear(); current = new int[0]; }
             clearLaneState();
             distance = -1;
-            previousTurnDistance = -1;
+            previousTurnDistance = -1; turnHoldSinceMs = -1L;
             if (!phoneRoute) { remaining = -1; destination = ""; timeLeft = -1; }
         }
         render();
@@ -236,7 +246,7 @@ public final class GuidanceSession {
         if (!(phoneRoute && state == STATE_LOCATING)) { maneuvers.clear(); current = new int[0]; }
         clearLaneState();
         distance = -1;
-        previousTurnDistance = -1;
+        previousTurnDistance = -1; turnHoldSinceMs = -1L;
         // Expire stale maneuver output, not route totals, ownership or the route's maneuver list.
         render();
     }
@@ -268,7 +278,7 @@ public final class GuidanceSession {
         phoneRouteStartedAtMs = -1L;
         stockIdleLanes = null;
         stockIdleLaneAtMs = -1L;
-        distance = -1; previousTurnDistance = -1; remaining = -1; destination = ""; timeLeft = -1;
+        distance = -1; previousTurnDistance = -1; turnHoldSinceMs = -1L; remaining = -1; destination = ""; timeLeft = -1;
         emit(TurnFrame.clear());
         emitLanes(LaneFrame.clear());
         emitTbt(null, 0, 0, -1);
@@ -277,7 +287,32 @@ public final class GuidanceSession {
         emitTime(-1);
         emitTunnel(false, -1L);
     }
+    /** Ends an expired turn hold (called about once a second). */
+    public void expireTurnHold(long nowMs) {
+        if (turnHoldSinceMs < 0L || nowMs - turnHoldSinceMs < TURN_HOLD_MS) return;
+        turnHoldSinceMs = -1L;
+        render();
+    }
+    private boolean holdingTurn() {
+        if (turnHoldSinceMs < 0L) return false;
+        // Only for a known next turn: an unknown selection still clears the old arrow.
+        if (distance >= 0 || !isDisplayActive() || current.length == 0
+                || maneuvers.get(key(component, current[0])) == null
+                || clock.nowMs() - turnHoldSinceMs >= TURN_HOLD_MS || clock.nowMs() < turnHoldSinceMs) {
+            turnHoldSinceMs = -1L;
+            return false;
+        }
+        return true;
+    }
     private void render() {
+        if (holdingTurn()) {
+            // Keep the shown turn, its distance and the turn list; lanes and route totals still update.
+            renderLanes();
+            emitRemaining(phoneRoute ? remaining : -1);
+            emitDestination(phoneRoute ? destination : "");
+            emitTime(phoneRoute ? timeLeft : -1);
+            return;
+        }
         boolean active = isDisplayActive();
         Maneuver selected = current.length == 0 ? null : maneuvers.get(key(component,current[0]));
         int rawIcon = active ? ClusterIcon.of(selected) : ClusterIcon.NONE;
