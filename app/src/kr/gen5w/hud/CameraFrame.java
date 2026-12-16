@@ -19,17 +19,24 @@ public final class CameraFrame {
     /** Fields to place into the trap frame; null from {@link #of} means "not a cluster camera". */
     public static final class Out {
         public final int speedInfoType, cameraSafetyAlert, speedLimit, overSpeedAlarm;
+        /** Stock warningZone index of a zone frame (2 school zone, 8 speed bump); 0 for camera frames. */
+        public final int warningZone;
         Out(int speedInfoType, int cameraSafetyAlert, int speedLimit, int overSpeedAlarm) {
+            this(speedInfoType, cameraSafetyAlert, speedLimit, overSpeedAlarm, 0);
+        }
+        Out(int speedInfoType, int cameraSafetyAlert, int speedLimit, int overSpeedAlarm, int warningZone) {
             this.speedInfoType = speedInfoType; this.cameraSafetyAlert = cameraSafetyAlert;
-            this.speedLimit = speedLimit; this.overSpeedAlarm = overSpeedAlarm;
+            this.speedLimit = speedLimit; this.overSpeedAlarm = overSpeedAlarm; this.warningZone = warningZone;
         }
         @Override public boolean equals(Object o) {
             if (!(o instanceof Out)) return false;
             Out x = (Out) o;
             return speedInfoType == x.speedInfoType && cameraSafetyAlert == x.cameraSafetyAlert
-                    && speedLimit == x.speedLimit && overSpeedAlarm == x.overSpeedAlarm;
+                    && speedLimit == x.speedLimit && overSpeedAlarm == x.overSpeedAlarm && warningZone == x.warningZone;
         }
-        @Override public int hashCode() { return ((speedInfoType * 31 + cameraSafetyAlert) * 31 + speedLimit) * 31 + overSpeedAlarm; }
+        @Override public int hashCode() {
+            return (((speedInfoType * 31 + cameraSafetyAlert) * 31 + speedLimit) * 31 + overSpeedAlarm) * 31 + warningZone;
+        }
     }
 
     /** Start distance (m) of TP type 3 cameras. Car logs: the stock engine showed it at about 77-114 m (limit 50) and 65-125 m (limit 30). */
@@ -91,6 +98,22 @@ public final class CameraFrame {
     public static Out road(int limitKmh, int speedKmh) {
         if (!ROAD_LIMIT_OUTPUT || limitKmh < 30 || limitKmh > 120) return null;
         return new Out(1, 1, limitKmh, speedKmh > limitKmh ? 1 : 0);
+    }
+
+    /**
+     * Zone warning frame (no camera): warningZone w with cameraSafetyAlert 51+w, overspeed left idle. Only the two
+     * values seen on the car are produced: 2 = school zone (NT 1/4/0) and 8 = speed bump (HM 1/10/0)
+     * (.build/task153-zone-curve-warnings.md section 4). Overspeed is carried as 0 and written as idle by the hook.
+     */
+    public static Out zone(int warningZone) {
+        if (warningZone != ZoneWarning.SCHOOL && warningZone != ZoneWarning.BUMP) return null;
+        return new Out(0, 51 + warningZone, 0, 0, warningZone);
+    }
+
+    /** Section-end item shown inside an active section (same values as a spot camera, overspeed from the average). */
+    public static Out section(int limitKmh, boolean over) {
+        if (limitKmh <= 0 || limitKmh > 255) return null;
+        return new Out(1, 1, limitKmh, over ? 1 : 0);
     }
 
     /**

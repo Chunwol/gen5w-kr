@@ -19,8 +19,11 @@ stubs_code = src.split('HARNESS=', 1)[0]
 exec(stubs_code, exec_ns)
 STUBS = dict(exec_ns['STUBS'])
 STUBS['android/content/Intent.java'] = STUBS['android/content/Intent.java'].replace(
-    'public long tsExtra=-1L;', 'public long tsExtra=-1L;public int cameraId=Integer.MIN_VALUE;'
-).replace('if("over".equals(key))return camOver;', 'if("over".equals(key))return camOver;if("id".equals(key))return cameraId;')
+    'public long tsExtra=-1L;', 'public long tsExtra=-1L;public int cameraId=Integer.MIN_VALUE,camWz;'
+).replace('if("over".equals(key))return camOver;', 'if("over".equals(key))return camOver;if("id".equals(key))return cameraId;if("wz".equals(key))return camWz;')
+STUBS['com/hkmc/cluster/NavigationCluster.java'] = STUBS['com/hkmc/cluster/NavigationCluster.java'].replace(
+    'lastTrapWarningZone2=info.warningZone2;', 'lastTrapWarningZone2=info.warningZone2;lastTrapWarningZone=info.warningZone;'
+).replace('public int trapCalls,', 'public int lastTrapWarningZone,trapCalls,')
 
 HARNESS = r'''
 import android.content.*;
@@ -213,6 +216,30 @@ public class NaviTrapBarTest {
         awaitResend();
         Hook.call("updateTBTTrapInfoNew", nc, stockCam);
         check(nc.lastTrapSpdInfo == 0, "map camera clear does not revive the stock route warning");
+        // School-zone / speed-bump frame during phone guidance: warningZone + csa 51+wz, overspeed idle, no camera.
+        Intent zone = new Intent("kr.gen5w.action.CAMERA");
+        zone.activeExtra = true; zone.tsExtra = 35000L; zone.camSpd = 0; zone.camAlert = 53; zone.camLimit = 0;
+        zone.camOver = 0; zone.camWz = 2; zone.cameraId = -12;
+        c.registeredReceiver.onReceive(c, zone);
+        awaitResend();
+        check(nc.lastTrapWarningZone == 2 && nc.lastTrapCameraAlert == 53 && nc.lastTrapSpdInfo == 0
+                && nc.lastTrapSpeedLimit == 0 && nc.lastTrapOver == 3, "school-zone lease writes wz 2 / csa 53 with idle overspeed");
+        zone.camWz = 8; zone.camAlert = 59; zone.cameraId = -18;
+        c.registeredReceiver.onReceive(c, zone);
+        awaitResend();
+        check(nc.lastTrapWarningZone == 8 && nc.lastTrapCameraAlert == 59, "speed-bump lease writes wz 8 / csa 59");
+        zone.camWz = 4; zone.camAlert = 55; zone.cameraId = -14;
+        c.registeredReceiver.onReceive(c, zone);
+        awaitResend();
+        check(nc.lastTrapWarningZone == 0 && nc.lastTrapCameraAlert == 0, "unconfirmed zone index is refused");
+        zone.camWz = 2; zone.camAlert = 52;
+        c.registeredReceiver.onReceive(c, zone);
+        awaitResend();
+        check(nc.lastTrapWarningZone == 0, "zone with a mismatched alert is refused");
+        c.registeredReceiver.onReceive(c, camOff);
+        awaitResend();
+        Hook.call("updateTBTTrapInfoNew", nc, stockCam);
+        check(nc.lastTrapWarningZone == 0 && nc.lastTrapCameraAlert == 0, "zone clear leaves the map-owned idle frame");
         off.tsExtra = 35000L;
         c.registeredReceiver.onReceive(c, off);
         awaitResend();

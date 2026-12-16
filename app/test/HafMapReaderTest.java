@@ -410,6 +410,18 @@ public class HafMapReaderTest {
             check(Double.isNaN(haf.distanceOnApproach(snap0, turnCamera, 830,
                     new RoadGraphSource.RouteStep(null, snap0, res0.routeStep.approachEdgeId,
                             res0.routeStep.exitEdgeId))), "a route from another source cannot unlock a branch");
+            // Phone's next maneuver is beyond this junction: the route goes straight through it.
+            double passStraight = haf.distanceOnApproach(snap0, straightCamera, 830, null, 900);
+            check(passStraight > 300 && passStraight < 370,
+                    "junction before the phone maneuver is passed straight: " + passStraight);
+            check(Double.isNaN(haf.distanceOnApproach(snap0, turnCamera, 830, null, 900)),
+                    "straight pass-through never admits a camera on a side road");
+            check(Double.isNaN(haf.distanceOnApproach(snap0, straightCamera, 830, null, 150)),
+                    "junction at or after the phone maneuver point is not passed straight");
+            check(Double.isNaN(haf.distanceOnApproach(snap0, straightCamera, 830, null, 0)),
+                    "unknown phone distance keeps the branch unresolved");
+            check(Double.isNaN(haf.distanceOnApproach(snap0, straightCamera, 830, res0.routeStep, 900)),
+                    "a confirmed turn at this junction wins over pass-through");
             int expectedMask = StockTurn.maskFromAnglesAndMain(new int[]{0, res0.mainExitAngleDeg, -90}, res0.mainExitAngleDeg);
             check(res0.sideStreetMask == expectedMask && (res0.sideStreetMask & 0x0801) == 0x0801,
                     "vol0 15-spoke mask includes North + West spokes while filtering pedestrian 0xb: 0x" + Integer.toHexString(res0.sideStreetMask));

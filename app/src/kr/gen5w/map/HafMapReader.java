@@ -619,6 +619,22 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
     public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM,
             RouteStep route) {
+        return distanceOnApproach(start, target, limitM, route, 0.0);
+    }
+
+    /** Largest turn from the incoming heading that still counts as driving straight through a junction. */
+    static final double PASS_STRAIGHT_MAX_DEG = 25.0;
+    /** Every other branch must turn at least this much, so "straight" is unmistakable. */
+    static final double PASS_OTHER_MIN_DEG = 45.0;
+
+    /**
+     * @param passThroughM the phone's distance to its next maneuver, minus a margin (0 = unknown). Junctions
+     *        nearer than this are not the phone's maneuver, so the route goes straight through them; the walk
+     *        follows the one branch within 25 degrees of straight when every other branch turns 45 degrees or
+     *        more, and still stops at any junction without such an unmistakable straight road.
+     */
+    public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM,
+            RouteStep route, double passThroughM) {
         if (!available || start == null || target == null || !(limitM > 0) || limitM > 2000
                 || start.edgeId <= 0 || target.edgeId <= 0) return Double.NaN;
         DecodedParcel parcel = parcelBySeq((start.edgeId >>> 17) & 0x3fff);
@@ -665,6 +681,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 }
             } else if (out.spokes.size() == 1) {
                 next = out.spokes.get(0);
+            } else if (passThroughM > 0 && endDistance < passThroughM) {
+                float inHeading = rev ? parcel.bwdEndBrg[sub] : parcel.fwdEndBrg[sub];
+                next = straightThrough(out.spokes, inHeading);
             }
             if (next == null) return Double.NaN;
             if ((next.linkAttrs & ATTR_ROTARY) != 0 && !inRotary) return Double.NaN;
@@ -672,6 +691,21 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             endDistance += parcel.lengthM[sub];
         }
         return Double.NaN;
+    }
+
+    private static SpokeCand straightThrough(List<SpokeCand> spokes, float inHeading) {
+        SpokeCand best = null;
+        for (SpokeCand candidate : spokes) {
+            if ((candidate.linkAttrs & ATTR_ROTARY) != 0) return null;
+            double turn = Math.abs(VehiclePose.signedRelativeDeg(candidate.outBearingDeg, inHeading));
+            if (turn <= PASS_STRAIGHT_MAX_DEG) {
+                if (best != null) return null;
+                best = candidate;
+            } else if (turn < PASS_OTHER_MIN_DEG) {
+                return null;
+            }
+        }
+        return best;
     }
 
     @Override

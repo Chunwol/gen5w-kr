@@ -244,13 +244,20 @@ public final class NaviAdapters {
   }
 
   static void setCamera(boolean active, long sentAtMs, int spd, int alert, int limit, int over, int id) {
+    setCamera(active, sentAtMs, spd, alert, limit, over, id, 0);
+  }
+
+  /** wz != 0 is a zone frame (school zone 2, speed bump 8): no camera, csa 51+wz, overspeed idle. */
+  static void setCamera(boolean active, long sentAtMs, int spd, int alert, int limit, int over, int id, int wz) {
     long now = SystemClock.elapsedRealtime();
     boolean changed;
     synchronized (STATE_LOCK) {
       if (sentAtMs < 0L || sentAtMs > now + MAX_CLOCK_SKEW_MS) return;
       if (cameraAtMs > 0L && sentAtMs < cameraAtMs) return;
-      int[] next = !active || spd < 1 || spd > 8 || alert < 0 || limit < 0 || limit > 255 || over < 0 || over > 1
-          ? null : new int[] {spd, alert, limit, over, id};
+      boolean camera = wz == 0 && spd >= 1 && spd <= 8 && alert >= 0 && limit >= 0 && limit <= 255
+          && over >= 0 && over <= 1;
+      boolean zone = (wz == 2 || wz == 8) && spd == 0 && alert == 51 + wz && limit == 0 && over == 0;
+      int[] next = !active || !(camera || zone) ? null : new int[] {spd, alert, limit, over, id, wz};
       if (next == null) cameraSuppressed = null;
       else if (cameraSuppressed != null && sameCamera(next, cameraSuppressed)) next = null;
       else cameraSuppressed = null;
@@ -320,8 +327,11 @@ public final class NaviAdapters {
       setTrapInt(out, "cameraSafetyAlert", cam[1]);
       setTrapInt(out, "speedLimit", cam[2]);
       setTrapInt(out, "speedLimitUnit", 1);
-      setTrapInt(out, "overSpeedAlarm", cam[3]);
-      return (((cam[0] * 31 + cam[1]) * 31 + cam[2]) * 31 + cam[3]) * 2 + 1;
+      int wz = cam.length > 5 ? cam[5] : 0;
+      // Stock zone frames keep overSpeedAlarm at its idle value 3 (car logs).
+      setTrapInt(out, "overSpeedAlarm", wz != 0 ? 3 : cam[3]);
+      if (wz != 0) setTrapInt(out, "warningZone", wz);
+      return ((((cam[0] * 31 + cam[1]) * 31 + cam[2]) * 31 + cam[3]) * 31 + wz) * 2 + 1;
     } catch (Throwable ignored) {
       return 0;
     }
@@ -500,7 +510,8 @@ public final class NaviAdapters {
                       intent.getIntExtra("alert", 0),
                       intent.getIntExtra("limit", 0),
                       intent.getIntExtra("over", 0),
-                      intent.getIntExtra("id", Integer.MIN_VALUE));
+                      intent.getIntExtra("id", Integer.MIN_VALUE),
+                      intent.getIntExtra("wz", 0));
                 }
               }
             }, cameraAndPhoneFilter(), PERM_HUD_INPUT, null);
@@ -726,7 +737,7 @@ public final class NaviAdapters {
         android.util.Log.i("Gen5wNavi", "OURS trapCamera none");
       } else {
         android.util.Log.i("Gen5wNavi", "OURS trapCamera spd=" + cam[0] + " alert=" + cam[1]
-            + " limit=" + cam[2] + " over=" + cam[3]);
+            + " limit=" + cam[2] + " over=" + cam[3] + (cam.length > 5 && cam[5] != 0 ? " wz=" + cam[5] : ""));
       }
     } catch (Throwable ignored) {}
   }

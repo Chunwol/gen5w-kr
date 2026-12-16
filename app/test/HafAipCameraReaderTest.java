@@ -132,6 +132,14 @@ public final class HafAipCameraReaderTest {
         r.close();
 
         check("other version fails closed", !HafAipCameraReader.openFile(write(file("02.01.08", new byte[][] { null, null, null, null }))).isAvailable());
+        File nt = write(file("02.01.02", new byte[][] { parcel(MIN_LON, MIN_LAT, record(4, 0, 1, 4000, 4000, 90, 444, 0)), null, null, null }));
+        HafAipCameraReader ntr = HafAipCameraReader.openFile(nt, HafAipCameraReader.NOTICE_VERSION);
+        HafAipCameraReader.Camera school = ntr.isAvailable() ? find(ntr.camerasNear(lonDeg(A_LON), latDeg(A_LAT), 20), 444) : null;
+        check("notice layer (02.01.02) opens with its version and decodes grp 1 type 4",
+                school != null && school.grp == 1 && school.type == 4 && school.sub == 0 && school.headingDeg == 90);
+        ntr.close();
+        check("notice layer is refused by the TP version gate", !HafAipCameraReader.openFile(nt).isAvailable());
+        check("TP layer is refused by the notice version gate", !HafAipCameraReader.openFile(f, HafAipCameraReader.NOTICE_VERSION).isAvailable());
         check("unparseable version fails closed", !HafAipCameraReader.openFile(write(file("xx.yy", new byte[][] { null, null, null, null }))).isAvailable());
         byte[] bessel = file("02.01.07", new byte[][] { null, null, null, null }); bessel[0x93] = 0;
         check("bessel coordinate type fails closed", !HafAipCameraReader.openFile(write(bessel)).isAvailable());

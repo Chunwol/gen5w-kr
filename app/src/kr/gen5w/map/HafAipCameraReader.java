@@ -26,6 +26,10 @@ import java.util.Map;
 public final class HafAipCameraReader implements Closeable {
     public static final String FILE_NAME = "VIT_KOR_LE_TP.hafaip";
     public static final int SUPPORTED_VERSION = 20107;
+    /** Notice layer (school zones and other road notices) and hump layer (speed bumps): same record layout as TP. */
+    public static final String NT_FILE_NAME = "VIT_KOR_LE_NT.hafaip";
+    public static final String HM_FILE_NAME = "VIT_KOR_LE_HM.hafaip";
+    public static final int NOTICE_VERSION = 20102;
     private static final int HDR_BYTES = 0x100;
     private static final int MAX_PARCEL_BYTES = 1024 * 1024;
     private static final int MAX_TABLE_ENTRIES = 1 << 20;
@@ -59,6 +63,7 @@ public final class HafAipCameraReader implements Closeable {
     }
 
     public interface AheadFilter {
+        /** Called first with a NaN distance (record kind only), then with the route distance. */
         boolean accepts(Camera camera, double distanceM);
     }
 
@@ -94,27 +99,40 @@ public final class HafAipCameraReader implements Closeable {
 
     /** Picks the active bank from /oem_data/map_index.cfg like HafMapReader, then tries the other. */
     public static HafAipCameraReader openDefault() {
+        return openDefault(FILE_NAME, SUPPORTED_VERSION);
+    }
+
+    /** Same bank choice as {@link #openDefault()} for another layer with the TP record layout. */
+    public static HafAipCameraReader openDefault(String fileName, int version) {
         String bank = HafMapReader.readBankIndex(new File("/oem_data/map_index.cfg"));
         File first = "1".equals(bank) ? new File("/storage/navi2/navi") : new File("/storage/navi/navi");
         File second = "1".equals(bank) ? new File("/storage/navi/navi") : new File("/storage/navi2/navi");
-        HafAipCameraReader r = open(first);
+        HafAipCameraReader r = open(first, fileName, version);
         if (r.isAvailable() || !second.isDirectory()) return r;
         String firstStatus = r.getStatus();
-        HafAipCameraReader alt = open(second);
+        HafAipCameraReader alt = open(second, fileName, version);
         return alt.isAvailable() ? alt : new HafAipCameraReader("first=" + firstStatus + ";alt=" + alt.getStatus());
     }
 
     /** root is the directory that contains DATA/NATION/KOR (or the KOR directory's flat equivalent). */
     public static HafAipCameraReader open(File root) {
+        return open(root, FILE_NAME, SUPPORTED_VERSION);
+    }
+
+    public static HafAipCameraReader open(File root, String fileName, int version) {
         if (root == null || !root.isDirectory()) return new HafAipCameraReader("absent");
-        File f = new File(root, "DATA/NATION/KOR/" + FILE_NAME);
-        if (!f.isFile()) f = new File(root, FILE_NAME);
-        if (!f.isFile()) return new HafAipCameraReader("missing_tp");
+        File f = new File(root, "DATA/NATION/KOR/" + fileName);
+        if (!f.isFile()) f = new File(root, fileName);
+        if (!f.isFile()) return new HafAipCameraReader(FILE_NAME.equals(fileName) ? "missing_tp" : "missing");
         if (!f.canRead()) return new HafAipCameraReader("eacces");
-        return openFile(f);
+        return openFile(f, version);
     }
 
     public static HafAipCameraReader openFile(File f) {
+        return openFile(f, SUPPORTED_VERSION);
+    }
+
+    public static HafAipCameraReader openFile(File f, int version) {
         RandomAccessFile r = null;
         try {
             r = new RandomAccessFile(f, "r");
@@ -123,7 +141,7 @@ public final class HafAipCameraReader implements Closeable {
             byte[] h = new byte[HDR_BYTES];
             r.readFully(h);
             int ver = parseVersion(h);
-            if (ver != SUPPORTED_VERSION) { r.close(); return new HafAipCameraReader("unsupported_version=" + ver); }
+            if (ver != version) { r.close(); return new HafAipCameraReader("unsupported_version=" + ver); }
             if (((h[0x93] & 0xff) >> 5) == 0) { r.close(); return new HafAipCameraReader("bessel_coords"); }
             long tableOff = (i32(h, 0x84) & 0xffffffffL) * 4L;
             int[] box = {i32(h, 0x94), i32(h, 0x98), i32(h, 0x9c), i32(h, 0xa0)};
@@ -190,6 +208,13 @@ public final class HafAipCameraReader implements Closeable {
 
     public synchronized Ahead nearestOnApproach(VehiclePose pose, double rangeM, HafMapReader roads,
             AheadFilter filter, RoadGraphSource.RouteStep route) {
+        return nearestOnApproach(pose, rangeM, roads, filter, route, 0.0);
+    }
+
+    /** @param passThroughM see {@link HafMapReader#distanceOnApproach(RoadGraphSource.EdgeMatch,
+     *        RoadGraphSource.EdgeMatch, double, RoadGraphSource.RouteStep, double)} */
+    public synchronized Ahead nearestOnApproach(VehiclePose pose, double rangeM, HafMapReader roads,
+            AheadFilter filter, RoadGraphSource.RouteStep route, double passThroughM) {
         if (roads == null || !roads.isAvailable() || pose == null || !pose.hasBearing()) return null;
         RoadGraphSource.EdgeMatch start = route != null && route.source == roads
                 ? route.start : roads.snap(pose, 20.0, 30.0);
@@ -197,11 +222,13 @@ public final class HafAipCameraReader implements Closeable {
         Ahead best = null;
         for (Camera c : camerasNear(pose.lonDeg, pose.latDeg, rangeM)) {
             if (!c.isReportable()) continue;
+            // NaN distance = record-kind check only; dense layers skip the snap for unwanted kinds.
+            if (filter != null && !filter.accepts(c, Double.NaN)) continue;
             VehiclePose cameraPose = new VehiclePose(c.latU / 360000.0, c.lonU / 360000.0,
                     (float)c.headingDeg, Float.NaN, Float.NaN, pose.elapsedMs);
             RoadGraphSource.EdgeMatch target = roads.snap(cameraPose, 20.0, 30.0);
             if (target == null || target.confidence < 0.5f) continue;
-            double distance = roads.distanceOnApproach(start, target, rangeM, route);
+            double distance = roads.distanceOnApproach(start, target, rangeM, route, passThroughM);
             if (!Double.isNaN(distance) && (filter == null || filter.accepts(c, distance))
                     && (best == null || distance < best.distM)) {
                 best = new Ahead(c, distance, angleDiff(target.headingDeg, pose.bearingDeg));
