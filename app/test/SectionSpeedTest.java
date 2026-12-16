@@ -14,12 +14,14 @@ public final class SectionSpeedTest {
         SectionSpeed s = new SectionSpeed();
         s.tick(500, 0, 1, 2, 100, 300, R, 26);
         s.tick(500, 0, 1, 2, 100, 30, R, 26);
-        check("no section before the start is passed", !s.active() && s.frame() == null);
+        check("no section before the start is passed", !s.active() && s.frame(90) == null);
         s.tick(N, 0, 0, 0, 0, 0, R, 26);
         check("passing the start opens the section ending at id+1", s.active() && s.endId() == 501 && s.limit() == 100);
-        CameraFrame.Out f = s.frame();
-        check("section shows only its limit, never an overspeed alarm", f != null && f.speedInfoType == 1
+        CameraFrame.Out f = s.frame(90);
+        check("section shows its limit as a spot camera, no alarm below it", f != null && f.speedInfoType == 1
                 && f.cameraSafetyAlert == 1 && f.speedLimit == 100 && f.overSpeedAlarm == 0);
+        check("current speed above the limit raises the alarm", s.frame(101).overSpeedAlarm == 1);
+        check("average invalid right after the start", s.averageKmh() == -1);
         s.tick(900, 0, 1, 0, 80, 40, R, 25);
         s.tick(N, 0, 0, 0, 0, 0, R, 25);
         check("a spot camera inside does not end the section", s.active());
@@ -28,7 +30,20 @@ public final class SectionSpeedTest {
         s.tick(501, 0, 1, 3, 100, 200, R, 25);
         s.tick(501, 0, 1, 3, 100, 20, R, 25);
         s.tick(N, 0, 0, 0, 0, 0, R, 25);
-        check("passing the paired end closes the section", !s.active() && s.frame() == null);
+        check("passing the paired end closes the section", !s.active() && s.frame(90) == null);
+
+        // Average = distance / time since the start, stops included.
+        SectionSpeed a = new SectionSpeed();
+        a.tick(900, 0, 1, 2, 80, 20, R, 0);
+        a.tick(N, 0, 0, 0, 0, 0, R, 0);
+        for (int i = 0; i < 10; i++) { a.elapse(1000); a.tick(N, 0, 0, 0, 0, 0, R, 25); }   // 250 m in 10 s = 90 km/h
+        check("average from distance and time", a.averageKmh() == 90);
+        check("average above the limit raises the alarm at a legal speed", a.frame(70).overSpeedAlarm == 1);
+        for (int i = 0; i < 5; i++) a.elapse(1000);                                          // stopped 5 s: 250 m / 15 s = 60
+        check("stopped time lowers the average", a.averageKmh() == 60);
+        check("average and speed below the limit: no alarm", a.frame(0).overSpeedAlarm == 0);
+        a.elapse(-5);
+        check("negative time is ignored", a.averageKmh() == 60);
 
         SectionSpeed off = new SectionSpeed();
         off.tick(600, 0, 1, 2, 80, 10, R, 20);

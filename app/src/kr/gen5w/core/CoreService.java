@@ -136,6 +136,7 @@ public final class CoreService extends Service {
     private final SectionSpeed sectionSpeed = new SectionSpeed();
     private long sectionTickMs = -1L;
     private boolean sectionLogged;
+    private long sectionAvgLogMs = -1L;
     private long cameraShadowLogMs = -1L;
     private final Runnable cameraShadowTick = new Runnable() {
         public void run() {
@@ -1544,7 +1545,11 @@ public final class CoreService extends Service {
             CameraFrame.Out hold = roadLimitShown > 0 && lastPhoneGuidingSent ? CameraFrame.road(roadLimitShown, 0) : null;
             int holdId = hold != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE;
             // A stop inside an enforcement section (traffic) keeps the section item, as the section is still open.
-            if (fresh && sectionSpeed.active()) { hold = sectionSpeed.frame(); holdId = sectionSpeed.endId(); }
+            sectionClock(t);
+            if (fresh && sectionSpeed.active()) {
+                hold = sectionSpeed.frame(Math.round(pose.speedMps * 3.6f));
+                holdId = sectionSpeed.endId();
+            }
             // Stopped inside a school zone or before a bump: keep the zone item (the heading is unreliable now).
             else if (fresh && lastPhoneGuidingSent && zoneWarning.shown() != ZoneWarning.NONE) {
                 hold = CameraFrame.zone(zoneWarning.shown());
@@ -1568,6 +1573,7 @@ public final class CoreService extends Service {
                 a.camera.speedKmh, a.distM, speedKmh);
         double movedM = sectionTickMs < 0 || t <= sectionTickMs ? 0.0 : pose.speedMps * Math.min(5000L, t - sectionTickMs) / 1000.0;
         sectionTickMs = t;
+        sectionClock(t);
         String sectionRoad = "";
         HafMapReader roads = hafMapReader;
         if (roads != null && roads.isAvailable()) {
@@ -1581,13 +1587,17 @@ public final class CoreService extends Service {
         int sectionId = Integer.MIN_VALUE;
         if (sectionSpeed.active() && (out == null || a.camera.id == sectionSpeed.endId())) {
             // Stock shows the section-end item for the whole section; a spot camera ahead keeps priority.
-            out = sectionSpeed.frame();
+            out = sectionSpeed.frame(speedKmh);
             sectionId = sectionSpeed.endId();
         }
         if (sectionSpeed.active() != sectionLogged) {
             sectionLogged = sectionSpeed.active();
             writeDebugLog("SECTION: " + (sectionLogged ? "start end=" + sectionSpeed.endId() + " limit=" + sectionSpeed.limit()
                     : "end"));
+        }
+        if (sectionSpeed.active() && (sectionAvgLogMs < 0 || t - sectionAvgLogMs >= 10000L)) {
+            sectionAvgLogMs = t;
+            writeDebugLog("SECTION: avg=" + sectionSpeed.averageKmh() + " speed=" + speedKmh + " limit=" + sectionSpeed.limit());
         }
         // School zone / speed bump on the phone route, only while no camera or section item is shown.
         int zone = ZoneWarning.NONE;
@@ -1637,6 +1647,14 @@ public final class CoreService extends Service {
                 + " speed=" + (int) (pose.speedMps * 3.6f)
                 + (out == null ? " out=none" : " out=spd" + out.speedInfoType + "/alert" + out.cameraSafetyAlert
                 + "/over" + out.overSpeedAlarm));
+    }
+
+    private long sectionClockMs = -1L;
+
+    /** Wall time for the section average, stops included (the movement tick restarts after a stop). */
+    private void sectionClock(long t) {
+        if (sectionClockMs >= 0 && t > sectionClockMs) sectionSpeed.elapse(Math.min(5000L, t - sectionClockMs));
+        sectionClockMs = t;
     }
 
     /** Frame id of a road-limit frame (camera ids are record ids). */

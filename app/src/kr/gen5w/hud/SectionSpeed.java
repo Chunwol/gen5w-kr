@@ -6,8 +6,10 @@ package kr.gen5w.hud;
  * (IsPairingCameraSecID 0x29c9100; all 561 starts in the 2026.07 map have it); stock shows the end item for the whole
  * section with the spot-camera values speedInfoType 1, alert 1, limit L (.build/task153-section-speed.md).
  *
- * Only the limit is shown: overspeed warnings belong to the phone navigation (user decision 2026-12-16), so the
- * frame never raises overSpeedAlarm. The section closes when its end is passed, when the car leaves the section's
+ * overSpeedAlarm follows the stock rule that covers both checks (SpeedCheckType 2 and the not-started branch of
+ * CAlertCamera::UpdateInternalData): current speed &gt; L, or, from 50 m after the start, average speed since the
+ * start &gt; L. The average is distance over time, stops included. The V039 HUD seen so far draws the same red
+ * limit sign either way; the flag is sent for clusters that use it (user request 2026-12-16). The section closes when its end is passed, when the car leaves the section's
  * road (another road name for {@link #LEAVE_TICKS} ticks), or after 30 km without its end.
  *
  * Pure state machine fed once per camera tick; no I/O.
@@ -23,6 +25,9 @@ public final class SectionSpeed {
     private int endId = NONE, limit, offRoad;
     private String road = "";
     private double sinceStartM;
+    private long sinceStartMs;
+    /** The average is valid from this far after the start (stock: about 50 m). */
+    public static final double AVERAGE_FROM_M = 50.0;
     private int lastId = NONE, lastGrp, lastType, lastSub, lastLimit;
     private double lastDistM;
     private String lastRoad = "";
@@ -51,19 +56,33 @@ public final class SectionSpeed {
 
     private void passed(int id, int grp, int type, int sub, int limitKmh, String roadName) {
         if (grp == 0 && type == 1 && sub == 2 && limitKmh > 0 && limitKmh <= 255) {
-            active = true; endId = id + 1; limit = limitKmh; sinceStartM = 0.0; offRoad = 0; road = roadName;
+            active = true; endId = id + 1; limit = limitKmh; sinceStartM = 0.0; sinceStartMs = 0L; offRoad = 0;
+            road = roadName;
         } else if (active && id == endId) {
             active = false;
         }
+    }
+
+    /** Time passed since the previous call, counted while a section is open (also while stopped). */
+    public void elapse(long dtMs) {
+        if (active && dtMs > 0) sinceStartMs += dtMs;
+    }
+
+    /** Average speed (km/h) since the start, or -1 while not yet valid. */
+    public int averageKmh() {
+        if (!active || sinceStartM < AVERAGE_FROM_M || sinceStartMs <= 0) return -1;
+        return (int) Math.round(sinceStartM / (sinceStartMs / 1000.0) * 3.6);
     }
 
     public boolean active() { return active; }
     public int endId() { return active ? endId : NONE; }
     public int limit() { return active ? limit : 0; }
 
-    /** Trap values for the section (limit only, no overspeed alarm), or null when no section is active. */
-    public CameraFrame.Out frame() {
-        return active ? CameraFrame.section(limit, false) : null;
+    /** Trap values for the section, or null when no section is active. speedKmh &lt; 0 = unknown. */
+    public CameraFrame.Out frame(int speedKmh) {
+        if (!active) return null;
+        int avg = averageKmh();
+        return CameraFrame.section(limit, speedKmh > limit || avg > limit);
     }
 
     public void reset() { active = false; endId = NONE; lastId = NONE; offRoad = 0; }
