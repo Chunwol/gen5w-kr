@@ -277,6 +277,13 @@ space_report() {
     {
         print -r -- "== $1"
         "${PORTABLE_TEST_DF:-df}" /data 2>&1
+        if [ "$1" = before ]; then
+            # The install refusals track free space near 260-270 MB, far above 10% of /data:
+            # record the threshold Android really uses.
+            print -r -- "storage threshold percentage: $("${PORTABLE_TEST_SETTINGS:-/system/bin/settings}" get global sys_storage_threshold_percentage 2>&1)"
+            print -r -- "storage threshold max bytes: $("${PORTABLE_TEST_SETTINGS:-/system/bin/settings}" get global sys_storage_threshold_max_bytes 2>&1)"
+            "${PORTABLE_TEST_DUMPSYS:-/system/bin/dumpsys}" devicestoragemonitor 2>&1
+        fi
         for dir in "$ROOT"/data/local/gen5w-portable "$ROOT"/data/local/gen5w-portable/* "$ROOT"/data/local/gen5w-portable/retired/* \
                    "$ROOT"/data/nemesis/apps/* "$ROOT"/data/nemesis/logs "$ROOT"/data/nemesis/gen5wkr.logs "$ROOT"/data/nemesis/update \
                    "$ROOT"/data/local/tmp/nemesis "$ROOT"/data/gen5w-portable-update-backup.* "$ROOT"/data/dalvik-cache "$ROOT"/data/app; do
@@ -290,6 +297,8 @@ space_report() {
 # live state: whole-package copies of failed updates (24 MB each, kept by
 # 0.3.151 and older) and NEMESIS' unpacked copy of this package from an
 # aborted install. Earlier state-reset generations are trimmed to the newest.
+# Runs before every install since 0.3.155: retired/ had grown to 565 MB of a
+# 991 MB /data (car 2026-12-16), about 13 MB per install, and nothing reads it.
 reclaim_space() {
     local entry kept=0
     for entry in "$ROOT"/data/gen5w-portable-update-backup.*; do
@@ -312,6 +321,8 @@ reclaim_space() {
 }
 : > "$LOCAL_REPORT/space.txt" 2>/dev/null
 space_report before
+reclaim_space
+space_report after-reclaim
 data_size=$(data_mb size) || data_size=
 data_free=$(data_mb free) || data_free=
 low_mb=
@@ -321,13 +332,10 @@ if [ -n "$data_size" ]; then
     low_mb=$((data_size / 10)); [ "$low_mb" -le 500 ] || low_mb=500
     if [ "$update" = 1 ]; then NEED_DATA_MB=$((low_mb + 40)); else NEED_DATA_MB=$((low_mb + 64)); fi
 fi
+# Car record: pm refused at 230-272 MB free and accepted from 258 MB, so the
+# head unit's real threshold is above 10%. Require 300 MB until it is known.
+[ "$NEED_DATA_MB" -ge 300 ] || NEED_DATA_MB=300
 say "data free MB: ${data_free:-unknown} size MB: ${data_size:-unknown} android-low MB: ${low_mb:-unknown} (need $NEED_DATA_MB)"
-if [ -n "$data_free" ] && [ "$data_free" -lt "$NEED_DATA_MB" ]; then
-    reclaim_space
-    space_report after-reclaim
-    data_free=$(data_mb free) || data_free=
-    say "data free MB after reclaim: ${data_free:-unknown} (need $NEED_DATA_MB)"
-fi
 if [ -n "$data_free" ] && [ "$data_free" -lt "$NEED_DATA_MB" ] && [ -f GEN5W-IGNORE-SPACE ] && [ ! -L GEN5W-IGNORE-SPACE ]; then
     say "GEN5W-IGNORE-SPACE: continuing with ${data_free} MB free (need $NEED_DATA_MB)"
 elif [ -n "$data_free" ] && [ "$data_free" -lt "$NEED_DATA_MB" ]; then
@@ -466,7 +474,8 @@ capture_failure() {
     {
         print -r -- "== $tag rc=$rc"
         if [ -x "$LOGCAT" ]; then
-            "$LOGCAT" -d -v time -b main -b system 2>&1 | tail -n 3000
+            # The whole dump: the car's toolbox has no tail (0.3.153 lost this capture).
+            "$LOGCAT" -d -v time -b main -b system 2>&1
         else
             print -r -- 'logcat unavailable'
         fi
@@ -477,8 +486,20 @@ capture_failure() {
         fi
     } >> "$LOCAL_REPORT/nemesis-logcat.txt" 2>&1
     mirror_report nemesis-logcat.txt
-    grep -E 'INSTALL_FAILED_|Failure \[|[Ii]nsufficient|[Nn]o space|DexOpt.*(fail|error)|installd.*(fail|error)' \
-        "$LOCAL_REPORT/nemesis-logcat.txt" 2>/dev/null | tail -n 20 | while IFS= read -r line; do say "pm reason: $line"; done
+    # Last 20 matching lines, in the shell (no tail on the car).
+    set -A reasons
+    local n=0 i
+    while IFS= read -r line; do
+        reasons[n % 20]=$line; n=$((n + 1))
+    done <<EOF_REASONS
+$(grep -E 'INSTALL_FAILED_|Failure \[|[Ii]nsufficient|[Nn]o space|[Ll]ow storage|DexOpt.*(fail|error)|installd.*(fail|error)|PackageManager.*(fail|Fail|error)' \
+        "$LOCAL_REPORT/nemesis-logcat.txt" 2>/dev/null)
+EOF_REASONS
+    i=$((n > 20 ? n - 20 : 0))
+    while [ "$i" -lt "$n" ]; do
+        [ -z "${reasons[i % 20]}" ] || say "pm reason: ${reasons[i % 20]}"
+        i=$((i + 1))
+    done
     space_report "$tag"
 }
 registered() { "$NEM" pkg-list 2>/dev/null | grep -q '^gen5w\.kr\.portable|'; }

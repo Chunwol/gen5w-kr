@@ -141,7 +141,10 @@ new_case() {
     rm -f "$ACTIONS/ap-puts" "$ACTIONS/ap-sticky" "$ACTIONS/wifi" "$ACTIONS/log" "$ACTIONS/refuse" "$ACTIONS/pkg-list" "$ACTIONS/ap" "$ACTIONS/toast" "$ACTIONS/ap-fail" "$ACTIONS/new-hook-fail" "$ACTIONS/inplace-hook-fail" "$ACTIONS/remove-package-fail" "$ACTIONS/remove-package-fail-always" "$ACTIONS/retirement-held" "$ACTIONS/retire-fail" "$ACTIONS/new-package" "$ACTIONS/migration-ready" "$ACTIONS/migration-fail" "$ACTIONS/expect-retirement" "$ACTIONS/retirement-status" "$ACTIONS/legacy-no-handoff" "$ACTIONS/legacy-disabled"
 export PORTABLE_TEST_ROOT=$t/root
 }
-run() { mksh "$t/usb/NEMESIS.sh"; }
+# The car's toolbox has no tail or head: shadow them so a use fails here too.
+mkdir -p "$t/car-missing"
+for tool in tail head; do printf '#!/bin/sh\necho "%s: not found" >&2\nexit 127\n' "$tool" > "$t/car-missing/$tool"; chmod +x "$t/car-missing/$tool"; done
+run() { PATH="$t/car-missing:$PATH" mksh "$t/usb/NEMESIS.sh"; }
 result() { head -n 1 "$t/usb/GEN5W-PORTABLE-REPORT/RESULT.txt"; }
 
 new_case
@@ -162,8 +165,9 @@ echo 'PASS verified ZIP staged, NEMESIS install, staged copy removed, status/bas
 
 # The larger dongle payload must be refused before any change when /data is short.
 fake_df() { printf '#!/bin/sh\necho "Filesystem Size Used Free Blksize"\necho "/data 1.9G 1.8G %s 4096"\n' "$1" > "$t/df-fake"; chmod +x "$t/df-fake"; }
-# 1.9G /data: Android's low threshold is 194 MB, plus 64 MB peak staging (fresh install).
-for free in 257M 63.9M 512.0K; do
+# 1.9G /data: Android's low threshold is 194 MB, plus 64 MB peak staging (fresh install) = 258 MB,
+# raised to the 300 MB floor from the car's install record (refusals up to 272 MB free).
+for free in 299M 257M 63.9M 512.0K; do
     new_case; fake_df "$free"
     if PORTABLE_TEST_DF=$t/df-fake run; then echo "FAIL installed with $free free on /data"; exit 1; fi
     [ "$(result)" = '결과: refused' ] || { echo "FAIL $free was not refused"; exit 1; }
@@ -171,7 +175,7 @@ for free in 257M 63.9M 512.0K; do
     [ ! -e "$t/root/data/gen5w.kr.portable.zip" ]
     if grep -q '^install ' "$ACTIONS/log" 2>/dev/null; then echo "FAIL install ran with $free free"; exit 1; fi
 done
-for free in 258M 1.9G; do
+for free in 300M 1.9G; do
     new_case; fake_df "$free"
     PORTABLE_TEST_DF=$t/df-fake run
     [ "$(result)" = '결과: ok' ] || { echo "FAIL $free free was refused"; exit 1; }
@@ -183,13 +187,23 @@ grep -q 'data free MB: unknown' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
 # Leftover whole-package copies of failed updates are reclaimed first.
 new_case; mkdir -p "$t/root/data/gen5w-portable-update-backup.123/package" "$t/root/data/local/gen5w-portable/retired/old" "$t/root/data/local/gen5w-portable/retired/new"
 touch -d '2026-12-01' "$t/root/data/local/gen5w-portable/retired/old"
-printf '#!/bin/sh\nif [ -e "%s" ]; then f=240M; else f=300M; fi\necho "/data 1.9G 1.6G $f 4096"\n' "$t/root/data/gen5w-portable-update-backup.123" > "$t/df-fake"; chmod +x "$t/df-fake"
+printf '#!/bin/sh\nif [ -e "%s" ]; then f=240M; else f=310M; fi\necho "/data 1.9G 1.6G $f 4096"\n' "$t/root/data/gen5w-portable-update-backup.123" > "$t/df-fake"; chmod +x "$t/df-fake"
 PORTABLE_TEST_DF=$t/df-fake run
 [ "$(result)" = '결과: ok' ] || { echo 'FAIL reclaim did not admit the install'; cat "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"; exit 1; }
 [ ! -e "$t/root/data/gen5w-portable-update-backup.123" ]
 [ -d "$t/root/data/local/gen5w-portable/retired/new" ] && [ ! -e "$t/root/data/local/gen5w-portable/retired/old" ]
-grep -q 'android-low MB: 194 (need 258)' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
+grep -q 'android-low MB: 194 (need 300)' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
 grep -q '== after-reclaim' "$t/usb/GEN5W-PORTABLE-REPORT/space.txt"
+# Old retired generations are trimmed before every install, even with plenty of space.
+new_case; fake_df 1.9G; mkdir -p "$t/root/data/local/gen5w-portable/retired/old" "$t/root/data/local/gen5w-portable/retired/new"
+touch -d '2026-12-01' "$t/root/data/local/gen5w-portable/retired/old"
+PORTABLE_TEST_DF=$t/df-fake run
+[ "$(result)" = '결과: ok' ] || { echo 'FAIL install with plenty of space'; exit 1; }
+[ -d "$t/root/data/local/gen5w-portable/retired/new" ] && [ ! -e "$t/root/data/local/gen5w-portable/retired/old" ] ||
+    { echo 'FAIL old retired state kept although nothing reads it'; exit 1; }
+grep -q 'storage threshold percentage:' "$t/usb/GEN5W-PORTABLE-REPORT/space.txt" || { echo 'FAIL threshold not recorded'; exit 1; }
+# The car's toolbox has no tail/head/sed/awk: the installer must not pipe into them.
+if grep -nE '\|[[:space:]]*(tail|head|sed|awk)\b' tools/portable/usb/NEMESIS.sh; then echo 'FAIL installer uses a command missing on the car'; exit 1; fi
 # The driver's explicit override still installs on a short /data.
 new_case; fake_df 100M; : > "$t/usb/GEN5W-IGNORE-SPACE"
 PORTABLE_TEST_DF=$t/df-fake run
@@ -343,6 +357,7 @@ run || { echo 'FAIL same-run fresh retry did not finish the install'; cat "$t/us
 grep -q 'retrying as a fresh install' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
 grep -q 'pm reason: .*INSTALL_FAILED_INSUFFICIENT_STORAGE' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt"
 grep -q 'Package couldn' "$t/usb/GEN5W-PORTABLE-REPORT/nemesis-logcat.txt"
+if grep -q 'not found' "$t/usb/GEN5W-PORTABLE-REPORT/nemesis-logcat.txt"; then echo 'FAIL failure capture used a command missing on the car'; exit 1; fi
 [ "$(grep -c '^install ' "$ACTIONS/log")" = 2 ]
 [ -z "$(find "$t/root/data" -maxdepth 1 -name 'gen5w-portable-update-backup.*' -print)" ]
 [ "$(grep -c '^reboot$' "$ACTIONS/log")" = 1 ]
