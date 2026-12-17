@@ -707,9 +707,11 @@ public final class CoreService extends Service {
     private long posTunnelLogged = Long.MIN_VALUE;
     /** Stock PE_00 carries a 10-bit distance; this app announces tunnels within 1 km, as for maneuvers. */
     static final double POS_TUNNEL_START_M = 1000.0;
-    /** Hold inside or right at a tunnel: long Korean tunnels take minutes without GPS. */
-    static final long POS_TUNNEL_INSIDE_HOLD_MS = 600000L;
-    static final long POS_TUNNEL_APPROACH_HOLD_MS = 10000L;
+    /** GPS is often lost before the mouth and long Korean tunnels take minutes: hold up to 10 min without a fix. */
+    static final long POS_TUNNEL_HOLD_MS = 600000L;
+    /** Last map fix: distance, time and speed, so the distance counts down while the pose is unusable. */
+    private long posTunnelFixDist = -1L, posTunnelFixMs = -1L;
+    private float posTunnelFixSpeed;
 
     /**
      * Position-based tunnel: walks the HAF road graph from the snapped car position along the phone route
@@ -721,17 +723,11 @@ public final class CoreService extends Service {
         HafMapReader roads = hafMapReader;
         boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && roads != null && roads.isAvailable();
         if (!enabled) { setPositionTunnel(false, -1L, t, "off"); return; }
-        if (!usable) {
-            if (posTunnelWant && t > posTunnelHoldUntil) setPositionTunnel(false, -1L, t, "hold_expired");
-            return;
-        }
+        if (!usable) { holdPositionTunnel(t, "hold_expired"); return; }
         double d;
         try {
             RoadGraphSource.EdgeMatch here = roads.snap(pose.extrapolate(t), 20.0, 30.0);
-            if (here == null || here.confidence < 0.5f) {
-                if (posTunnelWant && t > posTunnelHoldUntil) setPositionTunnel(false, -1L, t, "snap_miss");
-                return;
-            }
+            if (here == null || here.confidence < 0.5f) { holdPositionTunnel(t, "snap_miss"); return; }
             d = roads.tunnelOnApproach(here, POS_TUNNEL_START_M, route, cameraPassThroughM);
         } catch (RuntimeException e) {
             writeDebugLog("TUNNEL_POS: error=" + e.getClass().getSimpleName());
@@ -739,15 +735,30 @@ public final class CoreService extends Service {
         }
         if (Double.isNaN(d)) { setPositionTunnel(false, -1L, t, "none"); return; }
         long meters = Math.max(0L, Math.round(d));
-        posTunnelHoldUntil = t + (meters < 100L ? POS_TUNNEL_INSIDE_HOLD_MS : POS_TUNNEL_APPROACH_HOLD_MS);
+        posTunnelHoldUntil = t + POS_TUNNEL_HOLD_MS;
+        posTunnelFixDist = meters;
+        posTunnelFixMs = t;
+        posTunnelFixSpeed = pose.speedMps;
         setPositionTunnel(true, meters, t, route != null ? "route" : "road");
+    }
+
+    /** No usable fix: keep an announced tunnel, counting the distance down at the last speed, until the hold ends. */
+    private void holdPositionTunnel(long t, String why) {
+        if (!posTunnelWant) return;
+        if (t > posTunnelHoldUntil || posTunnelFixMs < 0L) { setPositionTunnel(false, -1L, t, why); return; }
+        setPositionTunnel(true, estimatedTunnelDistance(posTunnelFixDist, posTunnelFixSpeed, t - posTunnelFixMs), t, "hold");
+    }
+
+    static long estimatedTunnelDistance(long fixMeters, float speedMps, long elapsedMs) {
+        if (fixMeters <= 0L || elapsedMs <= 0L || !(speedMps > 0f)) return Math.max(0L, fixMeters);
+        return Math.max(0L, fixMeters - Math.round(speedMps * elapsedMs / 1000.0));
     }
 
     private void setPositionTunnel(boolean want, long meters, long t, String why) {
         if (!want && !posTunnelWant) return;
         posTunnelWant = want;
         posTunnelDist = want ? meters : -1L;
-        if (!want) posTunnelHoldUntil = -1L;
+        if (!want) { posTunnelHoldUntil = -1L; posTunnelFixMs = -1L; }
         long bucket = want ? (meters < 50L ? 0L : (meters / 50L) * 50L) : -1L;
         if (bucket != posTunnelLogged) {
             posTunnelLogged = bucket;
@@ -788,6 +799,7 @@ public final class CoreService extends Service {
         posTunnelWant = false;
         posTunnelDist = -1L;
         posTunnelHoldUntil = -1L;
+        posTunnelFixMs = -1L;
         cpMapTunnel = -1;
         aaMapTunnel = -1;
         sendTunnelPe00(false, -1L);

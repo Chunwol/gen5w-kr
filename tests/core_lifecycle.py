@@ -41,7 +41,8 @@ methods = '\n'.join(method(sig) for sig in [
     'private boolean sendTunnelPe00(', 'private boolean syncAaTunnel(',
     'private boolean applyTunnelPe00()', 'private boolean syncCarPlayTunnel(',
     'private void maintainTunnelPe00()', 'private void yieldAaToCarPlay()',
-    'private void finalTunnelClear()', 'private void shutdownOutputs()', 'private void yieldToStock(', 'private int smoothOwnership(',
+    'private void finalTunnelClear()', 'private void setPositionTunnel(', 'private void holdPositionTunnel(',
+    'static long estimatedTunnelDistance(', 'private void shutdownOutputs()', 'private void yieldToStock(', 'private int smoothOwnership(',
     'private void flushAaClear()', 'private void renderAaTbt(', 'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel) {',
     'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel, final Maneuver maneuver) {',
     'private void renderAaLaneNow(byte[] frame)', 'private void renderAaLane(', 'private void writeAaLanes(', 'private void updateAaLaneOutput(', 'private void writeAaRoute()',
@@ -205,7 +206,8 @@ public class CoreLifecycleTest {
     boolean pe00Missing, phoneTunnelSent;
     long lastPe00Bucket = Long.MIN_VALUE, lastPe00Ms = Long.MIN_VALUE;
     boolean cpTunnelWant, aaTunnelWant;
-    boolean posTunnelWant; long posTunnelDist = -1L, posTunnelHoldUntil = -1L;
+    boolean posTunnelWant; long posTunnelDist = -1L, posTunnelHoldUntil = -1L, posTunnelFixMs = -1L, posTunnelFixDist = -1L, posTunnelLogged = Long.MIN_VALUE;
+    float posTunnelFixSpeed; static final long POS_TUNNEL_HOLD_MS = 600000L;
     long cpTunnelDist = -1L, aaTunnelDist = -1L;
     int currentIcon1, currentIcon2;
     long currentDist=-1; String currentRoadName;
@@ -335,6 +337,17 @@ public class CoreLifecycleTest {
         check(NavigationCluster.pe00Exist==0, "both tunnel sources gone clears PE_00");
         pt.posTunnelWant=true; pt.posTunnelDist=100; pt.applyTunnelPe00(); pt.finalTunnelClear();
         check(NavigationCluster.pe00Exist==0 && !pt.posTunnelWant, "shutdown clears the position tunnel");
+        // GPS lost before the mouth: the distance counts down at the last speed and the flag holds through the tunnel.
+        CoreLifecycleTest gh=new CoreLifecycleTest(); gh.clock=10000;
+        gh.posTunnelFixDist=300; gh.posTunnelFixMs=10000; gh.posTunnelFixSpeed=20f; gh.posTunnelHoldUntil=10000+600000;
+        gh.setPositionTunnel(true,300,10000,"road");
+        gh.holdPositionTunnel(15000,"hold_expired");
+        check(gh.posTunnelWant && NavigationCluster.pe00Exist==1 && NavigationCluster.pe00Dist==200, "hold counts 300 m down to 200 m after 5 s at 20 m/s");
+        gh.holdPositionTunnel(200000,"hold_expired");
+        check(gh.posTunnelWant && NavigationCluster.pe00Dist==0, "inside the tunnel without GPS the flag stays at distance 0");
+        gh.holdPositionTunnel(10000+600001,"hold_expired");
+        check(!gh.posTunnelWant && NavigationCluster.pe00Exist==0, "the hold ends after 10 min without a fix");
+        check(estimatedTunnelDistance(500,0f,9000)==500 && estimatedTunnelDistance(0,30f,9000)==0, "no speed keeps the fix distance");
         // Only an observed local failure remains pending for recovery.
         q.syncAaTunnel(true,400); q.expectErrors=true; NavigationCluster.failPe00=1;
         q.syncAaTunnel(false,-1); check(q.phoneTunnelSent, "failed clear stays pending");
