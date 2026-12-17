@@ -40,6 +40,10 @@ public final class HudMapMatcher {
         public final boolean exitTunnel;
         public final int roadFeatureIcon;
         public final RoadGraphSource.RouteStep routeStep;
+        /** Stock guide value the map stores for the confirmed (approach -> exit) pair, see RoadGraphSource#guideCode. */
+        public final int guideValue;
+        /** Stock cluster code for {@link #guideValue}, ClusterIcon.NONE when the map has none. */
+        public final int guideIcon;
         /** |map walk - phone distance| in metres for a confident result, NaN otherwise. */
         final double distanceErrorM;
 
@@ -57,7 +61,8 @@ public final class HudMapMatcher {
                 boolean exitTunnel,
                 int roadFeatureIcon,
                 double distanceErrorM,
-                RoadGraphSource.RouteStep routeStep) {
+                RoadGraphSource.RouteStep routeStep,
+                int guideValue) {
             this.confident = confident;
             this.sideStreetMask = sideStreetMask;
             this.mainExitAngleDeg = mainExitAngleDeg;
@@ -72,11 +77,13 @@ public final class HudMapMatcher {
             this.roadFeatureIcon = roadFeatureIcon;
             this.distanceErrorM = distanceErrorM;
             this.routeStep = routeStep;
+            this.guideValue = guideValue;
+            this.guideIcon = HafGuideCodes.clusterIcon(guideValue);
         }
 
         static MatchResult fail(String diag) {
             return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false,
-                    ClusterIcon.NONE, Double.NaN, null);
+                    ClusterIcon.NONE, Double.NaN, null, HafGuideCodes.NO_DATA);
         }
     }
 
@@ -267,6 +274,9 @@ public final class HudMapMatcher {
         String exitName = (spokes.outgoingRoadNames != null && chosenIdx < spokes.outgoingRoadNames.length
                 && spokes.outgoingRoadNames[chosenIdx] != null)
                 ? spokes.outgoingRoadNames[chosenIdx] : "";
+        int exitEdge = spokes.outgoingEdgeIds != null && chosenIdx < spokes.outgoingEdgeIds.length
+                ? spokes.outgoingEdgeIds[chosenIdx] : -1;
+        int guideValue = exitEdge >= 0 ? active.guideCode(approach.edgeId, exitEdge) : HafGuideCodes.NO_DATA;
         boolean exitTun = spokes.outgoingLinkAttrs != null
                 && chosenIdx < spokes.outgoingLinkAttrs.length
                 && (spokes.outgoingLinkAttrs[chosenIdx] & RoadGraphSource.ATTR_TUNNEL) != 0;
@@ -280,7 +290,9 @@ public final class HudMapMatcher {
                 + (exitTun ? ",tun=1" : "")
                 + (roadFeature != ClusterIcon.NONE ? ",roadIcon=0x" + Integer.toHexString(roadFeature) : "")
                 + (lanes != null ? ",mapLanes=" + approach.laneCount : "")
-                + (altIndex > 0 ? ",alt=" + altIndex : "");
+                + (altIndex > 0 ? ",alt=" + altIndex : "")
+                + (guideValue >= 0 ? ",rg=0x" + Integer.toHexString(guideValue)
+                        : guideValue == HafGuideCodes.NO_RECORD ? ",rg=none" : "");
         String exitLabel = exitName.trim();
         String label = exitTun && exitLabel.length() > 2 && exitLabel.endsWith("터널")
                 ? exitLabel : approach.intersectionName;
@@ -289,7 +301,8 @@ public final class HudMapMatcher {
                 spokes.outgoingEdgeIds != null
                         && chosenIdx < spokes.outgoingEdgeIds.length
                         ? new RoadGraphSource.RouteStep(active, snapped, approach.edgeId,
-                                spokes.outgoingEdgeIds[chosenIdx], spokes.roundabout) : null);
+                                spokes.outgoingEdgeIds[chosenIdx], spokes.roundabout) : null,
+                guideValue);
     }
 
     private static int pickGradeIcon(RoadGraphSource.NodeSpokes spokes, int icon, int chosen,

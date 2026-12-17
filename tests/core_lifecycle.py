@@ -67,7 +67,7 @@ public class CoreLifecycleTest {
         static final int OVERPASS_ENTRY_LC=0x58, OVERPASS_ENTRY_R=0x57, OVERPASS_SIDE_L=0x52, OVERPASS_SIDE_R=0x51;
         static final int UNDERPASS_ENTRY_LC=0x5b, UNDERPASS_ENTRY_R=0x5a, UNDERPASS_SIDE_L=0x55, UNDERPASS_SIDE_R=0x54;
         static final int IC_ENTER_C=0xa0, IC_ENTER_R=0xa1, IC_ENTER_L=0xa2, IC_EXIT_C=0xa3, IC_EXIT_R=0xa4, IC_EXIT_L=0xa5;
-        static final int TOLL=0xb2, REST_AREA=0xb7, FERRY=0xb0;
+        static final int TOLL=0xb2, REST_AREA=0xb7, FERRY=0xb0, DROWSY_SHELTER=0xb6;
         static int of(Maneuver m) { return -1; }
         static boolean tunnelAhead(int icon, String a, String b) {
             return (icon == 0x41 || icon == 0xac || icon == 0x42 || icon == 0x47 || icon == 0x90 || icon == 0x91) && isTunnelText(a, b);
@@ -208,6 +208,7 @@ public class CoreLifecycleTest {
     boolean cpTunnelWant, aaTunnelWant;
     boolean posTunnelWant; long posTunnelDist = -1L, posTunnelHoldUntil = -1L, posTunnelFixMs = -1L, posTunnelFixDist = -1L, posTunnelLogged = Long.MIN_VALUE;
     float posTunnelFixSpeed; static final long POS_TUNNEL_HOLD_MS = 600000L;
+    boolean posTollWant; long posTollDist = -1L;
     long cpTunnelDist = -1L, aaTunnelDist = -1L;
     int currentIcon1, currentIcon2;
     long currentDist=-1; String currentRoadName;

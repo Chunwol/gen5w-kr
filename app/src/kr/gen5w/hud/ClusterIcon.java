@@ -15,6 +15,8 @@ public final class ClusterIcon {
     /** 0xb0 is the stock FERRY glyph (iAP2 maneuver 15). The 0.3.123-0.3.126 builds called it TUNNEL and drew it
      * for tunnel mouths; the car showed a boat there (2026-12-10). No stock evidence names a tunnel glyph. */
     public static final int TOLL = 0xb2, REST_AREA = 0xb7, FERRY = 0xb0;
+    /** Stock RG 0x62 (npkg image map\\rg\\r1\\r1_98 reads "졸음쉼터") maps to 0xb6, not the rest-area 0xb7. */
+    public static final int DROWSY_SHELTER = 0xb6;
 
     private ClusterIcon() {}
 
@@ -31,6 +33,21 @@ public final class ClusterIcon {
         // when the app uses a maneuver type absent from V039's switch table.
         return m != null && m.junctionType == 1 && m.drivingSide == 0
                 ? roundaboutByAngle(m.exitAngle) : NONE;
+    }
+
+    /** Side a turn icon points to: 1 right, -1 left, 0 straight or no side (meanings from the stock npkg images
+     * map\\rg\\r1\\r1_<RG id>.png). Used only to refuse a map code that contradicts the phone. */
+    public static int turnSide(int icon) {
+        switch (icon) {
+            case 0x42: case 0x43: case 0x44: case 0x90: case 0x93: case 0xa1: case 0xa4: case 0x57: case 0x51:
+            case 0x5a: case 0x54: case 0xad:
+                return 1;
+            case 0x45: case 0x46: case 0x47: case 0x4c: case 0x91: case 0x95: case 0xa2: case 0xa5: case 0x52:
+            case 0x55: case 0xae:
+                return -1;
+            default:
+                return 0;
+        }
     }
 
     public static boolean isRoundabout(Maneuver m) {
@@ -313,6 +330,7 @@ public final class ClusterIcon {
     private static int facilityIcon(String road, String desc) {
         if (isIntersectionName(road) || isIntersectionName(desc)) return NONE;
         if (isTollText(road) || isTollText(desc)) return TOLL;
+        if (isDrowsyShelterText(road) || isDrowsyShelterText(desc)) return DROWSY_SHELTER;
         if (isRestAreaText(road) || isRestAreaText(desc)) return REST_AREA;
         return NONE;
     }
@@ -338,7 +356,11 @@ public final class ClusterIcon {
 
     private static boolean isRestAreaText(String s) {
         if (s == null || s.isEmpty()) return false;
-        return s.contains("휴게소") || s.contains("졸음쉼터");
+        return s.contains("휴게소");
+    }
+
+    private static boolean isDrowsyShelterText(String s) {
+        return s != null && (s.contains("졸음쉼터") || s.contains("졸음 쉼터"));
     }
 
     private static boolean hasTgToken(String s) {

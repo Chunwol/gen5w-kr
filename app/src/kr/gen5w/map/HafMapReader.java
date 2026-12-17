@@ -17,6 +17,8 @@ import java.util.Set;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 
+import kr.gen5w.hud.ClusterIcon;
+
 /**
  * On-device read-only OEM HAF v4 reader for /storage/navi(2)/navi (VIT_KOR_LE_3D.hafp*).
  * Pure Java 7 / Android API 18+ safe (no Android imports). Coordinates use OEM HAF
@@ -96,6 +98,10 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         final int[][][] fwdLaneAngles;
         final int[][][] bwdLaneAngles;
         final Map<Integer, int[]> nodeAdj;
+        /** Stock 25-bit link id (bucket<<21 | multiLink<<9 | subLink) per sub-link. */
+        int[] linkIds;
+        /** Guide pairs {exitLinkId, value} for entering the link's eNode (fwd) or sNode (bwd); null = no data. */
+        int[][] fwdGuides, bwdGuides;
 
         DecodedParcel(
                 long key,
@@ -636,7 +642,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM,
             RouteStep route, double passThroughM) {
         if (target == null || target.edgeId <= 0) return Double.NaN;
-        return walkApproach(start, target, limitM, route, passThroughM);
+        return walkApproach(start, target, limitM, route, passThroughM, 0);
     }
 
     /**
@@ -647,12 +653,22 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
      */
     public synchronized double tunnelOnApproach(EdgeMatch start, double limitM, RouteStep route, double passThroughM) {
         if (start != null && (start.linkAttrs & ATTR_TUNNEL) != 0) return 0.0;
-        return walkApproach(start, null, limitM, route, passThroughM);
+        return walkApproach(start, null, limitM, route, passThroughM, 0);
     }
 
-    /** target == null: find the first tunnel link instead of a target link. */
+    /**
+     * Along-road distance to the next node where the map's stock guide record for the walked pair
+     * (link -> next link) converts to the cluster toll icon (0xb2, e.g. a toll plaza, uHafRgCode 0x0046),
+     * NaN when none lies within {@code limitM} on the same confirmed walk as {@link #tunnelOnApproach}.
+     */
+    public synchronized double tollOnApproach(EdgeMatch start, double limitM, RouteStep route, double passThroughM) {
+        return walkApproach(start, null, limitM, route, passThroughM, ClusterIcon.TOLL);
+    }
+
+    /** target == null: find the first tunnel link (guideIcon 0) or the first node whose guide record gives
+     * {@code guideIcon} instead of a target link. */
     private double walkApproach(EdgeMatch start, EdgeMatch target, double limitM,
-            RouteStep route, double passThroughM) {
+            RouteStep route, double passThroughM, int guideIcon) {
         if (!available || start == null || !(limitM > 0) || limitM > 2000
                 || start.edgeId <= 0) return Double.NaN;
         DecodedParcel parcel = parcelBySeq((start.edgeId >>> 17) & 0x3fff);
@@ -705,7 +721,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             }
             if (next == null) return Double.NaN;
             if ((next.linkAttrs & ATTR_ROTARY) != 0 && !inRotary) return Double.NaN;
-            if (target == null && (next.linkAttrs & ATTR_TUNNEL) != 0) return endDistance;
+            if (target == null && guideIcon <= 0 && (next.linkAttrs & ATTR_TUNNEL) != 0) return endDistance;
+            if (target == null && guideIcon > 0 && next.parcel == parcel && parcel.linkIds != null) {
+                int[] pairs = rev ? parcel.bwdGuides[sub] : parcel.fwdGuides[sub];
+                int exitLink = parcel.linkIds[next.subIdx];
+                for (int k = 0; pairs != null && k + 1 < pairs.length; k += 2) {
+                    if (pairs[k] == exitLink && HafGuideCodes.clusterIcon(pairs[k + 1]) == guideIcon) return endDistance;
+                }
+            }
             parcel = next.parcel; sub = next.subIdx; rev = next.rev;
             endDistance += parcel.lengthM[sub];
         }
@@ -1116,6 +1139,25 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return new NodeSpokes(nodeId, inHeading, bearings, names, eids, roundabout, walkedM, approach, attrs);
     }
 
+    @Override
+    public synchronized int guideCode(int approachEdgeId, int exitEdgeId) {
+        int seq = (approachEdgeId >>> 17) & 0x3fff;
+        if (((exitEdgeId >>> 17) & 0x3fff) != seq) return HafGuideCodes.NO_DATA;
+        DecodedParcel dp = parcelBySeq(seq);
+        if (dp == null || dp.linkIds == null) return HafGuideCodes.NO_DATA;
+        int in = (approachEdgeId >>> 1) & 0xffff;
+        int out = (exitEdgeId >>> 1) & 0xffff;
+        if (in >= dp.subCount || out >= dp.subCount) return HafGuideCodes.NO_DATA;
+        // Entering the node at the end of a forward walk (sNode -> eNode) uses the first guide field.
+        int[] pairs = (approachEdgeId & 1) == 0 ? dp.fwdGuides[in] : dp.bwdGuides[in];
+        if (pairs == null) return HafGuideCodes.NO_DATA;
+        int exitLink = dp.linkIds[out];
+        for (int k = 0; k + 1 < pairs.length; k += 2) {
+            if (pairs[k] == exitLink) return pairs[k + 1];
+        }
+        return HafGuideCodes.NO_RECORD;
+    }
+
     private EdgeMatch makeEdgeMatch(
             DecodedParcel dp,
             int si,
@@ -1374,6 +1416,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         int[] ptsLatU = new int[capPts];
         int[][][] fwdLaneAngles = new int[capSubs][][];
         int[][][] bwdLaneAngles = new int[capSubs][][];
+        int[] linkIds = new int[capSubs];
+        int[][] fwdGuides = new int[capSubs][];
+        int[][] bwdGuides = new int[capSubs][];
         int subCount = 0;
         int ptsCount = 0;
 
@@ -1502,6 +1547,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                                 polyCnt = growShort(polyCnt, newCap);
                                 fwdLaneAngles = growLaneArray(fwdLaneAngles, newCap);
                                 bwdLaneAngles = growLaneArray(bwdLaneAngles, newCap);
+                                linkIds = growInt(linkIds, newCap);
+                                fwdGuides = java.util.Arrays.copyOf(fwdGuides, newCap);
+                                bwdGuides = java.util.Arrays.copyOf(bwdGuides, newCap);
                             }
                             if (ptsCount + npts > ptsLonU.length) {
                                 int newPCap = Math.max(ptsLonU.length * 2, ptsCount + npts + 256);
@@ -1528,6 +1576,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                             roadNames[idx] = rName;
                             polyOff[idx] = pBase;
                             polyCnt[idx] = (short) npts;
+                            linkIds[idx] = (bi << 21) | (mi << 9) | si;
 
                             lengthM[idx] = arcLengthMeters(ptsLonU, ptsLatU, pBase, npts);
                             fwdStartBrg[idx] = chordBearingStart(ptsLonU, ptsLatU, pBase, npts);
@@ -1542,6 +1591,10 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                                 bwdIntersections[idx] = decodeRgIntersection(sec, rgBase, bwdGuideByteOff, nameBase);
                                 bwdLaneAngles[idx] = decodeRgLanes(sec, rgBase, bwdGuideByteOff, formatVer);
                             }
+                            fwdGuides[idx] = fwdGuideByteOff >= 0
+                                    ? decodeRgGuides(sec, rgBase, fwdGuideByteOff, formatVer) : null;
+                            bwdGuides[idx] = bwdGuideByteOff >= 0
+                                    ? decodeRgGuides(sec, rgBase, bwdGuideByteOff, formatVer) : null;
                         }
                     }
                 }
@@ -1564,12 +1617,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             nodeAdj.put(entry.getKey(), arr);
         }
 
-        return new DecodedParcel(
+        DecodedParcel decoded = new DecodedParcel(
                 key, seq, pMinLon, pMinLat, pMaxLon, pMaxLat, subCount,
                 sNode, eNode, oneWay, lanes, hwyClass, linkAttrs, roadNames,
                 fwdIntersections, bwdIntersections, lengthM,
                 fwdStartBrg, fwdEndBrg, bwdStartBrg, bwdEndBrg,
                 polyOff, polyCnt, ptsLonU, ptsLatU, fwdLaneAngles, bwdLaneAngles, nodeAdj);
+        decoded.linkIds = linkIds;
+        decoded.fwdGuides = fwdGuides;
+        decoded.bwdGuides = bwdGuides;
+        return decoded;
     }
 
     /** V039 GetIntersectionNameId uses RGFrame bit 15 and a halfword ID in the parcel string table. */
@@ -1592,6 +1649,65 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             if (Character.isISOControl(c) || c == '\ufffd') return "";
         }
         return label;
+    }
+
+    /**
+     * Stock guide records of one link direction (libExSLNavi hafp_v4 GetGuideList 0x02df4b48 +
+     * GetDirRecordByCnt 0x03265de4): flattened {exitLinkId, value} pairs. A record is admitted when w0 bit 31 is
+     * set or its code is 0xfffe; its B words are the exit link ids (25 bits). Entries flagged as a neighbour
+     * parcel (bit 28) are not resolvable here and are skipped. Returns null when the frame is unreadable.
+     */
+    public static int[] decodeRgGuides(byte[] sec, int rgBase, int guideByteOff, int fmtVer) {
+        if (sec == null || rgBase <= 0 || guideByteOff < 0) return null;
+        int recOff = rgBase + guideByteOff;
+        if (recOff < 0 || recOff + 4 > sec.length) return null;
+        int flags = u16le(sec, recOff + 2);
+        if ((flags & 0x2000) == 0) return null;
+        int dirPtrOff = recOff + (((flags & 0x8000) != 0) ? 6 : 4);
+        if (dirPtrOff + 2 > sec.length) return null;
+        int dirBase = recOff + (u16le(sec, dirPtrOff) << 1);
+        boolean ver32 = fmtVer > 0x9e33;
+        int dirInfoLen = ver32 ? 4 : 2;
+        if (dirBase < 0 || dirBase + dirInfoLen > sec.length) return null;
+        int dirInfo = ver32 ? i32le(sec, dirBase) : u16le(sec, dirBase);
+        int count = (dirInfo >>> 12) & 0xf;
+        boolean hasHighFlag = ver32 && ((dirInfo & 0x80000000) != 0);
+        boolean verW1 = fmtVer > 0x9f62;
+        int[] out = new int[0];
+        int n = 0;
+        int c = dirBase + dirInfoLen;
+        for (int r = 0; r < count; r++) {
+            if (c + 4 > sec.length) return null;
+            int w0 = i32le(sec, c);
+            c += 4;
+            int w1 = 0;
+            if (verW1) {
+                if (c + 4 > sec.length) return null;
+                w1 = i32le(sec, c);
+                c += 4;
+            }
+            if (c + 2 > sec.length) return null;
+            int code = u16le(sec, c);
+            c += 2;
+            if (hasHighFlag) c += 2;
+            if ((w0 & 0x01000000) != 0) c += 2;
+            if (verW1 && (w1 & 1) != 0) c += 1;
+            int nA = (w0 >>> 20) & 0xf;
+            int nB = (w0 >>> 26) & 0x1f;
+            c += nA * 4;
+            if (c + nB * 4 > sec.length) return null;
+            boolean admitted = (w0 & 0x80000000) != 0 || code == 0xfffe;
+            for (int k = 0; k < nB; k++) {
+                int b = i32le(sec, c + k * 4);
+                if (!admitted || (b & 0x10000000) != 0) continue;
+                if (n + 2 > out.length) out = java.util.Arrays.copyOf(out, Math.max(8, out.length * 2));
+                out[n++] = b & 0x1ffffff;
+                out[n++] = code | ((w0 & 0x800) != 0 ? HafGuideCodes.W0_BIT11 : 0);
+            }
+            c += nB * 4;
+            if (verW1 && (w1 & 1) != 0) c += 1;
+        }
+        return java.util.Arrays.copyOf(out, n);
     }
 
     /**

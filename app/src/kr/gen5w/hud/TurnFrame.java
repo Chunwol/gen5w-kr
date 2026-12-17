@@ -176,6 +176,7 @@ public final class TurnFrame {
             case 0xb0: return "\ud398\ub9ac";
             case 0xb2: return "\uc694\uae08\uc18c";
             case 0xb7: return "\ud734\uac8c\uc18c";
+            case 0xb6: return "\uc878\uc74c\uc27c\ud130";
             default: return "";
         }
     }

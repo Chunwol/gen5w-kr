@@ -162,6 +162,13 @@ public interface RoadGraphSource {
 
     boolean isAvailable();
 
+    /**
+     * Stock guide value the map stores for leaving {@code approachEdgeId} into {@code exitEdgeId} at the node
+     * between them: uHafRgCode in the low 16 bits (plus {@link HafGuideCodes#W0_BIT11}), or
+     * {@link HafGuideCodes#NO_RECORD} / {@link HafGuideCodes#NO_DATA}.
+     */
+    int guideCode(int approachEdgeId, int exitEdgeId);
+
     EdgeMatch snap(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg);
 
     /**

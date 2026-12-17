@@ -222,6 +222,13 @@ public final class CoreService extends Service {
                         icon = ClusterIcon.of(resolved);
                     }
                 }
+                long tollMeters = StockTurn.tollBeforeManeuver(posTollWant, posTollDist, icon, meters);
+                if (tollMeters >= 0L) {
+                    maneuver = null;
+                    secondIcon = icon;
+                    icon = ClusterIcon.TOLL;
+                    meters = tollMeters;
+                }
                 int previousStockIcon = cpStockIcon;
                 byte[] previousMapLanes = lastMapMatchedLanes;
                 cpStockIcon = ClusterIcon.NONE;
@@ -254,7 +261,8 @@ public final class CoreService extends Service {
                             cpNearGuideDist = 0L;
                         }
                         cpStockNear = frame.near;
-                        frame = applyMapMatch(frame, maneuver, icon, meters, "CP");
+                        frame = tollMeters >= 0L ? frame.withRoadFeatureIcon(ClusterIcon.TOLL)
+                                : applyMapMatch(frame, maneuver, icon, meters, "CP");
                     }
                     if (!cpStockLabel.equals(matchedStockLabel)) {
                         cpStockLabel = matchedStockLabel;
@@ -766,6 +774,48 @@ public final class CoreService extends Service {
         }
         applyTunnelPe00();
     }
+    /** Map toll plaza ahead of the car on the phone route (stock guide code -> 0xb2); io thread only. */
+    private boolean posTollWant;
+    private long posTollDist = -1L;
+    private long posTollLogged = Long.MIN_VALUE;
+    static final double POS_TOLL_START_M = 1000.0;
+
+    /**
+     * Position-based toll plaza: the same confirmed walk as {@link #positionTunnel}, looking for the node whose
+     * stock guide record converts to the toll icon. Phones often announce a toll plaza only as "straight";
+     * the stock navigation lists it as its own guidance point. No hold: plazas are open sky.
+     */
+    private void positionToll(VehiclePose pose, boolean usable, long t, RoadGraphSource.RouteStep route) {
+        HafMapReader roads = hafMapReader;
+        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && roads != null && roads.isAvailable();
+        if (!enabled || !usable) { setPositionToll(-1L, enabled ? "no_fix" : "off"); return; }
+        double d;
+        try {
+            RoadGraphSource.EdgeMatch here = roads.snap(pose.extrapolate(t), 20.0, 30.0);
+            if (here == null || here.confidence < 0.5f) { setPositionToll(-1L, "snap_miss"); return; }
+            d = roads.tollOnApproach(here, POS_TOLL_START_M, route, cameraPassThroughM);
+        } catch (RuntimeException e) {
+            writeDebugLog("TOLL_POS: error=" + e.getClass().getSimpleName());
+            return;
+        }
+        setPositionToll(Double.isNaN(d) ? -1L : Math.max(0L, Math.round(d)), route != null ? "route" : "road");
+    }
+
+    private void setPositionToll(long meters, String why) {
+        boolean want = meters >= 0L;
+        if (!want && !posTollWant) return;
+        posTollWant = want;
+        posTollDist = want ? meters : -1L;
+        long bucket = want ? (meters / 10L) * 10L : -1L;
+        if (bucket == posTollLogged) return;
+        if (want ? (posTollLogged < 0L || Math.abs(bucket - posTollLogged) >= 50L) : true) {
+            writeDebugLog("TOLL_POS: " + (want ? "dist=" + bucket + "m via=" + why : "clear why=" + why));
+        }
+        posTollLogged = bucket;
+        if (session != null && session.hasPhoneRoute()) session.rerender();
+        else if (isAaGuidanceActive()) { aaRoute.invalidateOutput(); writeAaRoute(); }
+    }
+
     private boolean syncCarPlayTunnel(boolean active, long meters) {
         boolean effective = cpMapTunnel >= 0 ? (cpMapTunnel == 1 && meters >= 0L && meters <= 1000L) : active;
         cpTunnelWant = effective;
@@ -1474,6 +1524,11 @@ public final class CoreService extends Service {
         if (mapMatchEnabled && res.confident) {
             matchedMapTunnel = (res.exitTunnel && ClusterIcon.tunnelEntranceIcon(displayIcon)) ? 1 : 0;
         }
+        int guideIcon = mapMatchEnabled && res.confident ? acceptedGuideIcon(res, maneuver, displayIcon, tag) : ClusterIcon.NONE;
+        if (guideIcon != ClusterIcon.NONE) {
+            lastMapMatchedLanes = (geometryEligible && hafLaneEnabled) ? res.synthesizedLanes : null;
+            return guideFrame(maneuver, guideIcon, dist, base.near, res);
+        }
         if (!geometryEligible) { lastMapMatchedLanes = null; return base; }
         if (underpassType) {
             // The map may say the exit is a tunnel, but no stock evidence names a tunnel glyph: 0xb0, which
@@ -1530,6 +1585,46 @@ public final class CoreService extends Service {
         return new StockTurn.Frame(outDisplayType, outMask, outDir, base.combiSideStreet, true);
     }
 
+    private int lastGuideLogIcon = Integer.MIN_VALUE;
+    private String lastGuideLogKey = "";
+
+    /**
+     * The stock cluster code the map stores for the confirmed junction (HAF v4 guide record, see HafGuideCodes)
+     * replaces the phone-derived icon, as the stock navigation would send it. Destination, waypoint and ferry
+     * icons are not junction guidance and stay; a map code whose side contradicts the phone's turn is refused.
+     */
+    private int acceptedGuideIcon(HudMapMatcher.MatchResult res, Maneuver maneuver, int displayIcon, String tag) {
+        int guide = res.guideIcon;
+        if (guide == ClusterIcon.NONE || guide == displayIcon) return ClusterIcon.NONE;
+        if (StockTurn.isDestWaypoint(maneuver, displayIcon) || displayIcon == ClusterIcon.FERRY) return ClusterIcon.NONE;
+        int phoneSide = ClusterIcon.turnSide(displayIcon), mapSide = ClusterIcon.turnSide(guide);
+        String key = tag + "|" + displayIcon + "|" + res.guideValue;
+        boolean conflict = phoneSide != 0 && mapSide != 0 && phoneSide != mapSide;
+        if (!key.equals(lastGuideLogKey)) {
+            lastGuideLogKey = key;
+            writeDebugLog("MAPGUIDE[" + tag + "]: " + (conflict ? "conflict" : "apply")
+                    + " rg=0x" + Integer.toHexString(res.guideValue)
+                    + " map=0x" + Integer.toHexString(guide)
+                    + " phone=0x" + Integer.toHexString(displayIcon) + " " + res.diagnostic);
+        }
+        return conflict ? ClusterIcon.NONE : guide;
+    }
+
+    /** Frame for a map guide code: stock near geometry for that code, with the map's side streets and arrow on a
+     * near turn (the same exit the code belongs to). The type of the phone maneuver is not used: it must not turn
+     * the stock code into a phone fork or U-turn frame. */
+    private static StockTurn.Frame guideFrame(Maneuver maneuver, int guideIcon, long dist, boolean near,
+                                              HudMapMatcher.MatchResult res) {
+        Maneuver neutral = maneuver == null ? null : maneuver.copy();
+        if (neutral != null) neutral.type = -1;
+        StockTurn.Frame g = StockTurn.build(neutral, guideIcon, dist, near);
+        if (g.near && g.displayType == StockTurn.DISPLAY_TURN && res.sideStreetMask != 0
+                && res.directionType >= 0 && res.directionType < 48) {
+            g = new StockTurn.Frame(g.displayType, res.sideStreetMask, res.directionType, g.combiSideStreet, true);
+        }
+        return g.withRoadFeatureIcon(guideIcon);
+    }
+
     /** io thread. Writes the cached AA turn; it stays pending until a write succeeds. */
     private void writeAaRoute() {
         if (!aaRoute.routePending()) return;
@@ -1540,6 +1635,15 @@ public final class CoreService extends Service {
         Maneuver maneuver = aaRoute.maneuver();
         int displayIcon = TurnFrame.effectiveIcon(icon, dist);
         int displaySecond = dist > TurnFrame.farStraightThresholdMeters() ? 0 : secondIcon;
+        long phoneDist = dist;
+        long tollMeters = StockTurn.tollBeforeManeuver(posTollWant, posTollDist, displayIcon, dist);
+        if (tollMeters >= 0L) {
+            maneuver = null;
+            displaySecond = displayIcon;
+            displayIcon = ClusterIcon.TOLL;
+            dist = tollMeters;
+            road = "";
+        }
         int previousStockIcon = aaStockIcon;
         String key = StockTurn.maneuverKey(maneuver, displayIcon, road);
         if (aaNearManeuverKey == null || !aaNearManeuverKey.equals(key)) {
@@ -1558,7 +1662,8 @@ public final class CoreService extends Service {
             aaNearGuideDist = 0L;
         }
         aaStockNear = frame.near;
-        frame = applyMapMatch(frame, maneuver, displayIcon, dist, "AA");
+        frame = tollMeters >= 0L ? frame.withRoadFeatureIcon(ClusterIcon.TOLL)
+                : applyMapMatch(frame, maneuver, displayIcon, dist, "AA");
         aaStockLabel = matchedStockLabel;
         aaMapTunnel = matchedMapTunnel;
         try {
@@ -1590,7 +1695,7 @@ public final class CoreService extends Service {
                 cluster.updateTPCrossroadName(crossroadName(cross));
                 lastCrossroadSent = cross;
             }
-            if (!syncAaTunnel(tunnel, dist)) return;
+            if (!syncAaTunnel(tunnel, phoneDist)) return;
             aaRoute.routeSent();
             updateAaLaneOutput(displayIcon, maneuver, now(), previousStockIcon);
             writeDebugLog("OURS updateTBTInfo " + frame.displayType + " " + frame.sideStreet + " " + frame.directionDegrees + " " + distVal
@@ -1676,7 +1781,10 @@ public final class CoreService extends Service {
                 && pose.hasSpeed() && !Float.isInfinite(pose.speedMps);
         if (!fresh || pose.speedMps < 2f) {
             // Standing still keeps the tunnel state (a queue at the mouth); a lost pose holds it for a while.
-            if (!fresh || !lastPhoneGuidingSent) positionTunnel(pose, false, t, null);
+            if (!fresh || !lastPhoneGuidingSent) {
+                positionTunnel(pose, false, t, null);
+                positionToll(pose, false, t, null);
+            }
             cameraShadowId = Integer.MIN_VALUE;
             // Standing still (red light) keeps the road's limit: the heading is unreliable, the road is not.
             if (!fresh) { roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0; }
@@ -1705,6 +1813,7 @@ public final class CoreService extends Service {
         boolean tunnels = lastPhoneGuidingSent && mapMatchEnabled && hafMapReader != null;
         RoadGraphSource.RouteStep route = cam == null && !zones && !tunnels ? null : cameraRouteStep(pose, t);
         positionTunnel(pose, true, t, route);
+        positionToll(pose, true, t, route);
         HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
                 CameraFrame.MAX_START_DISTANCE_M, hafMapReader, HUD_CAMERA_FILTER, route,
                 mapMatchEnabled ? cameraPassThroughM : 0.0);

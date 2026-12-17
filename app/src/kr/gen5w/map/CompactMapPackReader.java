@@ -248,6 +248,9 @@ public final class CompactMapPackReader implements RoadGraphSource {
     public boolean isAvailable() { return valid; }
 
     @Override
+    public int guideCode(int approachEdgeId, int exitEdgeId) { return HafGuideCodes.NO_DATA; }
+
+    @Override
     public EdgeMatch snap(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg) {
         if (!valid || pose == null || !pose.isValidCoordinate()) return null;
         int cLat0 = coordToCell(pose.latDeg, cellSizeE5);

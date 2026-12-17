@@ -21,7 +21,9 @@ public final class HighwayIconTest {
         eq("Tmap toll fee text upgrades straight", ClusterIcon.of(m(3, "경부고속도로\n요금: 1000원")), ClusterIcon.TOLL);
         eq("Kakao NoTurn tollgate text upgrades", ClusterIcon.of(m(0, "서울톨게이트")), ClusterIcon.TOLL);
         eq("Rest area text upgrades straight", ClusterIcon.of(m(3, "안성휴게소")), ClusterIcon.REST_AREA);
-        eq("Drowsiness shelter text upgrades straight", ClusterIcon.of(m(3, "졸음쉼터")), ClusterIcon.REST_AREA);
+        eq("Drowsiness shelter text upgrades straight", ClusterIcon.of(m(3, "졸음쉼터")), ClusterIcon.DROWSY_SHELTER);
+        eq("Drowsiness shelter near frame keeps its far icon", kr.gen5w.hud.StockTurn.build(m(3, "졸음쉼터"), ClusterIcon.DROWSY_SHELTER, 200L, false).displayType, ClusterIcon.DROWSY_SHELTER);
+        eq("Rest area named with a shelter word stays rest area", ClusterIcon.of(m(3, "망향휴게소")), ClusterIcon.REST_AREA);
         eq("IC text on straight stays straight", ClusterIcon.of(m(3, "판교IC")), 0x41);
         int[] icons = {0, -1, 0x43, ClusterIcon.IC_EXIT_R, ClusterIcon.TOLL, ClusterIcon.REST_AREA};
         for (int icon : icons) eq("AA directional/facility icon preserved", ClusterIcon.refineManeuver(icon, "좌측 서울TG", "우측"), icon);

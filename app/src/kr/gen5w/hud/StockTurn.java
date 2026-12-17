@@ -139,7 +139,7 @@ public final class StockTurn {
                     directionFromAngle(angle), COMBI_NONE, true);
         }
         // Service/rest area (SetCaseServiceArea): stock draws turn+mask only when geometry is known.
-        if (icon == ClusterIcon.REST_AREA) {
+        if (icon == ClusterIcon.REST_AREA || icon == ClusterIcon.DROWSY_SHELTER) {
             if (m != null && m.hasJunctionElementAngles) {
                 return new Frame(DISPLAY_TURN, mask(m, icon), direction(m, icon), COMBI_NONE, true);
             }
@@ -166,6 +166,14 @@ public final class StockTurn {
         }
         // Ordinary turn (SetCaseTurnPoint 0x0d TURN).
         return new Frame(DISPLAY_TURN, mask(m, icon), direction(m, icon), COMBI_NONE, true);
+    }
+
+    /** Distance of a map toll plaza that comes before the phone's next maneuver (stock lists it as its own
+     * guidance point), or -1 when the phone's maneuver is nearer or is the toll itself. */
+    public static long tollBeforeManeuver(boolean want, long tollMeters, int phoneIcon, long phoneMeters) {
+        if (!want || tollMeters < 0L || phoneIcon <= 0 || phoneIcon == ClusterIcon.TOLL) return -1L;
+        if (phoneMeters >= 0L && phoneMeters <= tollMeters + 20L) return -1L;
+        return tollMeters;
     }
 
     public static int displayType(Maneuver m) {
