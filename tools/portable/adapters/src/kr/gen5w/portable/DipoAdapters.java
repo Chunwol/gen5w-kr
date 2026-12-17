@@ -437,8 +437,9 @@ public final class DipoAdapters {
     }
   }
   /**
-   * Ends a wireless CarPlay session soon after the phone leaves the hotspot. Stock
-   * V039 WifiStateMachine broadcasts the station count without a permission.
+   * Ends a wireless CarPlay session soon after the CarPlay phone itself leaves the
+   * hotspot. Stock V039 WifiStateMachine broadcasts the station list without a
+   * permission; the phone is identified from the stock CarPlay connection (port 7000).
    */
   private static void registerApPresence(Context context) {
     if (apPresenceRegistered || context == null) return;
@@ -446,26 +447,102 @@ public final class DipoAdapters {
       final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
       context.registerReceiver(new android.content.BroadcastReceiver() {
         @Override public void onReceive(Context c, android.content.Intent intent) {
-          int num = intent == null ? -1 : intent.getIntExtra("station_num", -1);
-          if (num < 0) return;
-          boolean wireless = kr.gen5w.dipo.RelayBridge.keepBluetoothForWireless();
-          android.util.Log.i("Gen5wWireless", "path=dipo event=ap-stations num=" + num + " wireless=" + wireless);
-          AP_PRESENCE.stations(num, android.os.SystemClock.elapsedRealtime());
-          if (num != 0) return;
-          main.postDelayed(new Runnable() {
+          if (intent == null) return;
+          int num = intent.getIntExtra("station_num", -1);
+          java.util.Map<String, String> list = stationList(intent);
+          if (num < 0 && list == null) return;
+          AP_PRESENCE.stations(list, num, android.os.SystemClock.elapsedRealtime());
+          android.util.Log.i("Gen5wWireless", "path=dipo event=ap-stations num=" + num
+              + " listed=" + (list == null ? -1 : list.size())
+              + " wireless=" + kr.gen5w.dipo.RelayBridge.keepBluetoothForWireless());
+          new Thread(new Runnable() {
             public void run() {
-              boolean active = kr.gen5w.dipo.RelayBridge.keepBluetoothForWireless();
-              if (!AP_PRESENCE.shouldDisconnect(active, android.os.SystemClock.elapsedRealtime())) return;
-              AP_PRESENCE.acted();
-              kr.gen5w.dipo.RelayBridge.disconnectWirelessPhoneGone();
+              try { Thread.sleep(kr.gen5w.dipo.ApPresence.CONFIRM_MS + 100L); } catch (InterruptedException e) { return; }
+              evaluateApPresence();
             }
-          }, kr.gen5w.dipo.ApPresence.CONFIRM_MS + 100L);
+          }, "gen5w-ap-presence").start();
         }
       }, new android.content.IntentFilter("android.net.wifi.WIFI_AP_STATION_CONNECTED_CHANGED_ACTION"), null, main);
       apPresenceRegistered = true;
     } catch (RuntimeException ignored) {
     } catch (LinkageError ignored) {
     }
+  }
+
+  /** "connected devices" = ArrayList of stock android.net.wifi.ClientScanResult (hidden; read reflectively). */
+  private static java.util.Map<String, String> stationList(android.content.Intent intent) {
+    try {
+      Object raw = intent.getClass().getMethod("getParcelableArrayListExtra", String.class).invoke(intent, "connected devices");
+      if (!(raw instanceof java.util.List)) return null;
+      java.util.Map<String, String> out = new java.util.HashMap<String, String>();
+      for (Object o : (java.util.List<?>) raw) {
+        if (o == null) continue;
+        String mac = kr.gen5w.dipo.ApPresence.mac((String) o.getClass().getMethod("getHWAddr").invoke(o));
+        if (mac == null) continue;
+        out.put(mac, kr.gen5w.dipo.ApPresence.addrKey((String) o.getClass().getMethod("getIpAddr").invoke(o)));
+      }
+      return out;
+    } catch (Exception e) {
+      return null;
+    } catch (LinkageError e) {
+      return null;
+    }
+  }
+
+  private static void evaluateApPresence() {
+    try {
+      if (!kr.gen5w.dipo.RelayBridge.keepBluetoothForWireless()) {
+        AP_PRESENCE.sessionEnded();
+        return;
+      }
+      java.util.Set<String> peers = kr.gen5w.dipo.ApPresence.carPlayPeers(readSmall("/proc/net/tcp"), readSmall("/proc/net/tcp6"));
+      java.util.Map<String, String> neigh = kr.gen5w.dipo.ApPresence.neighbors(readSmall("/proc/net/arp"), null);
+      boolean resolved = !peers.isEmpty() && neigh.keySet().containsAll(peers);
+      if (!peers.isEmpty() && !resolved) neigh.putAll(kr.gen5w.dipo.ApPresence.neighbors(null, ipNeigh()));
+      AP_PRESENCE.learn(peers, neigh);
+      long now = android.os.SystemClock.elapsedRealtime();
+      boolean act = AP_PRESENCE.shouldDisconnect(true, now);
+      android.util.Log.i("Gen5wWireless", "path=dipo event=ap-phone peers=" + peers.size() + " " + AP_PRESENCE.describe() + " act=" + act);
+      if (!act) return;
+      AP_PRESENCE.acted();
+      kr.gen5w.dipo.RelayBridge.disconnectWirelessPhoneGone();
+    } catch (RuntimeException e) {
+      android.util.Log.w("Gen5wWireless", "path=dipo event=ap-phone result=error " + e.getClass().getSimpleName());
+    } catch (LinkageError ignored) {
+    }
+  }
+
+  private static String readSmall(String path) {
+    java.io.InputStream in = null;
+    try {
+      in = new java.io.FileInputStream(path);
+      return readAll(in);
+    } catch (java.io.IOException e) {
+      return null;
+    } finally {
+      if (in != null) try { in.close(); } catch (java.io.IOException ignored) {}
+    }
+  }
+
+  private static String ipNeigh() {
+    Process p = null;
+    try {
+      p = Runtime.getRuntime().exec(new String[] {"/system/bin/ip", "neigh", "show"});
+      p.getOutputStream().close();
+      return readAll(p.getInputStream());
+    } catch (java.io.IOException e) {
+      return null;
+    } finally {
+      if (p != null) p.destroy();
+    }
+  }
+
+  private static String readAll(java.io.InputStream in) throws java.io.IOException {
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    byte[] buf = new byte[4096];
+    int n;
+    while ((n = in.read(buf)) > 0 && out.size() < 262144) out.write(buf, 0, n);
+    return new String(out.toByteArray(), "US-ASCII");
   }
 
   /** If DiPO restarted mid-session after an abrupt crash, cancel any orphaned host cp5 relay. */

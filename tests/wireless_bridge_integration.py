@@ -10,14 +10,14 @@ stubs = {
 'android/content/IntentFilter.java': 'package android.content; public class IntentFilter { public String action; public IntentFilter(String a){action=a;} public void addAction(String a){} }',
 'android/content/Intent.java': 'package android.content; public class Intent { public static final String ACTION_SHUTDOWN="shutdown"; public String action,pkg; public java.util.Map<String,String> extras=new java.util.HashMap<String,String>(); public Intent(String a){action=a;} public String getAction(){return action;} public Intent setPackage(String p){pkg=p;return this;} public Intent putExtra(String k,String v){extras.put(k,v);return this;} public java.util.Map<String,Object> objects=new java.util.HashMap<String,Object>(); public Intent putExtra(String k,Object v){objects.put(k,v);return this;} public int getIntExtra(String k,int d){Object v=objects.get(k);return v instanceof Integer?((Integer)v).intValue():d;} public long getLongExtra(String k,long d){return d;} public Object getParcelableExtra(String k){return objects.get(k);} }',
 'android/app/Service.java': 'package android.app; public abstract class Service extends android.content.Context { public void stopSelf(){} }',
-'android/os/Handler.java': 'package android.os; public class Handler { public Handler(Looper l){} public void post(Runnable r){r.run();} public void postDelayed(Runnable r,long t){} public void removeCallbacks(Runnable r){} }',
+'android/os/Handler.java': 'package android.os; public class Handler { public Handler(Looper l){} public void post(Runnable r){r.run();} public static boolean runDelayed; public void postDelayed(Runnable r,long t){if(runDelayed)r.run();} public void removeCallbacks(Runnable r){} }',
 'android/os/Looper.java': 'package android.os; public class Looper { public static Looper getMainLooper(){return new Looper();} }',
 'android/os/SystemClock.java': 'package android.os; public class SystemClock { public static long nowMs = 10L; public static long elapsedRealtime(){return nowMs;} }',
 'android/os/SystemProperties.java': 'package android.os; public class SystemProperties { public static String value=""; public static String get(String k){return "wifi.interface".equals(k)?value:"";} }',
 'android/util/Log.java': 'package android.util; public class Log { public static java.util.List<String> lines=new java.util.concurrent.CopyOnWriteArrayList<String>(); public static int i(String t,String m){lines.add(m);return 0;} }',
 'android/bluetooth/BluetoothAdapter.java': 'package android.bluetooth; public class BluetoothAdapter { public static final String ACTION_STATE_CHANGED="state",EXTRA_STATE="extra"; public static final int STATE_ON=12; public static BluetoothAdapter instance; public static BluetoothAdapter getDefaultAdapter(){return instance;} public boolean isEnabled(){return true;} public java.util.Set<BluetoothDevice> bonded=new java.util.HashSet<BluetoothDevice>(); public java.util.Set<BluetoothDevice> getBondedDevices(){return bonded;} }',
-'android/bluetooth/BluetoothDevice.java': 'package android.bluetooth; public class BluetoothDevice { public static final String ACTION_ACL_CONNECTED="connected",ACTION_ACL_DISCONNECTED="disconnected",ACTION_UUID="uuid",EXTRA_DEVICE="device"; public static final int BOND_BONDED=12; public String addr="phone"; public boolean connected=true,sdpResult=true; public int sdpCalls,vendor,bond=12; public BluetoothDevice(){} public BluetoothDevice(String a){addr=a;} public int getBondState(){return bond;} public String getAddress(){return addr;} public boolean isConnected(){return connected;} public int getVendor(){return vendor;} public boolean fetchUuidsWithSdp(){sdpCalls++;return sdpResult;} public android.os.ParcelUuid[] getUuids(){return new android.os.ParcelUuid[0];} }',
-'android/os/ParcelUuid.java': 'package android.os; public class ParcelUuid { public java.util.UUID getUuid(){return null;} }',
+'android/bluetooth/BluetoothDevice.java': 'package android.bluetooth; public class BluetoothDevice { public static final String ACTION_ACL_CONNECTED="connected",ACTION_ACL_DISCONNECTED="disconnected",ACTION_UUID="uuid",EXTRA_DEVICE="device"; public static final int BOND_BONDED=12; public String addr="phone"; public boolean connected=true,sdpResult=true; public int sdpCalls,vendor,bond=12; public BluetoothDevice(){} public BluetoothDevice(String a){addr=a;} public int getBondState(){return bond;} public String getAddress(){return addr;} public boolean isConnected(){return connected;} public int getVendor(){return vendor;} public boolean fetchUuidsWithSdp(){sdpCalls++;return sdpResult;} public android.os.ParcelUuid[] uuids=new android.os.ParcelUuid[0]; public android.os.ParcelUuid[] getUuids(){return uuids;} }',
+'android/os/ParcelUuid.java': 'package android.os; public class ParcelUuid { java.util.UUID u; public ParcelUuid(){} public ParcelUuid(java.util.UUID x){u=x;} public java.util.UUID getUuid(){return u;} }',
 'android/hardware/usb/UsbDevice.java': 'package android.hardware.usb; public class UsbDevice { public int getVendorId(){return 0;} }',
 'android/hardware/usb/UsbManager.java': 'package android.hardware.usb; public class UsbManager { public static final String ACTION_USB_DEVICE_ATTACHED="attach",ACTION_USB_DEVICE_DETACHED="detach",EXTRA_DEVICE="usb"; public java.util.Map<String,UsbDevice> getDeviceList(){return new java.util.HashMap<String,UsbDevice>();} }',
 'com/hkmc/userprofile/UserProfileManager.java': 'package com.hkmc.userprofile; public class UserProfileManager { public UserProfileManager(android.content.Context c){} public int getUserType(){return 0;} }',
@@ -419,7 +419,30 @@ public class WirelessBridgeIntegrationTest {
             "cable detected after async inspect stops active AA AP");
       }finally{c.bridge.shutdown();}
     }
-    public static void main(String[] args)throws Exception{androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
+    static void unregisteredAndroidPhoneWithAaServiceStartsAp()throws Exception{
+      java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay");maintain.setAccessible(true);
+      TestContext c=new TestContext();try{
+        c.manager.saved=false;c.manager.idle=true;
+        c.bridge.enableRelay();
+        android.bluetooth.BluetoothDevice d=new android.bluetooth.BluetoothDevice("phone");d.vendor=117;
+        c.bridge.linked.add("phone");
+        c.bridge.session.candidate("phone",0);c.bridge.session.tick(0);settle(c);
+        maintain.invoke(c.bridge);settle(c);
+        check(c.bridge.relay.aaEnsures==0,"unregistered phone without AA wireless service: no AA AP");
+        d.uuids=new android.os.ParcelUuid[]{new android.os.ParcelUuid(WirelessBridge.AA_WIRELESS)};
+        c.bridge.acceptFreshSdp(d);settle(c);
+        maintain.invoke(c.bridge);settle(c);
+        check(c.bridge.relay.aaEnsures>=1&&"phone".equals(c.bridge.relay.lastAaAddr),"unregistered phone with AA wireless service starts AA AP");
+        int before=c.manager.calls;
+        android.os.Handler.runDelayed=true;
+        try{
+          c.bridge.relayEvent("aa-ap","result=ready mode=2 credentials=connectivity");settle(c);
+          c.bridge.relayEvent("aa-ap","result=ready mode=2 credentials=connectivity");settle(c);
+        }finally{android.os.Handler.runDelayed=false;}
+        check(c.manager.calls==before+1,"AA AP ready re-requests stock SPP exactly once");
+      }finally{c.bridge.shutdown();}
+    }
+    public static void main(String[] args)throws Exception{unregisteredAndroidPhoneWithAaServiceStartsAp();androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
 }
 """
 with tempfile.TemporaryDirectory(prefix='gen5w-wireless-bridge-') as tmp:
