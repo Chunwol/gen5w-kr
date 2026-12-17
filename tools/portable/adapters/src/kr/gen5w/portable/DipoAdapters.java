@@ -377,6 +377,13 @@ public final class DipoAdapters {
                          "setPropertyAudioType", Object.class, Integer.TYPE,
                          Integer.TYPE));
     } catch (NoSuchMethodException absent) { }
+    // Native CarPlaySessionScreenTimeout leaves stock with a frozen screen (car 12/17 08:37:15).
+    try {
+      plan.add(new Entry(method(service, "onScreenTimeout", Void.TYPE),
+                         "screenTimeout", Object.class, Integer.TYPE));
+      plan.add(new Entry(method(service, "onScreenStarted", Void.TYPE),
+                         "screenStarted", Object.class, Integer.TYPE));
+    } catch (NoSuchMethodException absent) { }
     try {
       plan.add(new Entry(method(service, "onModeChanged", Void.TYPE,
                                 Integer.TYPE, Integer.TYPE, Integer.TYPE,
@@ -706,12 +713,14 @@ public final class DipoAdapters {
   }
   public static void displayResumed(Object receiver, int handle) throws Throwable {
     Hook.original(handle, receiver, NONE);
+    screenResumed = true;
     DipoAutoLaunch.resumed();
     DipoDisplayBindings.resumed(receiver);
     try { DipoDisplayProbe.resumed(receiver); }
     catch (RuntimeException unavailable) { kr.gen5w.diag.DebugTrace.event("cp.display.unavailable", 3); }
   }
   public static void displayPaused(Object receiver, int handle) throws Throwable {
+    screenResumed = false;
     DipoDisplayBindings.paused(receiver);
     DipoDisplayProbe.paused(receiver);
     Hook.original(handle, receiver, NONE);
@@ -764,6 +773,62 @@ public final class DipoAdapters {
                                  int handle) throws Throwable {
     kr.gen5w.diag.DebugTrace.event("cp.mode.changed", screen, audio, speech, phone, tbt, speechMode);
     Hook.original(handle, receiver, new Object[] {screen, audio, speech, phone, tbt, speechMode});
+  }
+
+  private static final ScreenRecoveryPolicy SCREEN_RECOVERY = new ScreenRecoveryPolicy();
+  private static volatile boolean screenResumed;
+  private static android.os.Handler screenHandler;
+
+  private static void screenLog(String line) {
+    try { android.util.Log.i("Gen5wDisplay", line); } catch (Throwable ignored) { }
+  }
+
+  public static void screenTimeout(Object receiver, int handle) throws Throwable {
+    Hook.original(handle, receiver, NONE);
+    try {
+      screenLog("screen.timeout resumed=" + (screenResumed ? 1 : 0));
+      kr.gen5w.diag.DebugTrace.event("cp.screen.timeout", screenResumed ? 1 : 0);
+      SCREEN_RECOVERY.timeout(android.os.SystemClock.elapsedRealtime());
+      scheduleScreenRecovery((CarPlayService)receiver, ScreenRecoveryPolicy.FIRST_DELAY_MS);
+    } catch (Throwable unavailable) {
+      screenLog("screen.recover unavailable " + unavailable.getClass().getSimpleName());
+    }
+  }
+
+  public static void screenStarted(Object receiver, int handle) throws Throwable {
+    boolean waiting = SCREEN_RECOVERY.pending();
+    int attempts = SCREEN_RECOVERY.attempts();
+    SCREEN_RECOVERY.started();
+    if (waiting) {
+      screenLog("screen.recovered attempts=" + attempts + " resumed=" + (screenResumed ? 1 : 0));
+      kr.gen5w.diag.DebugTrace.event("cp.screen.recovered", attempts);
+    }
+    Hook.original(handle, receiver, NONE);
+  }
+
+  private static synchronized void scheduleScreenRecovery(final CarPlayService carPlay, long delayMs) {
+    if (screenHandler == null) screenHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    screenHandler.postDelayed(new Runnable() {
+      public void run() {
+        int action = SCREEN_RECOVERY.tick(android.os.SystemClock.elapsedRealtime(), screenResumed);
+        try {
+          if (action == ScreenRecoveryPolicy.REQUEST_UI) {
+            screenLog("screen.recover attempt=" + SCREEN_RECOVERY.attempts() + " requestUI");
+            carPlay.requestUI("");
+          } else if (action == ScreenRecoveryPolicy.UNTAKE_AND_REQUEST) {
+            screenLog("screen.recover attempt=" + SCREEN_RECOVERY.attempts() + " untake+requestUI");
+            carPlay.changeModeUntakeScreen();
+            carPlay.requestUI("nowplaying:");
+            carPlay.requestUI("");
+          } else if (action == ScreenRecoveryPolicy.GIVE_UP) {
+            screenLog("screen.recover gave-up attempts=" + ScreenRecoveryPolicy.MAX_ATTEMPTS);
+          }
+        } catch (Throwable failed) {
+          screenLog("screen.recover failed " + failed.getClass().getSimpleName());
+        }
+        if (SCREEN_RECOVERY.pending()) scheduleScreenRecovery(carPlay, ScreenRecoveryPolicy.RETRY_MS);
+      }
+    }, delayMs);
   }
 
   public static void disableBluetooth(Object receiver, String reason,

@@ -2,6 +2,11 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.160
+
+- CarPlay 화면 멈춤 자동 복구: 12/17 08:37:15 순정 네이티브가 `CarPlaySessionScreenTimeout`을 낸 뒤 순정 DipoService는 표시만 하고 복구하지 않아, 운전자가 다른 화면에 갔다 올 때(08:38:28)까지 화면이 멈춰 있었습니다. 그때 순정이 한 요청(untakeScreen, requestUI("nowplaying:"), requestUI(""))을 이제 CarPlay 화면이 앞에 있을 때 자동으로 보냅니다: 1.5초 뒤 requestUI(""), 이후 4초 간격으로 최대 2번 순정 복귀 순서. 화면이 다시 시작되면(onScreenStarted) 멈춥니다. 로그: `Gen5wDisplay screen.timeout / screen.recover / screen.recovered`.
+- 원인: 시간 초과는 남은 로그 전체에서 12/13 08:34:58과 12/17 08:37:15 두 번입니다. 12/17은 알림 소리(audioType 5) 뒤였지만 12/13에는 알림 소리가 없었고, 12/13 12:26·12/17 08:40의 알림 소리 때는 멈추지 않았습니다. 알림만으로는 설명되지 않으며, 영상 프레임 기록이 없어 원인은 미확정입니다.
+
 ## 0.3.159
 
 - 별(★) 버튼: 0.3.158에서도 12/17 08:38:54 별을 누르자 순정 버튼 설정 화면(`com.android.buttonsettings/.ButtonSettings`)이 떴고, 상태는 `sw_star_key=off`, UI 기록에 별 저장 줄이 없었습니다. 사용자가 설치 뒤 다시 켜야만 적용되는 구조였습니다. 이제 앱(CoreService)이 시동 때와 20초·90초 뒤에 켜짐 표식(`/data/nemesis/gen5wkr.star-key`)이 있는데 값이 순정 기본값(`CUSTOM_SHORTCUT`)이면 `IModeManager.setCustomKey`(binder 37)를 직접 불러 다시 묶습니다. 운전자가 순정 설정에서 다른 기능을 고른 경우는 건드리지 않습니다. 결과는 `STAR_KEY:` 로그로 남고, 진단 상태에 `star_marker`와 `star_prop`가 추가됩니다.
