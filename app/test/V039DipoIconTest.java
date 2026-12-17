@@ -106,6 +106,14 @@ public final class V039DipoIconTest {
         icon("unprotected left turn -90 upgrades to 0x4c", ClusterIcon.UNPROTECTED_LEFT, unprotected);
         Maneuver naverUnprotected = m(0, 0, 0, -90); naverUnprotected.desc = "비보호좌회전";
         icon("naver clock-face -90 unprotected left upgrades to 0x4c", ClusterIcon.UNPROTECTED_LEFT, naverUnprotected);
+        Maneuver bareName = m(3, 0, 0, 0); bareName.afterRoad = "오류고가차도"; bareName.desc = "오류고가차도";
+        icon("bare overpass road name (car log 12/17) stays straight", 0x41, bareName);
+        Maneuver bareUnder = m(3, 0, 0, 0); bareUnder.afterRoad = "서부간선지하도로";
+        icon("bare underpass road name stays straight", 0x41, bareUnder);
+        Maneuver direction = m(3, 0, 0, 0); direction.afterRoad = "성산고가차도 진입 방면";
+        icon("direction sign (방면) stays straight", 0x41, direction);
+        Maneuver realUnder = m(13, 0, 0, U); realUnder.afterRoad = "왼쪽 지하차도 진입"; realUnder.desc = "989m";
+        icon("car-log instruction 왼쪽 지하차도 진입 keeps underpass", ClusterIcon.UNDERPASS_ENTRY_LC, realUnder);
         Maneuver overJunc = m(3, 0, 0, 0); overJunc.afterRoad = "고가사거리";
         icon("intersection name with 고가 stays straight", 0x41, overJunc);
         Maneuver turn90Over = m(1, 0, 0, -90); turn90Over.afterRoad = "고가차도 진입";

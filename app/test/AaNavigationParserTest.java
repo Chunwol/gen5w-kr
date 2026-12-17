@@ -30,8 +30,9 @@ public class AaNavigationParserTest {
   ok(icon(b(8,37))==0xb0);ok(icon(b(8,38))==0xb0);
   ok(icon(b(8,1))==0x41); // TYPE_DEPART maps to straight instead of clearing the HUD
   // Korean apps send underpass/overpass entries and side roads as forks.
-  ok(iconWithRoad(b(8,25),"지하차도")==ClusterIcon.UNDERPASS_ENTRY_LC);
-  ok(iconWithRoad(b(8,26),"지하차도")==ClusterIcon.UNDERPASS_ENTRY_R);
+  ok(iconWithRoad(b(8,25),"지하차도 진입")==ClusterIcon.UNDERPASS_ENTRY_LC);
+  ok(iconWithRoad(b(8,25),"지하차도")!=ClusterIcon.UNDERPASS_ENTRY_LC); // bare name is not an instruction
+  ok(iconWithRoad(b(8,26),"지하차도 진입")==ClusterIcon.UNDERPASS_ENTRY_R);
   ok(iconWithRoad(b(8,25),"고가차도 옆길")==ClusterIcon.OVERPASS_SIDE_L);
   ok(iconWithRoad(b(8,26),"강변북로")==0xad);
   // Roundabouts: travelled angle 180 straight, 90 right, 270 left, 360 U-turn (counterclockwise).

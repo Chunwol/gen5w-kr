@@ -345,6 +345,8 @@ collect_status() {
         else
             if plain "$STAR_KEY" && [ -f "$STAR_KEY" ]; then print -r -- "sw_star_key=on"; else print -r -- "sw_star_key=off"; fi
         fi
+        if [ -f "$STAR_KEY" ]; then print -r -- "star_marker=yes"; else print -r -- "star_marker=no"; fi
+        print -r -- "star_prop=$(word "$(op get persist.sys.key.custom 2>/dev/null)")"
         # Not managed by the portable install: reported as unknown, never as a state.
         print -r -- "sw_adb=unknown"
         print -r -- "adb_health=unknown"

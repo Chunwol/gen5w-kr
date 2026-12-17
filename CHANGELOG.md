@@ -2,6 +2,11 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.159
+
+- 별(★) 버튼: 0.3.158에서도 12/17 08:38:54 별을 누르자 순정 버튼 설정 화면(`com.android.buttonsettings/.ButtonSettings`)이 떴고, 상태는 `sw_star_key=off`, UI 기록에 별 저장 줄이 없었습니다. 사용자가 설치 뒤 다시 켜야만 적용되는 구조였습니다. 이제 앱(CoreService)이 시동 때와 20초·90초 뒤에 켜짐 표식(`/data/nemesis/gen5wkr.star-key`)이 있는데 값이 순정 기본값(`CUSTOM_SHORTCUT`)이면 `IModeManager.setCustomKey`(binder 37)를 직접 불러 다시 묶습니다. 운전자가 순정 설정에서 다른 기능을 고른 경우는 건드리지 않습니다. 결과는 `STAR_KEY:` 로그로 남고, 진단 상태에 `star_marker`와 `star_prop`가 추가됩니다.
+- HUD 고가차도 아이콘: 12/17 08:17~08:20 폰이 보낸 직진 안내의 도로명이 "오류고가차도"였는데, 이름에 '고가'가 있다는 이유로 고가차도 진입 아이콘(0x58)을 59번 보냈습니다. 이제 "진입"이나 "옆"이 있는 안내 문구(차 로그 예: "왼쪽 지하차도 진입")일 때만 고가·지하차도 아이콘을 쓰고, 도로명만 있거나 "방면"이 들어 있으면 원래 화살표를 그대로 보냅니다.
+
 ## 0.3.158
 
 - 별(★) 버튼 단축 실행: 켜도 별 버튼을 누르면 순정 배정 화면이 떴습니다. 순정 `ModeManagerService`는 부팅(systemReady)과 사용자 프로필 전환 때 `restoreCustomKeyCode()`로 `/oem_data/mode/<사용자>_persist.sys.key.custom` 백업 값을 다시 적용합니다. 우리는 `setprop`만 바꿔서 다음 시동 때 순정 기본값(`CUSTOM_SHORTCUT`, 배정 화면)으로 되돌아갔습니다. 이제 순정 설정 앱과 같은 `IModeManager.setCustomKey`(트랜잭션 37)를 `service call`로 불러 백업 파일까지 함께 씁니다. 실패하면 이전처럼 setprop으로 적용하고 UI 기록에 남깁니다. 끄기와 패키지 삭제 때의 복원도 같은 경로를 씁니다.

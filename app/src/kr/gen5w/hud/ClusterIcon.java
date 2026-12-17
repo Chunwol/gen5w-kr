@@ -256,6 +256,11 @@ public final class ClusterIcon {
         if (isIntersectionName(road) || isIntersectionName(desc)) return NONE;
         String text = ((road == null ? "" : road) + " " + (desc == null ? "" : desc)).trim();
         if (text.isEmpty()) return NONE;
+        // Only an instruction ("왼쪽 지하차도 진입", "고가차도 옆길") names the structure at this maneuver.
+        // A bare road or sign name is not one: 12/17 08:17-08:20 road="오류고가차도" (no 진입/옆) on a
+        // straight maneuver was drawn as an overpass entry (0x58) 59 times where the driver saw a tunnel.
+        // "OO 방면" is a direction sign.
+        if (text.contains("방면") || !hasAny(text, "진입", "옆")) return NONE;
         boolean under = isUnderpassText(text);
         boolean over = !under && isOverpassText(text);
         if (!under && !over) return NONE;

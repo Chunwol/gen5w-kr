@@ -161,6 +161,7 @@ public final class CoreService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        restoreStarKey("create"); // independent of the HUD switch below
         // Switched off from the in-car screen: start nothing and end at once.
         if (HudSwitch.isOff(new java.io.File(getApplicationInfo().dataDir))) {
             switchedOff = true;
@@ -171,6 +172,7 @@ public final class CoreService extends Service {
         main = new Handler(getMainLooper());
         worker = new HandlerThread("gen5w-route"); worker.start();
         io = new Handler(worker.getLooper());
+        scheduleStarKeyChecks();
         poseTracker = new VehiclePoseTracker(getApplicationContext(), worker.getLooper());
         try {
             ApplicationInfo navi = getPackageManager().getApplicationInfo("com.mnsoft.navi", 0);
@@ -439,11 +441,63 @@ public final class CoreService extends Service {
                 || "com.hkmc.intent.action.SYSTEM_POWERON".equals(intent.getAction()))) {
             disconnected();
             io.post(new Runnable() { public void run() { recordHudVariant(); } });
+            scheduleStarKeyChecks();
             main.removeCallbacks(registerRetry); register();
         }
         return START_STICKY;
     }
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    /** A late user-profile restore (stock onUserTypeChanged) can revert the key again after boot. */
+    private void scheduleStarKeyChecks() {
+        final long[] delays = {20000L, 90000L};
+        for (final long d : delays) {
+            io.postDelayed(new Runnable() { public void run() { restoreStarKey("t+" + (d / 1000) + "s"); } }, d);
+        }
+    }
+
+    /**
+     * Re-binds the Star key when the in-car switch is on but stock restoreCustomKeyCode() put
+     * the default back. Uses the stock setter (IModeManager.setCustomKey, transaction 37), which
+     * also rewrites the per-user backup in /oem_data/mode, exactly like the stock settings app.
+     */
+    static void restoreStarKey(String why) {
+        String prop = null;
+        try {
+            prop = (String) Class.forName("android.os.SystemProperties")
+                    .getMethod("get", String.class).invoke(null, "persist.sys.key.custom");
+        } catch (Throwable ignored) {}
+        int d = StarKeyPolicy.decide(new java.io.File(StarKeyPolicy.MARKER).isFile(), prop);
+        if (d != StarKeyPolicy.APPLY) {
+            if (d != StarKeyPolicy.OFF) Log.i(TAG, "STAR_KEY: " + why + " " + StarKeyPolicy.name(d) + " prop=" + prop);
+            return;
+        }
+        String result;
+        android.os.Parcel data = android.os.Parcel.obtain(), reply = android.os.Parcel.obtain();
+        try {
+            IBinder b = (IBinder) Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "com.hkmc.micom.mode");
+            if (b == null) {
+                result = "no-service";
+            } else {
+                data.writeInterfaceToken("com.hkmc.mode.IModeManager");
+                data.writeString(StarKeyPolicy.ACTION);
+                b.transact(37, data, reply, 0);
+                reply.readException();
+                result = "set=" + (reply.readInt() != 0);
+            }
+        } catch (Throwable e) {
+            result = "error=" + e.getClass().getSimpleName() + ":" + e.getMessage();
+        } finally {
+            data.recycle(); reply.recycle();
+        }
+        String after = null;
+        try {
+            after = (String) Class.forName("android.os.SystemProperties")
+                    .getMethod("get", String.class).invoke(null, "persist.sys.key.custom");
+        } catch (Throwable ignored) {}
+        Log.i(TAG, "STAR_KEY: " + why + " apply was=" + prop + " " + result + " now=" + after);
+    }
     @Override public void onDestroy() {
         if (switchedOff) { super.onDestroy(); return; }
         stopping = true;
