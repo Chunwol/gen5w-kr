@@ -2,7 +2,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
-import kr.gen5w.dipo.ApPresence;
+import kr.gen5w.net.ApPresence;
 
 public class ApPresenceTest {
     static int fails;
@@ -32,6 +32,18 @@ public class ApPresenceTest {
         String tcp6 = "   0: 000080FE00000000FF2688CEF1023FE0:1B58 000080FE000000009414A300B0941CA8:CD37 01 0 0 0 1000 0 1\n";
         Set<String> peers6 = ApPresence.carPlayPeers(null, tcp6);
         check("tcp6 link-local peer", peers6.equals(Collections.singleton(ApPresence.addrKey("fe80::a3:1494:a81c:94b0"))));
+        // Stock GPM accepts wireless AA on 40515 (0x9E43); the CarPlay scan must not see it and vice versa.
+        String aaTcp = "   0: 0100A8C0:9E43 A200A8C0:D2F0 01 00000000:00000000 00:00000000 00000000  1000 0 1\n"
+            + "   1: 0100A8C0:1B58 0900A8C0:C001 01 00000000:00000000 00:00000000 00000000  1000 0 2\n";
+        check("aa port peer", ApPresence.peers(aaTcp, null, ApPresence.AA_PORT)
+            .equals(Collections.singleton(ApPresence.addrKey(PHONE_IP))));
+        check("carplay scan ignores aa port", ApPresence.carPlayPeers(aaTcp, null)
+            .equals(Collections.singleton(ApPresence.addrKey("192.168.0.9"))));
+        ApPresence learned = new ApPresence();
+        check("unknown before learn", !learned.known());
+        learned.learn(ApPresence.peers(aaTcp, null, ApPresence.AA_PORT),
+            ApPresence.neighbors("192.168.0.162 0x1 0x2 aa:bb:cc:00:00:01 * wlan0\n", null));
+        check("known after aa learn", learned.known());
         Map<String, String> neigh = ApPresence.neighbors(
             "IP address       HW type     Flags       HW address            Mask     Device\n"
             + "192.168.0.162    0x1         0x2         AA:BB:CC:00:00:01     *        wlan0\n",

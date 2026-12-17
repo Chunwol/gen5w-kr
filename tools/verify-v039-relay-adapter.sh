@@ -8,7 +8,7 @@ sep=":"; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sep=";"; JAR=$(cygpath -m "
 out=tools/v039-relay/.build
 rm -rf "$out"; mkdir -p "$out"
 trap 'rm -rf "$out"' EXIT
-sourcepath="tools/v039-relay/src${sep}packages/wireless-bridge/src${sep}probe/stubs${sep}packages/wireless-bridge/stubs"
+sourcepath="tools/v039-relay/src${sep}packages/wireless-bridge/src${sep}probe/stubs${sep}packages/wireless-bridge/stubs${sep}shared/src"
 javac -encoding UTF-8 -nowarn --release 8 -cp "$JAR" -sourcepath "$sourcepath" -d "$out" \
     packages/wireless-bridge/src/kr/gen5w/wireless/V039BtRelayAdapter.java
 test -f "$out/kr/gen5w/wireless/V039BtRelayAdapter.class"

@@ -1,4 +1,4 @@
-package kr.gen5w.dipo;
+package kr.gen5w.net;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -7,7 +7,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Decides when the wireless CarPlay phone itself has left the car's hotspot.
+ * Decides when the phone of a wireless projection session (CarPlay or Android Auto)
+ * itself has left the car's hotspot. Shared by DiPO (CarPlay) and the wireless host (AA).
  *
  * Inputs (stock V039, read-only):
  * - WifiStateMachine WIFI_AP_STATION_CONNECTED_CHANGED_ACTION: "station_num" and
@@ -15,17 +16,20 @@ import java.util.Set;
  * - The stock CarPlay control connection: TccCarPlay accepts the phone on port 7000
  *   (car log 12-17 18:00:38 "Accepted connection from 192.168.0.162:52991 to
  *   192.168.0.1:7000"; 12-15/12-16 the phone used an IPv6 link-local address).
- *   Its remote address is mapped to a MAC through the station leases, /proc/net/arp
+ *   Stock wireless AA: GPM WirelessListenThread accepts the phone on port 40515
+ *   (libautoreceiver_infobank.so; analysis aa-teardown-20261218).
+ *   The remote address is mapped to a MAC through the station leases, /proc/net/arp
  *   or "ip neigh" (IPv6).
  *
  * The phone counts as gone only when its own MAC is missing from the station list for
- * CONFIRM_MS. Other devices on the hotspot (another phone, an AA session) neither keep
- * nor end the CarPlay session. If the phone cannot be identified the old rule applies:
+ * CONFIRM_MS. Other devices on the hotspot (another phone, another session) neither keep
+ * nor end the session. If the phone cannot be identified the old rule applies:
  * the hotspot must become empty after a station was seen.
  */
 public final class ApPresence {
     public static final long CONFIRM_MS = 3000L;
     public static final int CARPLAY_PORT = 7000;
+    public static final int AA_PORT = 40515;
 
     private Map<String, String> prev;   // mac -> address key, previous snapshot
     private Map<String, String> cur;    // mac -> address key, current snapshot
@@ -48,7 +52,7 @@ public final class ApPresence {
     }
 
     /**
-     * Learns the phone MAC(s) from the stock CarPlay peer addresses. neighbors maps an
+     * Learns the phone MAC(s) from the stock session's peer addresses. neighbors maps an
      * address key to a MAC (ARP / ip neigh). Called while wireless CarPlay is active.
      */
     public synchronized void learn(Set<String> peerKeys, Map<String, String> neighbors) {
@@ -77,7 +81,7 @@ public final class ApPresence {
         return wirelessActive && goneSince >= 0 && now - goneSince >= CONFIRM_MS;
     }
 
-    /** Wireless CarPlay is not running: forget the phone of the last session. */
+    /** The wireless session is not running: forget the phone of the last session. */
     public synchronized void sessionEnded() {
         phoneMacs.clear();
         source = "none";
@@ -151,11 +155,18 @@ public final class ApPresence {
 
     /** Remote address keys of ESTABLISHED sockets whose local port is CARPLAY_PORT. */
     public static Set<String> carPlayPeers(String procTcp, String procTcp6) {
+        return peers(procTcp, procTcp6, CARPLAY_PORT);
+    }
+
+    /** Remote address keys of ESTABLISHED sockets whose local port is localPort. */
+    public static Set<String> peers(String procTcp, String procTcp6, int localPort) {
         Set<String> out = new HashSet<String>();
-        scanProc(procTcp, out);
-        scanProc(procTcp6, out);
+        scanProc(procTcp, out, localPort);
+        scanProc(procTcp6, out, localPort);
         return out;
     }
+
+    public synchronized boolean known() { return !phoneMacs.isEmpty(); }
 
     /** /proc/net/arp and "ip neigh" output to address key -> MAC. */
     public static Map<String, String> neighbors(String procArp, String ipNeigh) {
@@ -182,7 +193,7 @@ public final class ApPresence {
         return out;
     }
 
-    private static void scanProc(String text, Set<String> out) {
+    private static void scanProc(String text, Set<String> out, int localPort) {
         if (text == null) return;
         for (String line : text.split("\n")) {
             String[] f = line.trim().split("\\s+");
@@ -192,7 +203,7 @@ public final class ApPresence {
             if (lc < 0 || rc < 0) continue;
             int port;
             try { port = Integer.parseInt(f[1].substring(lc + 1), 16); } catch (NumberFormatException e) { continue; }
-            if (port != CARPLAY_PORT) continue;
+            if (port != localPort) continue;
             byte[] b = procAddr(f[2].substring(0, rc));
             if (b != null) out.add(key(b));
         }

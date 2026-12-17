@@ -25,7 +25,7 @@ public final class DipoAdapters {
   private static ProjectionAdapters.Transaction transaction;
   private static volatile boolean restartReceiverRegistered;
   private static volatile boolean apPresenceRegistered;
-  private static final kr.gen5w.dipo.ApPresence AP_PRESENCE = new kr.gen5w.dipo.ApPresence();
+  private static final kr.gen5w.net.ApPresence AP_PRESENCE = new kr.gen5w.net.ApPresence();
   private static Field binderLocal, localOwner;
   private static Method notifications;
   private static Field detailsService, serviceOwner, serviceBluetooth;
@@ -457,7 +457,7 @@ public final class DipoAdapters {
               + " wireless=" + kr.gen5w.dipo.RelayBridge.keepBluetoothForWireless());
           new Thread(new Runnable() {
             public void run() {
-              try { Thread.sleep(kr.gen5w.dipo.ApPresence.CONFIRM_MS + 100L); } catch (InterruptedException e) { return; }
+              try { Thread.sleep(kr.gen5w.net.ApPresence.CONFIRM_MS + 100L); } catch (InterruptedException e) { return; }
               evaluateApPresence();
             }
           }, "gen5w-ap-presence").start();
@@ -477,9 +477,9 @@ public final class DipoAdapters {
       java.util.Map<String, String> out = new java.util.HashMap<String, String>();
       for (Object o : (java.util.List<?>) raw) {
         if (o == null) continue;
-        String mac = kr.gen5w.dipo.ApPresence.mac((String) o.getClass().getMethod("getHWAddr").invoke(o));
+        String mac = kr.gen5w.net.ApPresence.mac((String) o.getClass().getMethod("getHWAddr").invoke(o));
         if (mac == null) continue;
-        out.put(mac, kr.gen5w.dipo.ApPresence.addrKey((String) o.getClass().getMethod("getIpAddr").invoke(o)));
+        out.put(mac, kr.gen5w.net.ApPresence.addrKey((String) o.getClass().getMethod("getIpAddr").invoke(o)));
       }
       return out;
     } catch (Exception e) {
@@ -495,10 +495,10 @@ public final class DipoAdapters {
         AP_PRESENCE.sessionEnded();
         return;
       }
-      java.util.Set<String> peers = kr.gen5w.dipo.ApPresence.carPlayPeers(readSmall("/proc/net/tcp"), readSmall("/proc/net/tcp6"));
-      java.util.Map<String, String> neigh = kr.gen5w.dipo.ApPresence.neighbors(readSmall("/proc/net/arp"), null);
+      java.util.Set<String> peers = kr.gen5w.net.ApPresence.carPlayPeers(readSmall("/proc/net/tcp"), readSmall("/proc/net/tcp6"));
+      java.util.Map<String, String> neigh = kr.gen5w.net.ApPresence.neighbors(readSmall("/proc/net/arp"), null);
       boolean resolved = !peers.isEmpty() && neigh.keySet().containsAll(peers);
-      if (!peers.isEmpty() && !resolved) neigh.putAll(kr.gen5w.dipo.ApPresence.neighbors(null, ipNeigh()));
+      if (!peers.isEmpty() && !resolved) neigh.putAll(kr.gen5w.net.ApPresence.neighbors(null, ipNeigh()));
       AP_PRESENCE.learn(peers, neigh);
       long now = android.os.SystemClock.elapsedRealtime();
       boolean act = AP_PRESENCE.shouldDisconnect(true, now);

@@ -2,6 +2,13 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.165
+
+- 무선 Android Auto 처음 연결이 순정 확인 창에서 멈추던 문제: 순정 PhoneProjection 분석(로컬 비공개 분석 aa-firstconnect-20261218)에서, 처음 연결하는 폰은 무선 등록(GPM의 `requestDeviceInfoAdd`) 뒤 "블루투스에서 시작한 연결" 주소(`START_SPP_CONNECT_FOR_CONNECTIVITY`)가 있어야 확인 창까지 가고, 확인 창에서 '예'를 누르면 순정은 `init_popup=1`을 저장하고 SPP를 끊은 뒤 CarPlay로 표시된 주소만 다시 연결합니다(AA 폰은 그대로 멈춤). 0.3.164의 SPP 재요청은 그 주소를 먼저 보내므로 확인 창까지는 갑니다. 이제 확인 창의 답(`com.android.app.PhoneProjection.AA_FIRST_CONNECTED`, `initPopupDone=true`)이 우리 후보 폰이고 우리 AA용 AP가 켜져 있으면 4초 뒤 순정 장치 목록의 "연결" 동작(`SEND_CONNECTION_PHONEPROJECTION`, `deviceAddress`)을 한 번 보냅니다. 순정은 이때 `on_off=1`로 두고 SPP를 `auto_connection=1`로 다시 연결하거나 바로 `connectPP`를 부릅니다. 이 방송을 우리가 받지 못하는 경우를 위해, AP가 켜진 뒤 15초부터 10초 간격(최대 12번)으로 순정 등록이 AA이고 확인 창을 이미 수락했는데(`getWLDInitPopup`) 순정이 연결 중도 연결됨도 아니면 같은 동작을 한 번 보냅니다. AP 한 번에 한 번만 보냅니다. 로그 `path=relay event=aa-first-connected`, `event=aa-connect why=first-connected|stalled`.
+- 무선 Android Auto 연결 해제: 순정 GPM 분석(aa-teardown-20261218)에서 AA 소켓(차가 40515번 포트로 받음)에는 keep-alive가 없고, 무선 핑 시간 초과(3초)는 `setHUDisconnectAA`만 표시해 폰이 사라졌을 때 세션이 바로 끝나는지 확인할 수 없었습니다. CarPlay와 같은 방식으로, 순정 AA 연결(40515번)의 상대 주소로 그 폰의 MAC을 찾고 핫스팟 접속 목록에서 그 MAC이 3초 넘게 빠지면 순정이 설정 화면에서 쓰는 `PPManager.disconnectPP(2, 주소, 일련번호, 1)`로 AA를 끝냅니다. 순정이 AA를 연결됨으로 보고할 때만 동작하고, 자동 재연결 설정(`auto_connection`)은 건드리지 않아 폰이 돌아오면 다시 연결됩니다. 폰을 알아보려고 AA 중에는 5초마다 연결 표를 읽습니다. 폰 블루투스가 끊겨 우리 AA용 AP를 끌 때도 순정 AA가 연결돼 있으면 먼저 같은 방법으로 끝냅니다. 다른 기기는 영향을 주지 않습니다. 로그 `path=relay event=aa-stations`, `event=aa-phone`, `event=aa-phone-left`, `event=aa-end`.
+- 폰 판별 코드(`ApPresence`)를 DiPO와 무선 호스트가 함께 쓰도록 `shared/src/kr/gen5w/net`으로 옮기고 포트를 인자로 받게 했습니다(CarPlay 7000, AA 40515).
+- 실차 미확인: 순정이 확인 창 답 방송을 우리에게 보내는지, `disconnectPP`가 이 차에서 무선 AA를 끝내는지는 차 로그로 확인해야 합니다.
+
 ## 0.3.164
 
 - 별(★) 버튼으로 앱이 열리지 않던 문제 수정: 휴대용 빌드는 코어가 부팅 때 스스로 켜지지 않도록 `StartReceiver`를 꺼 둡니다(`android:enabled=false`). 그런데 별 버튼 동작(`kr.gen5w.action.STAR_SHORTCUT`)도 같은 수신기에 있어서, 순정이 별 버튼 신호를 보내도 받을 곳이 없었습니다. 12/17 18:07:42 로그: 순정 ModeManagerService가 별 버튼 신호를 보냈지만(`Unable to start service Intent { act=kr.gen5w.action.STAR_SHORTCUT }`, 같은 신호의 서비스 시도) 우리 화면 START가 없었습니다. 별 버튼만 받는 `StarReceiver`를 따로 두고 늘 켜 둡니다. 화면만 열고 코어는 켜지 않습니다. CarPlay·AA 화면에서도 순정은 같은 신호를 보냅니다. 로그 `STAR_KEY: pressed -> open`.

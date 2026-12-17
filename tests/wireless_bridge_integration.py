@@ -8,7 +8,7 @@ stubs = {
 'android/content/Context.java': 'package android.content; public abstract class Context { public static final String USB_SERVICE="usb"; public abstract Object getSystemService(String n); public java.util.Map<String,String> receiverPermissions=new java.util.HashMap<String,String>(); public Object registerReceiver(BroadcastReceiver r,IntentFilter f,String p,android.os.Handler h){if(f!=null&&f.action!=null)receiverPermissions.put(f.action,p==null?"":p);return null;} public void unregisterReceiver(BroadcastReceiver r){} public void sendBroadcast(Intent i){} public java.io.File getFilesDir(){return null;} }',
 'android/content/BroadcastReceiver.java': 'package android.content; public abstract class BroadcastReceiver { public abstract void onReceive(Context c,Intent i); }',
 'android/content/IntentFilter.java': 'package android.content; public class IntentFilter { public String action; public IntentFilter(String a){action=a;} public void addAction(String a){} }',
-'android/content/Intent.java': 'package android.content; public class Intent { public static final String ACTION_SHUTDOWN="shutdown"; public String action,pkg; public java.util.Map<String,String> extras=new java.util.HashMap<String,String>(); public Intent(String a){action=a;} public String getAction(){return action;} public Intent setPackage(String p){pkg=p;return this;} public Intent putExtra(String k,String v){extras.put(k,v);return this;} public java.util.Map<String,Object> objects=new java.util.HashMap<String,Object>(); public Intent putExtra(String k,Object v){objects.put(k,v);return this;} public int getIntExtra(String k,int d){Object v=objects.get(k);return v instanceof Integer?((Integer)v).intValue():d;} public long getLongExtra(String k,long d){return d;} public Object getParcelableExtra(String k){return objects.get(k);} }',
+'android/content/Intent.java': 'package android.content; public class Intent { public static final String ACTION_SHUTDOWN="shutdown"; public String action,pkg; public java.util.Map<String,String> extras=new java.util.HashMap<String,String>(); public Intent(String a){action=a;} public String getAction(){return action;} public Intent setPackage(String p){pkg=p;return this;} public Intent putExtra(String k,String v){extras.put(k,v);return this;} public java.util.Map<String,Object> objects=new java.util.HashMap<String,Object>(); public Intent putExtra(String k,Object v){objects.put(k,v);return this;} public int getIntExtra(String k,int d){Object v=objects.get(k);return v instanceof Integer?((Integer)v).intValue():d;} public long getLongExtra(String k,long d){return d;} public boolean getBooleanExtra(String k,boolean d){Object v=objects.get(k);return v instanceof Boolean?((Boolean)v).booleanValue():d;} public String getStringExtra(String k){return extras.get(k);} public Object getParcelableExtra(String k){return objects.get(k);} }',
 'android/app/Service.java': 'package android.app; public abstract class Service extends android.content.Context { public void stopSelf(){} }',
 'android/os/Handler.java': 'package android.os; public class Handler { public Handler(Looper l){} public void post(Runnable r){r.run();} public static boolean runDelayed; public void postDelayed(Runnable r,long t){if(runDelayed)r.run();} public void removeCallbacks(Runnable r){} }',
 'android/os/Looper.java': 'package android.os; public class Looper { public static Looper getMainLooper(){return new Looper();} }',
@@ -31,7 +31,7 @@ final class V039RelayCoordinator {
  void start(String a){starts++;owner++;aaActive=false;} long generation(){return owner;} void candidateLost(){owner++;losses++;running=false;aaActive=false;} void handoverRequested(){}
  boolean owned; int kept,retries; boolean hasCandidate(String a){return owned;} boolean carPlayOwned(){return owned;} void bluetoothLost(){if(owned){kept++;return;}candidateLost();} void retryNow(){retries++;}
  void handoverConnected(){} void handoverDisconnected(){} void handoverDisconnected(long t){} void apObservedReady(){}
- void ensureAa(String a,long g){aaEnsures++;aaActive=true;lastAaAddr=a;lastAaGen=g;} void stopAa(String r){aaStops++;aaActive=false;lastAaStopReason=r;}
+ void ensureAa(String a,long g){aaEnsures++;aaActive=true;lastAaAddr=a;lastAaGen=g;} void stopAa(String r){aaStops++;aaActive=false;lastAaStopReason=r;} boolean aaApActive(){return aaActive;}
  void credentialsReady(){} void projectionActive(){} void close(){}
  void cancel(BtRelaySession.CancelReason r){cancels++;} boolean active(){return running;} static boolean adapterOk=true; boolean adapterReady(){return adapterOk;}
 }''',
@@ -440,6 +440,23 @@ public class WirelessBridgeIntegrationTest {
           c.bridge.relayEvent("aa-ap","result=ready mode=2 credentials=connectivity");settle(c);
         }finally{android.os.Handler.runDelayed=false;}
         check(c.manager.calls==before+1,"AA AP ready re-requests stock SPP exactly once");
+        settle(c);
+        int sent=c.broadcasts;
+        android.os.Handler.runDelayed=true;
+        try{
+          c.bridge.aaFirstConnected(true,"other");settle(c);
+          check(c.broadcasts==sent,"popup answer for another phone sends nothing");
+          c.bridge.aaFirstConnected(false,"phone");settle(c);
+          check(c.broadcasts==sent,"declined popup sends nothing");
+          c.bridge.aaFirstConnected(true,"PHONE");settle(c);
+          check(c.broadcasts==sent+1,"accepted AA popup sends the stock connect action once");
+          c.bridge.aaFirstConnected(true,"phone");settle(c);
+          check(c.broadcasts==sent+1,"connect action is not repeated in one AP session");
+          c.bridge.relayEvent("aa-ap","decision=stop reason=test");
+          c.bridge.relay.aaActive=false;
+          c.bridge.aaFirstConnected(true,"phone");settle(c);
+          check(c.broadcasts==sent+1,"no connect action without our AA AP");
+        }finally{android.os.Handler.runDelayed=false;}
       }finally{c.bridge.shutdown();}
     }
     public static void main(String[] args)throws Exception{unregisteredAndroidPhoneWithAaServiceStartsAp();androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
@@ -451,6 +468,6 @@ with tempfile.TemporaryDirectory(prefix='gen5w-wireless-bridge-') as tmp:
         p=base/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(text,encoding='utf-8')
     test=base/'kr/gen5w/wireless/WirelessBridgeIntegrationTest.java';test.write_text(harness,encoding='utf-8')
     prod=root/'packages/wireless-bridge/src/kr/gen5w/wireless'
-    sources=[str(p) for p in base.rglob('*.java')]+[str(prod/name) for name in ['WirelessBridge.java','StockProjectionSession.java','PhoneProjectionAccess.java','ProjectionWifiAccess.java','BluetoothCandidateScan.java','BtRelaySession.java','SdpRefresh.java','StockApGuard.java']]
+    sources=[str(p) for p in base.rglob('*.java')]+[str(prod/name) for name in ['WirelessBridge.java','StockProjectionSession.java','PhoneProjectionAccess.java','ProjectionWifiAccess.java','BluetoothCandidateScan.java','BtRelaySession.java','SdpRefresh.java','StockApGuard.java','ProcNet.java']]+[str(root/'shared/src/kr/gen5w/net/ApPresence.java')]
     subprocess.run(['javac','--release','8','-d',tmp]+sources,check=True)
     subprocess.run(['java','-cp',tmp,'kr.gen5w.wireless.WirelessBridgeIntegrationTest'],check=True)

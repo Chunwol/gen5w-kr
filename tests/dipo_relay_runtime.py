@@ -376,7 +376,7 @@ with tempfile.TemporaryDirectory(prefix='gen5w-dipo-runtime-') as folder:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
         sources.append(str(path))
-    sources += [str(ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java'), str(ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/ApPresence.java'),
+    sources += [str(ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java'), str(ROOT/'shared/src/kr/gen5w/net/ApPresence.java'),
                 str(ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java'),
                 str(ROOT/'shared/src/kr/gen5w/diag/SafeDiagnostic.java')]
     subprocess.run(['javac', '-encoding', 'UTF-8', '-Xlint:-options', '--release', '8', '-d', str(work), *sources], check=True)

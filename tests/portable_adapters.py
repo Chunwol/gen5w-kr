@@ -304,7 +304,7 @@ def main():
    path=tmp/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content);sources.append(path)
   sources+=list((ROOT/'tools/portable/adapters/src').rglob('*.java'))
   sources += [ROOT/'shared/src/kr/gen5w/diag/DebugTrace.java']
-  sources += [ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java',ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/ApPresence.java',ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java',ROOT/'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
+  sources += [ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java',ROOT/'shared/src/kr/gen5w/net/ApPresence.java',ROOT/'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java',ROOT/'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
   subprocess.run(['javac','--release','8','-Xlint:-options','-d',str(tmp/'classes'),*map(str,sources)],check=True)
   for case in ['dipo','ambiguous','rollback','reconnect','navi','gpm']:
    if case=='gpm':

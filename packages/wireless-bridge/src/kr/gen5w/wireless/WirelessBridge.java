@@ -47,6 +47,19 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
     /** Phones whose SDP record lists the Android Auto wireless service. */
     final Set<String> aaWireless = new LinkedHashSet<String>();
     private String aaSppResentFor;
+    static final String AP_STATIONS = "android.net.wifi.WIFI_AP_STATION_CONNECTED_CHANGED_ACTION";
+    /** Stock PP WirelessAlertDialogActivity.putInitConnect: answer to the AA first-use popup. */
+    static final String AA_FIRST_CONNECTED = "com.android.app.PhoneProjection.AA_FIRST_CONNECTED";
+    static final long AA_PHONE_POLL_MS = 5000L;
+    static final long AA_CONNECT_KICK_FIRST_MS = 15000L;
+    static final long AA_CONNECT_KICK_EVERY_MS = 10000L;
+    static final int AA_CONNECT_KICK_TRIES = 12;
+    /** Identifies the wireless AA phone on the hotspot (stock GPM accepts it on port 40515). */
+    final kr.gen5w.net.ApPresence aaPresence = new kr.gen5w.net.ApPresence();
+    private String aaConnectSentFor;
+    private long aaPhonePolledAt = Long.MIN_VALUE;
+    private boolean aaPhoneCheckPending;
+    private long aaKickGeneration;
     final ExecutorService oemCalls = Executors.newFixedThreadPool(2);
     volatile boolean cable;
     volatile boolean shuttingDown;
@@ -92,6 +105,8 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         registerAction("android.hardware.usb.action.USB_STATE");
         registerAction("android.net.wifi.WIFI_AP_STATE_CHANGED");
         registerAction("com.hkmc.intent.action.SYSTEM_POWERON");
+        registerAction(AP_STATIONS);
+        registerAction(AA_FIRST_CONNECTED);
         // Only the patched stock DiPO (android.uid.system) sends these. The system
         // user passes every permission check; ordinary apps lack SHUTDOWN.
         registerAction("kr.gen5w.wireless.RELAY_HANDOVER_REQUESTED", RELAY_SENDER_PERMISSION);
@@ -143,6 +158,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             apGuard.observe(session.phase(), now());
             relay.tick();
             maintainRelay();
+            if (relay.aaApActive() && now() - aaPhonePolledAt >= AA_PHONE_POLL_MS) checkAaPhone(0L);
             main.postDelayed(this, 1000L);
         }
     };
@@ -238,6 +254,19 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                         + " disconnect-delivery=received");
                 DriveLog.bridge(41, relay.generation(), 1, sentAt, 2, sourceGeneration, 0);
                 relay.handoverDisconnected(sentAt);
+            } else if (AP_STATIONS.equals(action)) {
+                int num = i.getIntExtra("station_num", -1);
+                Map<String, String> list = stationList(i);
+                if (num >= 0 || list != null) {
+                    aaPresence.stations(list, num, now());
+                    if (relay.aaApActive()) {
+                        log("path=relay event=aa-stations num=" + num + " listed=" + (list == null ? -1 : list.size()));
+                        checkAaPhone(0L);
+                        checkAaPhone(kr.gen5w.net.ApPresence.CONFIRM_MS + 100L);
+                    }
+                }
+            } else if (AA_FIRST_CONNECTED.equals(action)) {
+                aaFirstConnected(i.getBooleanExtra("initPopupDone", false), i.getStringExtra("deviceAddress"));
             } else if ("kr.gen5w.wireless.RETRY_CARPLAY".equals(action)) {
                 log("path=relay event=split-retry result=requested");
                 relay.retryNow();
@@ -346,6 +375,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         sdpDeferredMusic.remove(address);
         appleCarPlay.remove(address);
         aaWireless.remove(address);
+        if (relayCandidate && relay.aaApActive()) endAaSession(address, "bluetooth-disconnected");
         if (relayCandidate) relay.bluetoothLost();
         if (relayCandidate) relay.stopAa("bluetooth-disconnected");
     }
@@ -813,6 +843,178 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }}, 1500L);
     }
 
+    private StockProjectionSession.Observation inspectOem(String address) {
+        return PhoneProjectionAccess.inspect(new PhoneProjectionAccess.ServiceProvider() {
+            public Object get(String name) { return context.getSystemService(name); }
+        }, context, address);
+    }
+
+    private static boolean aaActive(StockProjectionSession.Observation state) {
+        return state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO && state.active;
+    }
+
+    /**
+     * Wireless AA counterpart of DiPO's phone-left-AP check. GPM's socket has no
+     * keep-alive and a wireless ping timeout only flags setHUDisconnectAA (analysis
+     * aa-teardown-20261218), so a vanished phone is ended through stock disconnectPP
+     * once its own MAC has been missing from the hotspot for ApPresence.CONFIRM_MS.
+     * The MAC is learned from the stock AA connection (port 40515) while it runs.
+     */
+    void checkAaPhone(long delayMs) {
+        if (shuttingDown) return;
+        if (delayMs <= 0L) {
+            runAaPhoneCheck();
+            return;
+        }
+        main.postDelayed(new Runnable() { public void run() { runAaPhoneCheck(); } }, delayMs);
+    }
+
+    private void runAaPhoneCheck() {
+        final String address = session.candidate();
+        if (shuttingDown || address == null || !relay.aaApActive() || aaPhoneCheckPending) return;
+        aaPhoneCheckPending = true;
+        aaPhonePolledAt = now();
+        try {
+            oemCalls.execute(new Runnable() { public void run() {
+                try {
+                    evaluateAaPhone(address);
+                } catch (RuntimeException e) {
+                    log("path=relay event=aa-phone result=error type=" + e.getClass().getSimpleName());
+                } finally {
+                    main.post(new Runnable() { public void run() { aaPhoneCheckPending = false; } });
+                }
+            }});
+        } catch (RuntimeException e) {
+            aaPhoneCheckPending = false;
+        }
+    }
+
+    private void evaluateAaPhone(String address) {
+        if (!aaActive(inspectOem(address))) {
+            aaPresence.sessionEnded();
+            return;
+        }
+        Set<String> peers = kr.gen5w.net.ApPresence.peers(ProcNet.read("/proc/net/tcp"),
+                ProcNet.read("/proc/net/tcp6"), kr.gen5w.net.ApPresence.AA_PORT);
+        Map<String, String> neigh = kr.gen5w.net.ApPresence.neighbors(ProcNet.read("/proc/net/arp"), null);
+        if (!peers.isEmpty() && !neigh.keySet().containsAll(peers))
+            neigh.putAll(kr.gen5w.net.ApPresence.neighbors(null, ProcNet.ipNeigh()));
+        aaPresence.learn(peers, neigh);
+        boolean act = aaPresence.shouldDisconnect(true, now());
+        log("path=relay event=aa-phone peers=" + peers.size() + " " + aaPresence.describe() + " act=" + act);
+        if (!act) return;
+        aaPresence.acted();
+        log("path=relay event=aa-phone-left action=disconnect result="
+                + PhoneProjectionAccess.disconnectWirelessAa(new PhoneProjectionAccess.ServiceProvider() {
+                    public Object get(String name) { return context.getSystemService(name); }
+                }, context, address));
+    }
+
+    /** The AA phone's Bluetooth is gone and our AP is about to stop: end stock AA cleanly. */
+    private void endAaSession(final String address, final String reason) {
+        try {
+            oemCalls.execute(new Runnable() { public void run() {
+                if (!aaActive(inspectOem(address))) return;
+                log("path=relay event=aa-end reason=" + reason + " result="
+                        + PhoneProjectionAccess.disconnectWirelessAa(new PhoneProjectionAccess.ServiceProvider() {
+                            public Object get(String name) { return context.getSystemService(name); }
+                        }, context, address));
+            }});
+        } catch (RuntimeException e) {
+            log("path=relay event=aa-end result=executor");
+        }
+        aaPresence.sessionEnded();
+    }
+
+    /**
+     * Stock answers "yes" on the AA first-use popup by writing init_popup=1 and dropping
+     * the SPP link; it reconnects only a CarPlay-flagged address (PP wireless/service/h,
+     * analysis aa-firstconnect-20261218), so an AA phone stops there. Send the stock
+     * "connect this device" action once, as the PP device list does.
+     */
+    void aaFirstConnected(boolean done, String address) {
+        String candidate = session.candidate();
+        if (!done || address == null || candidate == null || !candidate.equalsIgnoreCase(address)) {
+            log("path=relay event=aa-first-connected result=ignored done=" + done);
+            return;
+        }
+        log("path=relay event=aa-first-connected result=accepted");
+        sendAaConnect(address, 4000L, "first-connected");
+    }
+
+    /** Fallback when the popup answer is not visible to us, and for a stock path that
+     * stalls: once per AP session, only for a row the user already accepted. */
+    private void scheduleAaConnectKick(long delayMs, final int triesLeft) {
+        if (triesLeft <= 0) return;
+        final long generation = aaKickGeneration;
+        main.postDelayed(new Runnable() { public void run() {
+            final String address = session.candidate();
+            if (shuttingDown || cable || generation != aaKickGeneration || address == null
+                    || !relay.aaApActive() || address.equalsIgnoreCase(aaConnectSentFor)) return;
+            try {
+                oemCalls.execute(new Runnable() { public void run() {
+                    PhoneProjectionAccess.Profile profile = null;
+                    try {
+                        profile = PhoneProjectionAccess.readCurrentProfile(new PhoneProjectionAccess.ServiceProvider() {
+                            public Object get(String name) { return context.getSystemService(name); }
+                        }, context, address);
+                    } catch (RuntimeException ignored) { }
+                    StockProjectionSession.Observation state = inspectOem(address);
+                    final boolean ready = profile != null && profile.type == PhoneProjectionAccess.TYPE_ANDROID_AUTO
+                            && profile.initPopup && state != null && !state.active && !state.connecting && !state.otherActive;
+                    main.post(new Runnable() { public void run() {
+                        if (generation != aaKickGeneration) return;
+                        if (ready) sendAaConnect(address, 0L, "stalled");
+                        else scheduleAaConnectKick(AA_CONNECT_KICK_EVERY_MS, triesLeft - 1);
+                    }});
+                }});
+            } catch (RuntimeException ignored) { }
+        }}, delayMs);
+    }
+
+    private void sendAaConnect(final String address, long delayMs, final String why) {
+        if (address.equalsIgnoreCase(aaConnectSentFor)) return;
+        aaConnectSentFor = address;
+        main.postDelayed(new Runnable() { public void run() {
+            String candidate = session.candidate();
+            if (shuttingDown || cable || candidate == null || !candidate.equalsIgnoreCase(address)
+                    || !relay.aaApActive()) {
+                log("path=relay event=aa-connect why=" + why + " result=skipped");
+                return;
+            }
+            try {
+                oemCalls.execute(new Runnable() { public void run() {
+                    boolean sent = sendOemAction(PhoneProjectionAccess.OEM_CONNECT_ACTION,
+                            PhoneProjectionAccess.OEM_PACKAGE, PhoneProjectionAccess.OEM_DEVICE_ADDRESS_EXTRA, address);
+                    log("path=relay event=aa-connect why=" + why + " result=" + (sent ? "sent" : "guard"));
+                }});
+            } catch (RuntimeException e) {
+                log("path=relay event=aa-connect why=" + why + " result=executor");
+            }
+        }}, delayMs);
+    }
+
+    /** "connected devices" = ArrayList of stock android.net.wifi.ClientScanResult (hidden; read reflectively). */
+    static Map<String, String> stationList(Intent intent) {
+        try {
+            Object raw = intent.getClass().getMethod("getParcelableArrayListExtra", String.class)
+                    .invoke(intent, "connected devices");
+            if (!(raw instanceof List)) return null;
+            Map<String, String> out = new java.util.HashMap<String, String>();
+            for (Object o : (List<?>) raw) {
+                if (o == null) continue;
+                String mac = kr.gen5w.net.ApPresence.mac((String) o.getClass().getMethod("getHWAddr").invoke(o));
+                if (mac == null) continue;
+                out.put(mac, kr.gen5w.net.ApPresence.addrKey((String) o.getClass().getMethod("getIpAddr").invoke(o)));
+            }
+            return out;
+        } catch (Exception e) {
+            return null;
+        } catch (LinkageError e) {
+            return null;
+        }
+    }
+
     private static int apState(ProjectionWifiAccess.ApProgress progress) {
         switch (progress) {
             case OFF: return 11;
@@ -860,8 +1062,12 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }
         if ("aa-ap".equals(name) && result != null && result.startsWith("result=ready")) {
             resendAaSpp();
+            scheduleAaConnectKick(AA_CONNECT_KICK_FIRST_MS, AA_CONNECT_KICK_TRIES);
         } else if ("aa-ap".equals(name) && result != null && result.startsWith("decision=stop")) {
             aaSppResentFor = null;
+            aaConnectSentFor = null;
+            aaKickGeneration++;
+            aaPresence.sessionEnded();
         }
     }
 
@@ -938,6 +1144,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         falseConnectionSince.clear();
         main.removeCallbacks(tick);
         main.removeCallbacks(splitRetryTask);
+        aaKickGeneration++;
         oemCalls.shutdownNow();
         if (eventsRegistered) try { context.unregisterReceiver(events); } catch (RuntimeException ignored) {}
         if (stopRegistered) try { context.unregisterReceiver(stopReceiver); } catch (RuntimeException ignored) {}
