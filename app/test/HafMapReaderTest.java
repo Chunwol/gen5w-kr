@@ -175,6 +175,16 @@ public class HafMapReaderTest {
         return java.util.Arrays.copyOf(bb.array(), strBaseOff + strTable.length);
     }
 
+    private static RoadGraphSource.RouteStep rotRes1RouteFor(HudMapMatcher matcher, VehiclePose pose) {
+        Maneuver m = new Maneuver();
+        m.type = 6;
+        m.junctionType = 1;
+        m.roundaboutExit = 1;
+        HudMapMatcher.MatchResult r = matcher.match(pose, m, 0x63, 185L, 1200L);
+        check(r.confident && r.routeStep != null, "rotary exit 1 route for the tunnel check: " + r.diagnostic);
+        return r.routeStep;
+    }
+
     private static byte[] buildMultiLink(int nameHwOff, int[][] subs) {
         int hdrBytes = 14; // 7 u16 -> hw=7
         int stride = 10;   // sW0(2), sW1(2), sW2(2), sNode(2), eNode(2), extCnt=0
@@ -466,6 +476,19 @@ public class HafMapReaderTest {
                     "camera walk follows the directed rotary ring to the selected exit: " + rotaryCameraDistance);
             check(Double.isNaN(haf.distanceOnApproach(rotSnap, rotaryEastCamera, 830, rotRes2.routeStep)),
                     "camera on an earlier rotary exit is not on the phone route");
+            double tunnelAhead = haf.tunnelOnApproach(rotSnap, 1000, rotRes2.routeStep, 0);
+            check(tunnelAhead > 0 && tunnelAhead < rotaryCameraDistance,
+                    "tunnel walk follows the confirmed rotary exit to the tunnel mouth: " + tunnelAhead);
+            check(Double.isNaN(haf.tunnelOnApproach(rotSnap, 1000, null, 0)),
+                    "tunnel behind an unresolved rotary is not announced");
+            check(Double.isNaN(haf.tunnelOnApproach(rotSnap, 1000, rotRes1RouteFor(matcher, poseRot), 0)),
+                    "tunnel on another rotary exit is not on the phone route");
+            check(Double.isNaN(haf.tunnelOnApproach(rotSnap, tunnelAhead - 1, rotRes2.routeStep, 0)),
+                    "tunnel beyond the warning range is not announced");
+            check(haf.tunnelOnApproach(rotaryNorthCamera, 1000, null, 0) == 0.0,
+                    "inside a tunnel link the distance is 0");
+            check(Double.isNaN(haf.tunnelOnApproach(snap0, 1000, null, 900)),
+                    "plain road without a tunnel link has no tunnel ahead");
             check(Math.abs(rotRes2.mainExitAngleDeg) <= 10 && (rotRes2.sideStreetMask & 0x0811) == 0x0811,
                     "rotary exit 2 angle ~0 & mask covers East+North+West spokes: mask=0x"
                             + Integer.toHexString(rotRes2.sideStreetMask) + " dir=" + rotRes2.mainExitAngleDeg);

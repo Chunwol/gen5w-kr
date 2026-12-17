@@ -684,12 +684,76 @@ public final class CoreService extends Service {
         } catch (RuntimeException e) { return outputError(e); }
           catch (LinkageError e) { return outputError(e); }
     }
-    /** Writes the merged phone tunnel state: active CarPlay guidance owns PE_00, otherwise AA, otherwise clear. */
+    /**
+     * Writes the merged phone tunnel state: active CarPlay guidance owns the maneuver tunnel, otherwise AA.
+     * A map tunnel on the road ahead of the car (position based, {@link #positionTunnel}) also counts; the
+     * nearer of the two distances is sent.
+     */
     private boolean applyTunnelPe00() {
         boolean carPlayGuiding = session != null && session.hasPhoneRoute();
-        if (cpTunnelWant) return sendTunnelPe00(true, cpTunnelDist);
-        if (aaTunnelWant && !carPlayGuiding) return sendTunnelPe00(true, aaTunnelDist);
-        return sendTunnelPe00(false, -1L);
+        boolean any = false;
+        long dist = -1L;
+        if (cpTunnelWant) { any = true; dist = cpTunnelDist; }
+        else if (aaTunnelWant && !carPlayGuiding) { any = true; dist = aaTunnelDist; }
+        if (posTunnelWant && (!any || posTunnelDist < dist)) { any = true; dist = posTunnelDist; }
+        return sendTunnelPe00(any, any ? dist : -1L);
+    }
+
+    /** Map tunnel ahead of the car on the phone route; io thread only. */
+    private boolean posTunnelWant;
+    private long posTunnelDist = -1L;
+    /** While the pose is unusable (GPS is lost in tunnels) the last state holds until this time. */
+    private long posTunnelHoldUntil = -1L;
+    private long posTunnelLogged = Long.MIN_VALUE;
+    /** Stock PE_00 carries a 10-bit distance; this app announces tunnels within 1 km, as for maneuvers. */
+    static final double POS_TUNNEL_START_M = 1000.0;
+    /** Hold inside or right at a tunnel: long Korean tunnels take minutes without GPS. */
+    static final long POS_TUNNEL_INSIDE_HOLD_MS = 600000L;
+    static final long POS_TUNNEL_APPROACH_HOLD_MS = 10000L;
+
+    /**
+     * Position-based tunnel: walks the HAF road graph from the snapped car position along the phone route
+     * (confirmed maneuver step, or unmistakable straight pass-through before the phone's maneuver) and turns
+     * PE_00 on when an ATTR_TUNNEL link starts within 1 km, or the car is on one (distance 0).
+     * @param usable fresh, accurate, moving pose; false holds the last state for a bounded time
+     */
+    private void positionTunnel(VehiclePose pose, boolean usable, long t, RoadGraphSource.RouteStep route) {
+        HafMapReader roads = hafMapReader;
+        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && roads != null && roads.isAvailable();
+        if (!enabled) { setPositionTunnel(false, -1L, t, "off"); return; }
+        if (!usable) {
+            if (posTunnelWant && t > posTunnelHoldUntil) setPositionTunnel(false, -1L, t, "hold_expired");
+            return;
+        }
+        double d;
+        try {
+            RoadGraphSource.EdgeMatch here = roads.snap(pose.extrapolate(t), 20.0, 30.0);
+            if (here == null || here.confidence < 0.5f) {
+                if (posTunnelWant && t > posTunnelHoldUntil) setPositionTunnel(false, -1L, t, "snap_miss");
+                return;
+            }
+            d = roads.tunnelOnApproach(here, POS_TUNNEL_START_M, route, cameraPassThroughM);
+        } catch (RuntimeException e) {
+            writeDebugLog("TUNNEL_POS: error=" + e.getClass().getSimpleName());
+            return;
+        }
+        if (Double.isNaN(d)) { setPositionTunnel(false, -1L, t, "none"); return; }
+        long meters = Math.max(0L, Math.round(d));
+        posTunnelHoldUntil = t + (meters < 100L ? POS_TUNNEL_INSIDE_HOLD_MS : POS_TUNNEL_APPROACH_HOLD_MS);
+        setPositionTunnel(true, meters, t, route != null ? "route" : "road");
+    }
+
+    private void setPositionTunnel(boolean want, long meters, long t, String why) {
+        if (!want && !posTunnelWant) return;
+        posTunnelWant = want;
+        posTunnelDist = want ? meters : -1L;
+        if (!want) posTunnelHoldUntil = -1L;
+        long bucket = want ? (meters < 50L ? 0L : (meters / 50L) * 50L) : -1L;
+        if (bucket != posTunnelLogged) {
+            posTunnelLogged = bucket;
+            writeDebugLog("TUNNEL_POS: " + (want ? "dist=" + bucket + "m via=" + why : "clear why=" + why));
+        }
+        applyTunnelPe00();
     }
     private boolean syncCarPlayTunnel(boolean active, long meters) {
         boolean effective = cpMapTunnel >= 0 ? (cpMapTunnel == 1 && meters >= 0L && meters <= 1000L) : active;
@@ -721,6 +785,9 @@ public final class CoreService extends Service {
     private void finalTunnelClear() {
         cpTunnelWant = false;
         aaTunnelWant = false;
+        posTunnelWant = false;
+        posTunnelDist = -1L;
+        posTunnelHoldUntil = -1L;
         cpMapTunnel = -1;
         aaMapTunnel = -1;
         sendTunnelPe00(false, -1L);
@@ -1596,6 +1663,8 @@ public final class CoreService extends Service {
                 && (Float.isNaN(pose.accuracyM) || pose.accuracyM <= 25f)
                 && pose.hasSpeed() && !Float.isInfinite(pose.speedMps);
         if (!fresh || pose.speedMps < 2f) {
+            // Standing still keeps the tunnel state (a queue at the mouth); a lost pose holds it for a while.
+            if (!fresh || !lastPhoneGuidingSent) positionTunnel(pose, false, t, null);
             cameraShadowId = Integer.MIN_VALUE;
             // Standing still (red light) keeps the road's limit: the heading is unreliable, the road is not.
             if (!fresh) { roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0; }
@@ -1621,7 +1690,9 @@ public final class CoreService extends Service {
         if (nt != null && !nt.isAvailable()) nt = null;
         if (hm != null && !hm.isAvailable()) hm = null;
         boolean zones = lastPhoneGuidingSent && (nt != null || hm != null);
-        RoadGraphSource.RouteStep route = cam == null && !zones ? null : cameraRouteStep(pose, t);
+        boolean tunnels = lastPhoneGuidingSent && mapMatchEnabled && hafMapReader != null;
+        RoadGraphSource.RouteStep route = cam == null && !zones && !tunnels ? null : cameraRouteStep(pose, t);
+        positionTunnel(pose, true, t, route);
         HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
                 CameraFrame.MAX_START_DISTANCE_M, hafMapReader, HUD_CAMERA_FILTER, route,
                 mapMatchEnabled ? cameraPassThroughM : 0.0);

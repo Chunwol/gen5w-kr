@@ -635,8 +635,26 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
      */
     public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM,
             RouteStep route, double passThroughM) {
-        if (!available || start == null || target == null || !(limitM > 0) || limitM > 2000
-                || start.edgeId <= 0 || target.edgeId <= 0) return Double.NaN;
+        if (target == null || target.edgeId <= 0) return Double.NaN;
+        return walkApproach(start, target, limitM, route, passThroughM);
+    }
+
+    /**
+     * Along-road distance to the start of the next ATTR_TUNNEL link, 0 when the start link itself is a tunnel,
+     * NaN when no tunnel begins within {@code limitM} on the confirmed approach. The walk is the camera walk
+     * ({@link #distanceOnApproach(EdgeMatch, EdgeMatch, double, RouteStep, double)}): it stops at any junction
+     * the route step or an unmistakable straight pass-through does not resolve.
+     */
+    public synchronized double tunnelOnApproach(EdgeMatch start, double limitM, RouteStep route, double passThroughM) {
+        if (start != null && (start.linkAttrs & ATTR_TUNNEL) != 0) return 0.0;
+        return walkApproach(start, null, limitM, route, passThroughM);
+    }
+
+    /** target == null: find the first tunnel link instead of a target link. */
+    private double walkApproach(EdgeMatch start, EdgeMatch target, double limitM,
+            RouteStep route, double passThroughM) {
+        if (!available || start == null || !(limitM > 0) || limitM > 2000
+                || start.edgeId <= 0) return Double.NaN;
         DecodedParcel parcel = parcelBySeq((start.edgeId >>> 17) & 0x3fff);
         int sub = (start.edgeId >>> 1) & 0xffff;
         boolean rev = (start.edgeId & 1) != 0;
@@ -648,7 +666,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         for (int hop = 0; hop < MAX_WALK_HOPS; hop++) {
             long key = (edgeKey(parcel, sub) << 1) | (rev ? 1 : 0);
             if (!seen.add(key)) return Double.NaN;
-            if (encodeEdgeId(parcel.seq, sub, rev) == target.edgeId) {
+            if (target != null && encodeEdgeId(parcel.seq, sub, rev) == target.edgeId) {
                 double distance = endDistance - target.distanceToNodeToM;
                 return distance > 0 && distance <= limitM ? distance : Double.NaN;
             }
@@ -687,6 +705,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             }
             if (next == null) return Double.NaN;
             if ((next.linkAttrs & ATTR_ROTARY) != 0 && !inRotary) return Double.NaN;
+            if (target == null && (next.linkAttrs & ATTR_TUNNEL) != 0) return endDistance;
             parcel = next.parcel; sub = next.subIdx; rev = next.rev;
             endDistance += parcel.lengthM[sub];
         }

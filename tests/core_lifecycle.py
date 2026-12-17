@@ -205,6 +205,7 @@ public class CoreLifecycleTest {
     boolean pe00Missing, phoneTunnelSent;
     long lastPe00Bucket = Long.MIN_VALUE, lastPe00Ms = Long.MIN_VALUE;
     boolean cpTunnelWant, aaTunnelWant;
+    boolean posTunnelWant; long posTunnelDist = -1L, posTunnelHoldUntil = -1L;
     long cpTunnelDist = -1L, aaTunnelDist = -1L;
     int currentIcon1, currentIcon2;
     long currentDist=-1; String currentRoadName;
@@ -322,6 +323,18 @@ public class CoreLifecycleTest {
         check(NavigationCluster.pe00Writes==w, "successful tunnel never reasserted on timer");
         q.finalTunnelClear(); check(NavigationCluster.pe00Writes==w+1 && NavigationCluster.pe00Exist==0, "shutdown clears once");
         q.maintainTunnelPe00(); check(NavigationCluster.pe00Writes==w+1, "successful clear never repeats");
+        // Position-based map tunnel merges with the maneuver tunnel: the nearer distance wins, either alone turns PE_00 on.
+        CoreLifecycleTest pt=new CoreLifecycleTest(); pt.clock=10000;
+        pt.posTunnelWant=true; pt.posTunnelDist=600; pt.applyTunnelPe00();
+        check(NavigationCluster.pe00Exist==1 && NavigationCluster.pe00Dist==600, "position tunnel alone sends PE_00");
+        pt.syncCarPlayTunnel(true,300);
+        check(NavigationCluster.pe00Exist==1 && NavigationCluster.pe00Dist==300, "nearer maneuver tunnel wins");
+        pt.posTunnelDist=0; pt.applyTunnelPe00();
+        check(NavigationCluster.pe00Exist==1 && NavigationCluster.pe00Dist==0, "inside a position tunnel sends distance 0");
+        pt.syncCarPlayTunnel(false,-1); pt.posTunnelWant=false; pt.posTunnelDist=-1; pt.applyTunnelPe00();
+        check(NavigationCluster.pe00Exist==0, "both tunnel sources gone clears PE_00");
+        pt.posTunnelWant=true; pt.posTunnelDist=100; pt.applyTunnelPe00(); pt.finalTunnelClear();
+        check(NavigationCluster.pe00Exist==0 && !pt.posTunnelWant, "shutdown clears the position tunnel");
         // Only an observed local failure remains pending for recovery.
         q.syncAaTunnel(true,400); q.expectErrors=true; NavigationCluster.failPe00=1;
         q.syncAaTunnel(false,-1); check(q.phoneTunnelSent, "failed clear stays pending");
