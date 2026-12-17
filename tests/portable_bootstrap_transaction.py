@@ -89,7 +89,7 @@ def main():
             sources.append(path)
         sources += list((ROOT / 'tools/portable/adapters/src').rglob('*.java'))
         sources += [ROOT / 'tools/portable/dalvik/src/kr/gen5w/portable' / name for name in ('Bootstrap.java', 'AppLocalLoader.java')]
-        sources += [ROOT / 'shared/src/kr/gen5w/diag/DebugTrace.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java', ROOT / 'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
+        sources += [ROOT / 'shared/src/kr/gen5w/diag/DebugTrace.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/ApPresence.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java', ROOT / 'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java']
         subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-d', str(tmp / 'classes'), *map(str, sources)], check=True)
         def guest(path):
             if os.name != 'nt':

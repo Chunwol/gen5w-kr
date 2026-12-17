@@ -21,6 +21,12 @@ def main():
   receiver=manifest.split('E: receiver',1)[1].split('E: intent-filter',1)[0]
   assert 'StartReceiver' in receiver
   assert 'android:enabled' in receiver and '=(type 0x12)0x0' in receiver,'core can independently start at boot'
+  star=manifest.split('StarReceiver',1)
+  assert len(star)==2,'no Star key receiver'
+  star=star[1].split('E: receiver',1)[0]
+  assert 'kr.gen5w.action.STAR_SHORTCUT' in star,'Star receiver lacks the shortcut action'
+  assert '=(type 0x12)0x0' not in star,'Star key receiver disabled in portable build'
+  assert 'BOOT_COMPLETED' not in star and 'SYSTEM_POWERON' not in star,'Star receiver must not start the core at boot'
   try:m.build(out,sdk,java,key)
   except FileExistsError:pass
   else:raise AssertionError('overwrote existing output')

@@ -1141,21 +1141,48 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
     @Override
     public synchronized int guideCode(int approachEdgeId, int exitEdgeId) {
-        int seq = (approachEdgeId >>> 17) & 0x3fff;
-        if (((exitEdgeId >>> 17) & 0x3fff) != seq) return HafGuideCodes.NO_DATA;
-        DecodedParcel dp = parcelBySeq(seq);
+        DecodedParcel dp = parcelBySeq((approachEdgeId >>> 17) & 0x3fff);
         if (dp == null || dp.linkIds == null) return HafGuideCodes.NO_DATA;
+        int exitSeq = (exitEdgeId >>> 17) & 0x3fff;
+        DecodedParcel xp = exitSeq == dp.seq ? dp : parcelBySeq(exitSeq);
+        if (xp == null || xp.linkIds == null) return HafGuideCodes.NO_DATA;
         int in = (approachEdgeId >>> 1) & 0xffff;
         int out = (exitEdgeId >>> 1) & 0xffff;
-        if (in >= dp.subCount || out >= dp.subCount) return HafGuideCodes.NO_DATA;
+        if (in >= dp.subCount || out >= xp.subCount) return HafGuideCodes.NO_DATA;
         // Entering the node at the end of a forward walk (sNode -> eNode) uses the first guide field.
         int[] pairs = (approachEdgeId & 1) == 0 ? dp.fwdGuides[in] : dp.bwdGuides[in];
         if (pairs == null) return HafGuideCodes.NO_DATA;
-        int exitLink = dp.linkIds[out];
+        int exitLink = xp.linkIds[out];
+        if (xp != dp) {
+            int dir = neighborDirection(
+                    (int) ((xp.key >>> 32) - (dp.key >>> 32)), (int) xp.key - (int) dp.key);
+            if (dir < 0) return HafGuideCodes.NO_DATA;
+            exitLink = GUIDE_NEIGHBOR | (dir << 25) | exitLink;
+        }
         for (int k = 0; k + 1 < pairs.length; k += 2) {
             if (pairs[k] == exitLink) return pairs[k + 1];
         }
         return HafGuideCodes.NO_RECORD;
+    }
+
+    /** Guide B entry flag: the exit link lies in the neighbour parcel named by bits 25..27. */
+    static final int GUIDE_NEIGHBOR = 0x10000000;
+
+    /**
+     * Direction code of a neighbour parcel as used by hafp_v4 CMainMapDalMgr::GetNeighborParcelId
+     * (0x03262dfc): 0 north, 1 north-east, 2 east, 3 south-east, 4 south, 5 south-west, 6 west,
+     * 7 north-west. dx/dy are global cell steps (east, north). Returns -1 when not adjacent.
+     */
+    public static int neighborDirection(int dx, int dy) {
+        if (dx == 0 && dy == 1) return 0;
+        if (dx == 1 && dy == 1) return 1;
+        if (dx == 1 && dy == 0) return 2;
+        if (dx == 1 && dy == -1) return 3;
+        if (dx == 0 && dy == -1) return 4;
+        if (dx == -1 && dy == -1) return 5;
+        if (dx == -1 && dy == 0) return 6;
+        if (dx == -1 && dy == 1) return 7;
+        return -1;
     }
 
     private EdgeMatch makeEdgeMatch(
@@ -1654,8 +1681,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     /**
      * Stock guide records of one link direction (libExSLNavi hafp_v4 GetGuideList 0x02df4b48 +
      * GetDirRecordByCnt 0x03265de4): flattened {exitLinkId, value} pairs. A record is admitted when w0 bit 31 is
-     * set or its code is 0xfffe; its B words are the exit link ids (25 bits). Entries flagged as a neighbour
-     * parcel (bit 28) are not resolvable here and are skipped. Returns null when the frame is unreadable.
+     * set or its code is 0xfffe; its B words are the exit link ids (25 bits). An entry whose exit link lies in a
+     * neighbour parcel keeps bit 28 and the 3-bit direction (bits 25..27), see {@link #neighborDirection}.
+     * Returns null when the frame is unreadable.
      */
     public static int[] decodeRgGuides(byte[] sec, int rgBase, int guideByteOff, int fmtVer) {
         if (sec == null || rgBase <= 0 || guideByteOff < 0) return null;
@@ -1699,9 +1727,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             boolean admitted = (w0 & 0x80000000) != 0 || code == 0xfffe;
             for (int k = 0; k < nB; k++) {
                 int b = i32le(sec, c + k * 4);
-                if (!admitted || (b & 0x10000000) != 0) continue;
+                if (!admitted) continue;
                 if (n + 2 > out.length) out = java.util.Arrays.copyOf(out, Math.max(8, out.length * 2));
-                out[n++] = b & 0x1ffffff;
+                out[n++] = (b & GUIDE_NEIGHBOR) != 0 ? (b & 0x1fffffff) : (b & 0x1ffffff);
                 out[n++] = code | ((w0 & 0x800) != 0 ? HafGuideCodes.W0_BIT11 : 0);
             }
             c += nB * 4;

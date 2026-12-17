@@ -24,6 +24,8 @@ import kr.gen5w.dipo.RelayBridge;
 public final class DipoAdapters {
   private static ProjectionAdapters.Transaction transaction;
   private static volatile boolean restartReceiverRegistered;
+  private static volatile boolean apPresenceRegistered;
+  private static final kr.gen5w.dipo.ApPresence AP_PRESENCE = new kr.gen5w.dipo.ApPresence();
   private static Field binderLocal, localOwner;
   private static Method notifications;
   private static Field detailsService, serviceOwner, serviceBluetooth;
@@ -434,6 +436,38 @@ public final class DipoAdapters {
     } catch (LinkageError ignored) {
     }
   }
+  /**
+   * Ends a wireless CarPlay session soon after the phone leaves the hotspot. Stock
+   * V039 WifiStateMachine broadcasts the station count without a permission.
+   */
+  private static void registerApPresence(Context context) {
+    if (apPresenceRegistered || context == null) return;
+    try {
+      final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+      context.registerReceiver(new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context c, android.content.Intent intent) {
+          int num = intent == null ? -1 : intent.getIntExtra("station_num", -1);
+          if (num < 0) return;
+          boolean wireless = kr.gen5w.dipo.RelayBridge.keepBluetoothForWireless();
+          android.util.Log.i("Gen5wWireless", "path=dipo event=ap-stations num=" + num + " wireless=" + wireless);
+          AP_PRESENCE.stations(num, android.os.SystemClock.elapsedRealtime());
+          if (num != 0) return;
+          main.postDelayed(new Runnable() {
+            public void run() {
+              boolean active = kr.gen5w.dipo.RelayBridge.keepBluetoothForWireless();
+              if (!AP_PRESENCE.shouldDisconnect(active, android.os.SystemClock.elapsedRealtime())) return;
+              AP_PRESENCE.acted();
+              kr.gen5w.dipo.RelayBridge.disconnectWirelessPhoneGone();
+            }
+          }, kr.gen5w.dipo.ApPresence.CONFIRM_MS + 100L);
+        }
+      }, new android.content.IntentFilter("android.net.wifi.WIFI_AP_STATION_CONNECTED_CHANGED_ACTION"), null, main);
+      apPresenceRegistered = true;
+    } catch (RuntimeException ignored) {
+    } catch (LinkageError ignored) {
+    }
+  }
+
   /** If DiPO restarted mid-session after an abrupt crash, cancel any orphaned host cp5 relay. */
   private static void notifyProcessStarted(Context context) {
     if (context == null) return;
@@ -469,6 +503,7 @@ public final class DipoAdapters {
       transaction.setOnCommit(new Runnable() {
         public void run() {
           registerRestartReceiver(context);
+          registerApPresence(context);
           notifyProcessStarted(context);
           try {
             android.util.Log.i("Gen5wDisplay", "dipo.hooks count=" + hookCount +

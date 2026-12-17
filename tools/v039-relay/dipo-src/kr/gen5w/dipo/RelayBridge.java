@@ -482,6 +482,27 @@ public final class RelayBridge {
         }
     }
 
+    /**
+     * The phone left the car's hotspot (ApPresence) while a wireless session runs: end it
+     * through the stock native disconnect instead of waiting for the AirPlay keep-alive
+     * (car 2026-12-17: Bluetooth lost 18:42:54, session finalized only at 18:44:21).
+     */
+    public static boolean disconnectWirelessPhoneGone() {
+        CarPlayService target;
+        synchronized (LOCK) { target = present && wireless && !wired && !usb ? carPlay : null; }
+        if (target == null) return false;
+        try {
+            Object result = target.getClass().getMethod("disconnectCarPlay").invoke(target);
+            log("path=dipo event=phone-left-ap action=disconnect result=" + result);
+            return true;
+        } catch (Exception failure) {
+            kr.gen5w.diag.SafeDiagnostic.failure("dipo.phone-left-ap", failure);
+            return false;
+        } catch (LinkageError unavailable) {
+            return false;
+        }
+    }
+
     public static void sessionFinalized(CarPlayService owner) {
         finalizeWirelessSession(owner);
     }

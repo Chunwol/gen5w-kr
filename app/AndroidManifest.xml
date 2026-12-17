@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="kr.gen5w.core" android:versionCode="98" android:versionName="0.3.163">
+    package="kr.gen5w.core" android:versionCode="99" android:versionName="0.3.164">
     <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="19" />
     <permission android:name="kr.gen5w.permission.HUD_INPUT" android:protectionLevel="signatureOrSystem" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -22,6 +22,12 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="com.hkmc.intent.action.SYSTEM_POWERON" />
+            </intent-filter>
+        </receiver>
+        <!-- Star key shortcut: stays enabled in the portable build, where StartReceiver is disabled
+             so the core never starts itself at boot. It only opens the screen. -->
+        <receiver android:name=".StarReceiver" android:exported="true">
+            <intent-filter>
                 <action android:name="kr.gen5w.action.STAR_SHORTCUT" />
             </intent-filter>
         </receiver>

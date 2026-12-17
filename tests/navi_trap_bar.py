@@ -268,7 +268,7 @@ def main():
         sources += list((ROOT / 'tools/portable/adapters/src').rglob('*.java'))
         sources += [ROOT / 'shared/src/kr/gen5w/diag/DebugTrace.java']
         sources += [
-            ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java',
+            ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java', ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/ApPresence.java',
             ROOT / 'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java',
             ROOT / 'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java',
         ]

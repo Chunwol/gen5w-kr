@@ -2,6 +2,13 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.164
+
+- 별(★) 버튼으로 앱이 열리지 않던 문제 수정: 휴대용 빌드는 코어가 부팅 때 스스로 켜지지 않도록 `StartReceiver`를 꺼 둡니다(`android:enabled=false`). 그런데 별 버튼 동작(`kr.gen5w.action.STAR_SHORTCUT`)도 같은 수신기에 있어서, 순정이 별 버튼 신호를 보내도 받을 곳이 없었습니다. 12/17 18:07:42 로그: 순정 ModeManagerService가 별 버튼 신호를 보냈지만(`Unable to start service Intent { act=kr.gen5w.action.STAR_SHORTCUT }`, 같은 신호의 서비스 시도) 우리 화면 START가 없었습니다. 별 버튼만 받는 `StarReceiver`를 따로 두고 늘 켜 둡니다. 화면만 열고 코어는 켜지 않습니다. CarPlay·AA 화면에서도 순정은 같은 신호를 보냅니다. 로그 `STAR_KEY: pressed -> open`.
+- 지도 구역 경계 교차로: 진출 도로가 옆 지도 구역(parcel)에 있는 안내 레코드(B 항목 bit 28 + 방향 3비트)를 이제 읽습니다. 방향 번호는 순정 `CMainMapDalMgr::GetNeighborParcelId`(0x03262dfc) 디스어셈블로 0 북, 1 북동, 2 동, 3 남동, 4 남, 5 남서, 6 서, 7 북서임을 확인했고, 실제 지도(서울 두 곳) 경계 교차로 184곳에서 모두 순정 안내 코드를 얻었습니다.
+- 무선 CarPlay 중 iPhone의 Wi-Fi·블루투스를 끄면 차에 CarPlay가 남아 열리지 않던 문제: 12/17 로그에서 18:42:54 블루투스가 끊긴 뒤에도 순정 세션은 18:44:21까지 끝나지 않았고, 그 사이 CarPlay 화면을 연 두 번(18:43:54, 18:44:00) 모두 순정이 화면을 바로 닫았습니다. 우리 중계는 블루투스가 끊겨도 Wi-Fi 세션을 유지하도록 되어 있어(정상 동작) 폰이 실제로 떠났는지는 핫스팟 접속 수로 판단합니다. 순정 WifiStateMachine이 권한 없이 보내는 `WIFI_AP_STATION_CONNECTED_CHANGED_ACTION`(`station_num`)을 DiPO에서 받아, 폰 접속을 본 뒤 0명이 3초 이어지고 USB 연결이 없을 때만 순정 `CarPlayService.disconnectCarPlay()`로 세션을 닫습니다. 이 방송이 실차에서 오는지는 아직 확인하지 못했습니다. 오지 않으면 아무 동작도 하지 않습니다(기존과 같음). 로그 `path=dipo event=ap-stations`, `event=phone-left-ap`.
+- 회색 갈림길 직진 아이콘(0x90~0x95): 순정은 이 코드를 HAF v3 지도 변환에서만 만듭니다. 차의 HAF v4 변환(ConvertingRGCode)은 해당 방향을 일반 방향으로 바꾸고, 실제 지도 22개 구역 86,284개 레코드에도 그 방향이 없습니다. 이 차의 순정도 보내지 않으므로 그대로 둡니다.
+
 ## 0.3.163
 
 - 순정 지도 안내 코드로 계기판 아이콘 결정: 차의 순정 지도(HAF v4)에는 교차로마다 (들어오는 링크 → 나가는 링크) 단위로 순정 안내 코드(uHafRgCode)가 들어 있습니다. 폰이 안내하는 교차로를 지도에서 확정하면, 그 출구의 지도 코드를 순정 엔진과 같은 변환(ConvertingRGCode → GetTurnIconIdByCode → RGIconIDToClusterDispType, 65536개 코드 전부를 순정 함수로 실행해 만든 표)으로 계기판 코드로 바꿔 보냅니다. 근접 프레임에는 지도 곁가지·방향을 함께 씁니다. 목적지·경유지·배 아이콘은 그대로 두고, 지도 코드가 폰 방향과 좌우가 반대면 쓰지 않습니다. 지도에 코드가 없거나(직진 등) 매칭이 안 되면 지금처럼 폰 정보를 씁니다. 로그 `MAPGUIDE[CP|AA]: apply|conflict rg=… map=… phone=…`, MAPMATCH 진단의 `rg=`.

@@ -50,7 +50,7 @@ public class HafGuideCodesTest {
         b.putShort(c, (short) 0x3420); c += 2;
         b.putInt(c, 0xd80); c += 4;
         b.putInt(c, 0x123); c += 4;
-        b.putInt(c, 0x10000456); c += 4;
+        b.putInt(c, 0x14000456); c += 4;            // neighbour bit 28, direction 2 (east)
         // not admitted (bit 31 clear)
         b.putInt(c, 1 << 26); c += 4;
         b.putInt(c, 0); c += 4;
@@ -66,13 +66,20 @@ public class HafGuideCodesTest {
         b.put(c, (byte) 0); c += 1;                  // b1
         byte[] sec = Arrays.copyOf(b.array(), c);
         int[] pairs = HafMapReader.decodeRgGuides(sec, rgBase, 0, 41100);
-        eq("decoded pair count", pairs == null ? -1 : pairs.length, 4);
-        if (pairs != null && pairs.length == 4) {
+        eq("decoded pair count", pairs == null ? -1 : pairs.length, 6);
+        if (pairs != null && pairs.length == 6) {
             eq("exit link 1", pairs[0], 0x123);
             eq("code 1", pairs[1], 0x3420);
-            eq("exit link 2", pairs[2], 0x55);
-            eq("code 2 with bit 11", pairs[3], 0x2420 | HafGuideCodes.W0_BIT11);
+            eq("neighbour exit keeps flag and direction", pairs[2], 0x14000456);
+            eq("neighbour code", pairs[3], 0x3420);
+            eq("exit link 2", pairs[4], 0x55);
+            eq("code 2 with bit 11", pairs[5], 0x2420 | HafGuideCodes.W0_BIT11);
         }
+        // GetNeighborParcelId direction codes (dx east, dy north); real map: dir 0/2/4/6 resolve to N/E/S/W.
+        int[][] steps = {{0, 1}, {1, 1}, {1, 0}, {1, -1}, {0, -1}, {-1, -1}, {-1, 0}, {-1, 1}};
+        for (int d = 0; d < 8; d++) eq("neighbour dir " + d, HafMapReader.neighborDirection(steps[d][0], steps[d][1]), d);
+        eq("same cell not a neighbour", HafMapReader.neighborDirection(0, 0), -1);
+        eq("two cells away not a neighbour", HafMapReader.neighborDirection(2, 0), -1);
         eq("truncated frame -> null", HafMapReader.decodeRgGuides(Arrays.copyOf(sec, 30), rgBase, 0, 41100) == null ? 1 : 0, 1);
 
         if (fails > 0) { System.out.println("HafGuideCodesTest: " + fails + " failed"); System.exit(1); }
