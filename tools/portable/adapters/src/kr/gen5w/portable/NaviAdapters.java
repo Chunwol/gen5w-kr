@@ -40,6 +40,8 @@ public final class NaviAdapters {
   private static long yieldedAtMs;
   private static long lastSentAtMs;
   private static long guidingUntilMs;
+  /** The lease came with the phone-first option: phone guidance keeps the cluster even over an active stock route. */
+  private static boolean guidingPriority;
   private static boolean guidingExpiryQueued;
   private static final Runnable GUIDING_EXPIRY = new Runnable() {
     public void run() {
@@ -63,7 +65,16 @@ public final class NaviAdapters {
   }
 
   private static boolean ownsMapWarningsLocked() {
-    return !stockActive && guidingUntilMs > SystemClock.elapsedRealtime();
+    return !stockOwnsLocked() && guidingUntilMs > SystemClock.elapsedRealtime();
+  }
+
+  private static boolean priorityLeaseLocked() {
+    return guidingPriority && guidingUntilMs > SystemClock.elapsedRealtime();
+  }
+
+  /** Stock owns the cluster: an active stock route, unless a valid phone-first lease holds it back. */
+  private static boolean stockOwnsLocked() {
+    return stockActive && !priorityLeaseLocked();
   }
   private static int phoneBarGraphLevel;
   private static long phoneBarAtMs;
@@ -193,7 +204,7 @@ public final class NaviAdapters {
 
   private static boolean isPhoneGuidingLocked() {
     synchronized (STATE_LOCK) {
-      if (stockActive) return false;
+      if (stockOwnsLocked()) return false;
       return guidingUntilMs > 0L && SystemClock.elapsedRealtime() < guidingUntilMs;
     }
   }
@@ -212,6 +223,10 @@ public final class NaviAdapters {
   }
 
   static void setPhoneGuiding(boolean active, long sentAtMs, int barGraphLevel) {
+    setPhoneGuiding(active, sentAtMs, barGraphLevel, false);
+  }
+
+  static void setPhoneGuiding(boolean active, long sentAtMs, int barGraphLevel, boolean priority) {
     long now = SystemClock.elapsedRealtime();
     boolean resendNeeded = false;
     synchronized (STATE_LOCK) {
@@ -221,17 +236,19 @@ public final class NaviAdapters {
         boolean hadPhoneBar = phoneBarAtMs > 0L || guidingUntilMs > 0L;
         lastSentAtMs = sentAtMs;
         guidingUntilMs = 0L;
+        guidingPriority = false;
         phoneBarGraphLevel = 0;
         phoneBarAtMs = 0L;
         resendNeeded = hadPhoneBar;
       } else {
-        if (stockActive) return;
-        if (yieldedAtMs > 0L && sentAtMs <= yieldedAtMs) return;
+        if (stockActive && !priority) return;
+        if (!priority && yieldedAtMs > 0L && sentAtMs <= yieldedAtMs) return;
         long expiry = sentAtMs + LEASE_MS;
         if (expiry <= now) return;
         boolean alreadyOwned = ownsMapWarningsLocked();
         lastSentAtMs = sentAtMs;
         guidingUntilMs = expiry;
+        guidingPriority = priority;
         cameraSuppressed = null;
         scheduleGuidingExpiryLocked();
         int bounded = Math.max(0, Math.min(100, barGraphLevel));
@@ -284,7 +301,7 @@ public final class NaviAdapters {
 
   /** Fresh camera values, or null (stock navigation active, no lease, or lease older than CAMERA_MAX_AGE_MS). */
   private static int[] freshCameraLocked() {
-    if (stockActive || cameraValues == null) return null;
+    if (stockOwnsLocked() || cameraValues == null) return null;
     return SystemClock.elapsedRealtime() - cameraAtMs < CAMERA_MAX_AGE_MS ? cameraValues : null;
   }
 
@@ -500,7 +517,8 @@ public final class NaviAdapters {
                   setPhoneGuiding(
                       intent.getBooleanExtra("active", false),
                       intent.getLongExtra("ts", -1L),
-                      intent.getIntExtra("bar", 0));
+                      intent.getIntExtra("bar", 0),
+                      intent.getBooleanExtra("priority", false));
                 }
                 if (intent != null && ACTION_CAMERA.equals(intent.getAction())) {
                   setCamera(
@@ -576,13 +594,19 @@ public final class NaviAdapters {
       boolean suppress = false;
       synchronized (STATE_LOCK) {
         if (displayType != 8 && displayType != 0) {
-          // Stock navigation began an active route turn; immediately yield cluster control.
           stockActive = true;
-          restoreTrap = phoneBarAtMs > 0L || guidingUntilMs > 0L || cameraValues != null;
-          guidingUntilMs = 0L;
-          phoneBarGraphLevel = 0;
-          phoneBarAtMs = 0L;
-          yieldedAtMs = SystemClock.elapsedRealtime();
+          if (priorityLeaseLocked()) {
+            // Phone-first: a stock route left set under live phone guidance stays hidden.
+            suppress = true;
+          } else {
+            // Stock navigation began an active route turn; immediately yield cluster control.
+            restoreTrap = phoneBarAtMs > 0L || guidingUntilMs > 0L || cameraValues != null;
+            guidingUntilMs = 0L;
+            guidingPriority = false;
+            phoneBarGraphLevel = 0;
+            phoneBarAtMs = 0L;
+            yieldedAtMs = SystemClock.elapsedRealtime();
+          }
         } else {
           stockActive = false;
           suppress = guidingUntilMs > 0L && SystemClock.elapsedRealtime() < guidingUntilMs;
@@ -669,7 +693,7 @@ public final class NaviAdapters {
 
   private static boolean isFreshPhoneBarLocked() {
     long now = SystemClock.elapsedRealtime();
-    return !stockActive && guidingUntilMs > 0L && now < guidingUntilMs
+    return !stockOwnsLocked() && guidingUntilMs > 0L && now < guidingUntilMs
         && phoneBarAtMs > 0L && now - phoneBarAtMs < TRAP_BAR_MAX_AGE_MS;
   }
 

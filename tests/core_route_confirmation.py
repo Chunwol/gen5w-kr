@@ -69,7 +69,7 @@ request=s[a:i]
 harness=r'''
 import kr.gen5w.hud.*;
 public class StockDuringRecoveryTest {
- boolean stopping,registered=true,stockOwnsHud;String TAG="test",mapMatchInitSummary="";long RETRY_MS=1000;
+ static class Opts{boolean phoneFirst;}Opts hudOpts=new Opts();boolean stopping,registered=true,stockOwnsHud;String TAG="test",mapMatchInitSummary="";long RETRY_MS=1000;
  NotificationEpoch epoch=new NotificationEpoch();GuidanceRequest guidanceRequest=new GuidanceRequest();
  static class IIap2Service {
  int starts,stops;int Iap2SvcGetRouteGuidanceRegisteredComponentCount(){return 1;}
@@ -86,7 +86,11 @@ public class StockDuringRecoveryTest {
  c.requestGuidance();c.requestGuidance();if(c.iap2.starts!=1||c.iap2.stops!=1)throw new AssertionError("fixture did not Stop");
  c.stockOwnsHud=true;c.requestGuidance();if(c.iap2.starts!=2||c.iap2.stops!=1)throw new AssertionError("stock output ownership must not strand a stopped phone subscription");
  c.requestGuidance();if(c.iap2.stops!=1)throw new AssertionError("stock ownership must still prevent additional Stop cycles");
- System.out.println("PASS stock ownership permits only outstanding Start restoration, then defers further Stop cycles");}
+ System.out.println("PASS stock ownership permits only outstanding Start restoration, then defers further Stop cycles");
+ StockDuringRecoveryTest idle=new StockDuringRecoveryTest();idle.epoch.open(5);for(int k=0;k<4;k++)idle.requestGuidance();
+ StockDuringRecoveryTest first=new StockDuringRecoveryTest();first.epoch.open(5);first.hudOpts.phoneFirst=true;first.stockOwnsHud=true;for(int k=0;k<4;k++)first.requestGuidance();
+ if(first.iap2.starts!=idle.iap2.starts||first.iap2.stops!=idle.iap2.stops)throw new AssertionError("phone-first: a set stock route must not hold back the CarPlay route request");
+ System.out.println("PASS phone-first requests the CarPlay route as if stock were idle");}
 '''
 with tempfile.TemporaryDirectory(prefix='gen5w-route-stock-') as tmp:
     p=Path(tmp)/'StockDuringRecoveryTest.java';p.write_text(harness+request+'\n}',encoding='utf-8')
@@ -121,7 +125,7 @@ assert 'guidance expired without a disconnect signal");\n            rearmGuidan
 # Unavailable iAP2 discovery must back off to 30s even while Now Playing media subscription is not ready.
 harness=r'''import kr.gen5w.hud.*;
 public class UnavailableDiscoveryBackoffTest {
- boolean stopping,registered=true,stockOwnsHud;String TAG="test",mapMatchInitSummary="";long RETRY_MS=5000;
+ static class Opts{boolean phoneFirst;}Opts hudOpts=new Opts();boolean stopping,registered=true,stockOwnsHud;String TAG="test",mapMatchInitSummary="";long RETRY_MS=5000;
  NotificationEpoch epoch=new NotificationEpoch();GuidanceRequest guidanceRequest=new GuidanceRequest();
  static class IIap2Service {
   int Iap2SvcGetRouteGuidanceRegisteredComponentCount(){return 0;}

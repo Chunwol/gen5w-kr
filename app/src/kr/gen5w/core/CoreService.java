@@ -86,6 +86,7 @@ public final class CoreService extends Service {
     private String lastCrossroadSent; // io thread only
     private boolean lastPhoneGuidingSent; // io thread only
     private long lastPhoneGuidingSentMs = -PHONE_GUIDING_RENEW_MS; // io thread only
+    private boolean lastPhonePrioritySent; // io thread only
     private int lastPhoneBarLevel; // io thread only; 0 when phone guidance is inactive
     private final NotificationEpoch epoch = new NotificationEpoch();
     /** Swallowed logNaviDebug failures reported so far (only the first few are logged). */
@@ -567,15 +568,24 @@ public final class CoreService extends Service {
         int raw = stockGuidance.read();
         int next = smoothOwnership(raw);
         kr.gen5w.diag.DebugTrace.event("hud.owner", next, epoch.ticket());
-        stockOwnsHud = (next == StockGuidance.ACTIVE);
-        boolean allowed = (next == StockGuidance.IDLE);
+        // A stock route that stays set (CarPlay/AA connected mid-route) must not hide
+        // live phone guidance: with the phone-first option the phone keeps the HUD and
+        // the navi hook holds back the stock frames until the phone route ends.
+        boolean phoneFirst = phoneTakesHud(next, stopping, hudOpts.phoneFirst, phoneGuidanceLive());
+        if (phoneFirst != phoneFirstState) {
+            phoneFirstState = phoneFirst;
+            Log.i(TAG, "HUD phone-first=" + (phoneFirst ? 1 : 0) + " stock=" + next);
+            kr.gen5w.diag.DebugTrace.event("hud.phone.first", phoneFirst ? 1 : 0, next);
+        }
+        stockOwnsHud = (next == StockGuidance.ACTIVE) && !phoneFirst;
+        boolean allowed = (next == StockGuidance.IDLE) || phoneFirst;
         // AA updates are intentionally not accepted while stock ownership is
         // active or unknown. Do not let an older cached turn reappear through
         // media OSD restoration after a newer, suppressed update was dropped.
         aaRoute.setOutputAllowed(allowed);
         if (!allowed) yieldToStock(next == StockGuidance.ACTIVE);
         session.setOutputAllowed(aaRoute.allowCarPlay(allowed));
-        String owner = next == StockGuidance.IDLE ? (aaRoute.isActive() ? "AA" : "CARPLAY")
+        String owner = allowed ? (aaRoute.isActive() || (phoneFirst && !session.hasPhoneRoute()) ? "AA" : "CARPLAY")
                 : next == StockGuidance.ACTIVE ? "STOCK" : "UNKNOWN";
         if (!stopping) {
             boolean guiding = ("CARPLAY".equals(owner) && session != null && session.hasPhoneRoute())
@@ -595,6 +605,18 @@ public final class CoreService extends Service {
         }
         return allowed;
     }
+    /** Phone guidance keeps the HUD over a stock route that is set or unreadable, only with the phone-first option. */
+    static boolean phoneTakesHud(int owner, boolean stopping, boolean phoneFirstOption, boolean phoneLive) {
+        return owner != StockGuidance.IDLE && !stopping && phoneFirstOption && phoneLive;
+    }
+    /** io thread: a phone route is live (CarPlay parsed maneuver, or an AA turn seen recently). */
+    private boolean phoneGuidanceLive() {
+        if (session != null && session.hasPhoneRoute()) return true;
+        return aaPhoneSeenMs >= 0L && now() - aaPhoneSeenMs < AaRouteCache.EXPIRE_MS;
+    }
+    private boolean phoneFirstState; // io thread only
+    /** Last AA turn received, accepted or not; -1 after an AA clear (io thread only). */
+    private long aaPhoneSeenMs = -1L;
     /** Stock guidance is active or unknown: AA state was dropped with aaRoute, including its tunnel request. */
     private void yieldToStock(boolean stockActive) {
         aaModern.reset();
@@ -1020,7 +1042,7 @@ public final class CoreService extends Service {
             }
             return;
         }
-        if (stockOwnsHud && !guidanceRequest.isRestartPending(ticket)) {
+        if (stockOwnsHud && !hudOpts.phoneFirst && !guidanceRequest.isRestartPending(ticket)) {
             if (!stopping && registered && iap2 == service && epoch.isCurrent(ticket)) {
                 main.postDelayed(routeRetry, RETRY_MS);
             }
@@ -1302,6 +1324,7 @@ public final class CoreService extends Service {
     }
 
     private void resetAaState() {
+        aaPhoneSeenMs = -1L;
         aaModern.reset();
         aaStockNear = false;
         aaNearManeuverKey = null;
@@ -2019,7 +2042,9 @@ public final class CoreService extends Service {
         long t = now();
         int boundedBar = Math.max(0, Math.min(100, barGraphLevel));
         boolean barChanged = active && boundedBar != lastPhoneBarLevel;
-        if (active == lastPhoneGuidingSent && (!active || (!barChanged && t - lastPhoneGuidingSentMs < PHONE_GUIDING_RENEW_MS))) {
+        boolean priorityChanged = active && hudOpts.phoneFirst != lastPhonePrioritySent;
+        if (active == lastPhoneGuidingSent && !priorityChanged
+                && (!active || (!barChanged && t - lastPhoneGuidingSentMs < PHONE_GUIDING_RENEW_MS))) {
             return;
         }
         // An unleased interval allows stock to replace every packet. Restore all
@@ -2031,6 +2056,7 @@ public final class CoreService extends Service {
         // 37: stock-navigation suppression lease changed (renewals are not logged).
         if (active != lastPhoneGuidingSent) DriveLog.core(37, active ? 1 : 0, 0, 0, 0, 0, 0);
         lastPhoneGuidingSent = active;
+        lastPhonePrioritySent = active && hudOpts.phoneFirst;
         lastPhoneBarLevel = active ? boundedBar : 0;
         lastPhoneGuidingSentMs = t;
         try {
@@ -2038,6 +2064,7 @@ public final class CoreService extends Service {
             intent.setPackage("com.mnsoft.navi");
             intent.putExtra("active", active);
             intent.putExtra("bar", active ? boundedBar : 0);
+            intent.putExtra("priority", active && hudOpts.phoneFirst);
             intent.putExtra("ts", t);
             sendBroadcast(intent);
         } catch (RuntimeException ignored) { }
@@ -2098,6 +2125,7 @@ public final class CoreService extends Service {
                     flushAaClear();
                     return;
                 }
+                aaPhoneSeenMs = now();
                 if (!refreshOwnership()) return;
                 if (session != null && session.hasPhoneRoute()) return;
                 if (!aaRoute.update(icon, secondIcon, dist, road, tunnel, maneuver, now())) return;
@@ -2232,6 +2260,8 @@ public final class CoreService extends Service {
 
     /** io thread: never render distance from an older maneuver or retain reroute arrows. */
     private void acceptModernAa(kr.gen5w.hud.AaNavigationParser.Event event) {
+        if (event.clearsGuidance()) aaPhoneSeenMs = -1L;
+        else if (!event.steps.isEmpty() || event.distanceMeters >= 0) aaPhoneSeenMs = now();
         if (!refreshOwnership() || (session != null && session.hasPhoneRoute())) {
             aaModern.reset();
             aaStockNear = false;
@@ -2460,9 +2490,11 @@ public final class CoreService extends Service {
                     return;
                 }
                 logNaviDebug(what, fields);
-                refreshOwnership();
+                boolean allowedBefore = refreshOwnership();
                 if (outputEpoch != ticket) { session.disconnect(); outputEpoch = ticket; }
                 session.message(what, fields);
+                // The first maneuver over a still-set stock route: take the HUD now, not at the next message.
+                if (!allowedBefore && session.hasPhoneRoute() && refreshOwnership()) session.retryOutput();
                 // A RouteSet status or a lane-clear is not proof that the
                 // phone replayed its pre-existing route. Confirm only after
                 // the current maneuver is parsed and selected by the session.

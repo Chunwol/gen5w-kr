@@ -14,6 +14,9 @@ public final class HudOptionsTest {
     public static void main(String[] args) throws Exception {
         HudOptions d = HudOptions.defaults();
         check("defaults: everything shown", d.lanes && d.camera && d.section && d.school && d.bump && d.tunnel && d.toll && d.arrival);
+        check("defaults: phone guidance first", d.phoneFirst);
+        check("phone_first=off is kept", !HudOptions.parse("phone_first=off\n").phoneFirst && !d.with(HudOptions.PHONE_FIRST, "off").phoneFirst);
+        check("an older options file without phone_first keeps it on", HudOptions.parse("lanes=on\ncamera=on\n").phoneFirst);
         check("defaults: stock distances", d.cameraM == 0 && d.schoolM == 150 && d.bumpM == 100 && d.tunnelM == 1000 && d.tollM == 1000);
         check("defaults match the old constants", d.schoolM == (int) ZoneWarning.SCHOOL_START_M && d.bumpM == (int) ZoneWarning.BUMP_START_M);
 

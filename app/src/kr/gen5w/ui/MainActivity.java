@@ -558,6 +558,7 @@ public final class MainActivity extends Activity {
         hudOptionRow(page, "터널", "앞쪽 터널 표시를 켭니다.", hudLock, HudOptions.TUNNEL);
         hudOptionRow(page, "지도 톨게이트 미리 안내", "폰이 따로 알리지 않는 톨게이트를 지도로 찾아 먼저 안내합니다.", hudLock, HudOptions.TOLL);
         hudOptionRow(page, "도착 예정 시각", "남은 거리와 함께 목적지 도착 예정 시각을 표시합니다.", hudLock, HudOptions.ARRIVAL);
+        hudOptionRow(page, "폰 안내 우선", "순정 내비 목적지가 남아 있어도 CarPlay·Android Auto 안내가 시작되면 HUD에 폰 안내를 표시합니다. 폰 안내가 끝나면 순정 안내로 돌아갑니다.", hudLock, HudOptions.PHONE_FIRST);
         section(page, "HUD 경고 시작 거리");
         note(page, "버튼을 누를 때마다 다음 값으로 바뀝니다. 그 거리 안에 들어오면 경고를 시작합니다.");
         hudDistanceRow(page, "단속 카메라", "순정: 순정 내비처럼 제한 속도에 따라 210~830 m 앞에서 시작합니다.", hudLock, HudOptions.CAMERA_M);

@@ -294,7 +294,8 @@ methods = block(core, 'private void notifyNaviPhoneGuiding(boolean active)') + '
 harness = r'''public class LeaseRecoveryTest {
     static final String ACTION_PHONE_GUIDING="phone";
     static final long PHONE_GUIDING_RENEW_MS=2000;
-    boolean stopping, lastPhoneGuidingSent;
+    boolean stopping, lastPhoneGuidingSent, lastPhonePrioritySent;
+    static class Opts { boolean phoneFirst = true; } Opts hudOpts = new Opts();
     int lastPhoneBarLevel;
     long lastPhoneGuidingSentMs=-2000, clock=1000, lastPe00Bucket=300;
     long now() { return clock; }

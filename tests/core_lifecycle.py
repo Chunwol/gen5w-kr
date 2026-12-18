@@ -42,7 +42,7 @@ methods = '\n'.join(method(sig) for sig in [
     'private boolean applyTunnelPe00()', 'private boolean syncCarPlayTunnel(',
     'private void maintainTunnelPe00()', 'private void yieldAaToCarPlay()',
     'private void finalTunnelClear()', 'private void setPositionTunnel(', 'private void holdPositionTunnel(',
-    'static long estimatedTunnelDistance(', 'private void shutdownOutputs()', 'private void yieldToStock(', 'private int smoothOwnership(',
+    'static long estimatedTunnelDistance(', 'private void shutdownOutputs()', 'private void yieldToStock(', 'private int smoothOwnership(', 'static boolean phoneTakesHud(',
     'private void flushAaClear()', 'private void renderAaTbt(', 'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel) {',
     'private void renderAaTbtWithTunnel(final int icon, final int secondIcon, final long dist, final String road, final boolean tunnel, final Maneuver maneuver) {',
     'private void renderAaLaneNow(byte[] frame)', 'private void renderAaLane(', 'private void writeAaLanes(', 'private void updateAaLaneOutput(', 'private void writeAaRoute()',
@@ -80,7 +80,7 @@ public class CoreLifecycleTest {
     static class AaNavigationParser {
         static final int FORK_RIGHT=0xad, FORK_LEFT=0xae;
         static class Step { int aaType; Maneuver maneuver=new Maneuver(); int icon(){return 0;} }
-        static class Event { int messageId, distanceMeters; java.util.List<Step> steps=new java.util.ArrayList<Step>(); }
+        static class Event { int messageId, distanceMeters, status=-1; java.util.List<Step> steps=new java.util.ArrayList<Step>(); boolean clearsGuidance(){return status==0||status==2;} }
     }
     static class AaNavigationState {
         static class Snapshot {
@@ -191,6 +191,7 @@ public class CoreLifecycleTest {
     static final boolean STOCK_GPM_OWNS_AA_TBT = false;
     boolean mapMatchEnabled = true, stockIdleLaneEnabled = true, hafLaneEnabled = true;
     volatile HudOptions hudOpts = HudOptions.defaults();
+    long aaPhoneSeenMs = -1L;
     byte[] lastMapMatchedLanes, stubMapMatchedLanes, lastStockIdleLane;
     String matchedStockLabel = "", cpStockLabel = "", aaStockLabel = "", stubStockLabel = "";
     int matchedMapTunnel = -1, cpMapTunnel = -1, aaMapTunnel = -1, stubMapTunnel = -1;
@@ -404,6 +405,12 @@ public class CoreLifecycleTest {
         check(sm.smoothOwnership(StockGuidance.IDLE) == StockGuidance.IDLE, "IDLE re-confirmed");
         check(sm.smoothOwnership(StockGuidance.ACTIVE) == StockGuidance.ACTIVE, "STOCK ACTIVE yields immediately");
         check(sm.smoothOwnership(StockGuidance.UNKNOWN) == StockGuidance.UNKNOWN, "UNKNOWN after ACTIVE stays fail-closed");
+        check(phoneTakesHud(StockGuidance.ACTIVE, false, true, true), "phone-first: live phone route keeps the HUD over a set stock route");
+        check(phoneTakesHud(StockGuidance.UNKNOWN, false, true, true), "phone-first: unreadable stock state does not drop live phone guidance");
+        check(!phoneTakesHud(StockGuidance.ACTIVE, false, false, true), "phone-first off: stock route keeps the HUD (old behaviour)");
+        check(!phoneTakesHud(StockGuidance.ACTIVE, false, true, false), "phone-first: no phone route, stock keeps the HUD");
+        check(!phoneTakesHud(StockGuidance.ACTIVE, true, true, true), "phone-first: never while stopping");
+        check(!phoneTakesHud(StockGuidance.IDLE, false, true, true), "phone-first: idle stock needs no override");
 
         // B5: (1) 0x8007 ticks must not wipe SLN1 merged lanes; (2) Turn 1 phone lanes -> Turn 2 no phone lanes emits HAF immediately.
         CoreLifecycleTest b5 = new CoreLifecycleTest(); b5.clock = 1000L;

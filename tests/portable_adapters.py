@@ -43,6 +43,7 @@ STUBS.update({
 'com/daudio/app/dipo/renamed/Owner.java':'''package com.daudio.app.dipo.renamed;import com.tcc.iap2.*;import android.content.*;import android.os.*;public class Owner{public String address;public synchronized String identity(){return address;}private boolean notifications;public boolean enabled(){return notifications;}public void clearNotifications(){notifications=false;}public boolean dropBeforeLocal,throwInLocal;public java.util.concurrent.CountDownLatch enteredLatch,releaseLatch;public class Local implements IIap2Listener{public int calls,component;public void connected(int c,String s){if(Owner.this.enteredLatch!=null){Owner.this.enteredLatch.countDown();try{Owner.this.releaseLatch.await(2000,java.util.concurrent.TimeUnit.MILLISECONDS);}catch(InterruptedException ignored){}}if(Owner.this.throwInLocal)throw new RuntimeException("boom");calls++;component=c;}public void disconnected(int c){calls++;component=c;}public void notify(int w,int a,int b,Iap2NotiMsg m){}public class BinderListener extends IIap2Listener.Stub{public int calls,component;public void connected(int c,String s){if(s==null)return;calls++;component=c;if(c==1&&!Owner.this.dropBeforeLocal){Owner.this.notifications=true;try{kr.gen5w.portable.Hook.call("localConnected",Local.this,c,s);}catch(RuntimeException|Error e){throw e;}catch(Throwable e){throw new RuntimeException(e);}}}public void disconnected(int c){calls++;component=c;if(c==1){Owner.this.notifications=false;try{kr.gen5w.portable.Hook.call("localDisconnected",Local.this,c);}catch(RuntimeException|Error e){throw e;}catch(Throwable e){throw new RuntimeException(e);}}}public void notify(int w,int a,int b,Iap2NotiMsg m){calls++;component=w;}}}public class OtherConnection implements ServiceConnection{public int calls;public void onServiceConnected(ComponentName n,IBinder b){calls++;}public void onServiceDisconnected(ComponentName n){}}public class Connection implements ServiceConnection{public int calls;public void onServiceConnected(ComponentName n,IBinder b){calls++;}public void onServiceDisconnected(ComponentName n){}}}''',
 })
 STUBS['android/content/Intent.java']=STUBS['android/content/Intent.java'].replace('public long tsExtra=-1L;', 'public long tsExtra=-1L;public int barExtra,camSpd,camAlert,camLimit,camOver;').replace('public int getIntExtra(String key,int fallback){return mode;}', 'public int getIntExtra(String key,int fallback){if("bar".equals(key))return barExtra;if("spd".equals(key))return camSpd;if("alert".equals(key))return camAlert;if("limit".equals(key))return camLimit;if("over".equals(key))return camOver;return mode;}')
+STUBS['android/content/Intent.java']=STUBS['android/content/Intent.java'].replace('public boolean activeExtra;','public boolean activeExtra,priorityExtra;').replace('return "active".equals(key)?activeExtra:fallback;','return "active".equals(key)?activeExtra:"priority".equals(key)?priorityExtra:fallback;')
 STUBS['com/hkmc/cluster/NavigationCluster.java']=STUBS['com/hkmc/cluster/NavigationCluster.java'].replace('public int tbtCalls,lastDisplayType', 'public static final class NaviTbtTrapInfo { public int barGraphLevel, busSpeed, cameraSafetyAlert, curveWarning, displayCountry, displayTG, fixedSpeed, mergeWarning, mobileSpeed, nonSpeed, overSpeedAlarm, redlineSpeed, speedInfoType, speedLimit, speedLimitType, speedLimitUnit, tollGate, tollGateCurrency, warningZone, warningZone2, warningZone3, warningZone4; } public Thread lastTrapThread; public boolean throwOnTrap; public int trapThrows; public int trapHandle(){for(int i=0;i<kr.gen5w.portable.Hook.targets.size();i++)if("updateTBTTrapInfoNew".equals(kr.gen5w.portable.Hook.targets.get(i).getName()))return i;return -1;} public int trapCalls,legacyTrapCalls,lastTrapBar,lastTrapSpeedLimit,lastTrapFixedSpeed,lastTrapWarningZone2,lastTrapCountry,lastTrapCameraAlert,lastTrapSpdInfo,lastTrapOver,lastTrapUnit,tbtCalls,lastDisplayType').replace('public void updateTBTInfo(int dt,int ss,float dir,float dist,int err,int css,int sc,int bg,int bge){tbtCalls++;lastDisplayType=dt;}', 'public void updateTBTInfo(int dt,int ss,float dir,float dist,int err,int css,int sc,int bg,int bge){tbtCalls++;lastDisplayType=dt;}public void updateTBTTrapInfo(int a,int b,int c,int d,int e,int f,int g,int h,int i,int j,int k,int l,int m,int n,int o,int p,int q){legacyTrapCalls++;}public void updateTBTTrapInfoNew(NaviTbtTrapInfo info){if(throwOnTrap){trapThrows++;throw new RuntimeException("trap binder fail");}trapCalls++;lastTrapThread=Thread.currentThread();if(info!=null){lastTrapBar=info.barGraphLevel;lastTrapSpeedLimit=info.speedLimit;lastTrapFixedSpeed=info.fixedSpeed;lastTrapWarningZone2=info.warningZone2;lastTrapCountry=info.displayCountry;lastTrapCameraAlert=info.cameraSafetyAlert;lastTrapSpdInfo=info.speedInfoType;lastTrapOver=info.overSpeedAlarm;lastTrapUnit=info.speedLimitUnit;}}')
 STUBS['com/daudio/app/dipo/telechips/CarPlayService.java']=STUBS['com/daudio/app/dipo/telechips/CarPlayService.java'].replace('public int requests','public int originals;public Runnable onFinalizeOriginal;public void onDisableBluetooth(String why){originals++;}public void onSessionCreated(){originals++;}public void onSessionStarted(int t){originals++;}public void onSessionFinalized(int r){originals++;if(onFinalizeOriginal!=null){Runnable r0=onFinalizeOriginal;onFinalizeOriginal=null;r0.run();}}public void oniAPSendMessage(byte[] b,int n){originals++;}public int requests')
 STUBS['com/tcc/iap2/IIap2Service.java']=STUBS['com/tcc/iap2/IIap2Service.java'].replace('public interface IIap2Service {','public interface IIap2Service {class Stub {public static IIap2Service value;public static IIap2Service asInterface(android.os.IBinder b){return value;}}')
@@ -163,6 +164,40 @@ public class AdapterTest {
   trap.barGraphLevel=5;
   Hook.call("updateTBTTrapInfoNew",nc,trap);
   check(nc.trapCalls==5&&nc.lastTrapBar==5,"guidance end resends the latest stock frame once (0.3.147), then stock passes unchanged");
+  // Phone-first (0.3.167): CarPlay/AA connected while a stock route stays set.
+  android.os.SystemClock.nowMs=41000L;
+  int tbt0=nc.tbtCalls;
+  Hook.call("updateTBTInfo",nc,0x42,0,0f,500f,0,0,0,0,0);
+  check(nc.tbtCalls==tbt0+1,"stock route turn passes before any phone lease");
+  Intent plain=new Intent("kr.gen5w.action.PHONE_GUIDING"); plain.activeExtra=true; plain.tsExtra=41000L;
+  c.registeredReceiver.onReceive(c,plain);
+  int sub0=nc.subCalls;
+  Hook.call("dropTbtSubInfo9",nc,0f,0,15,-1,-1,0,0,0f,-1);
+  check(nc.subCalls==sub0+1,"lease without priority still yields to an active stock route");
+  Intent first=new Intent("kr.gen5w.action.PHONE_GUIDING"); first.activeExtra=true; first.tsExtra=41001L; first.barExtra=60; first.priorityExtra=true;
+  c.registeredReceiver.onReceive(c,first);
+  awaitResend.invoke(null);
+  int rem0=nc.remainCalls, trap0=nc.trapCalls;
+  Hook.call("updateTBTInfo",nc,0x42,0,0f,480f,0,0,0,0,0);
+  Hook.call("dropTbtSubInfo9",nc,0f,0,15,-1,-1,0,0,0f,-1);
+  Hook.call("dropRemainDis",nc,0,0,0,0);
+  check(nc.tbtCalls==tbt0+1&&nc.subCalls==sub0+1&&nc.remainCalls==rem0,"phone-first lease holds back active stock route TBT, sub-info and remaining distance");
+  trap.barGraphLevel=5; trap.speedLimit=13;
+  Hook.call("updateTBTTrapInfoNew",nc,trap);
+  check(nc.trapCalls>trap0&&nc.lastTrapBar==60&&nc.lastTrapSpeedLimit==0,"phone-first: phone bar and map-owned warnings over the stock route trap");
+  Intent firstOff=new Intent("kr.gen5w.action.PHONE_GUIDING"); firstOff.activeExtra=false; firstOff.tsExtra=41002L;
+  c.registeredReceiver.onReceive(c,firstOff);
+  awaitResend.invoke(null);
+  Hook.call("updateTBTInfo",nc,0x42,0,0f,470f,0,0,0,0,0);
+  check(nc.tbtCalls==tbt0+2,"phone guidance end returns the HUD to the stock route");
+  Intent again=new Intent("kr.gen5w.action.PHONE_GUIDING"); again.activeExtra=true; again.tsExtra=41003L; again.priorityExtra=true;
+  c.registeredReceiver.onReceive(c,again);
+  Hook.call("updateTBTInfo",nc,0x42,0,0f,460f,0,0,0,0,0);
+  check(nc.tbtCalls==tbt0+2,"phone-first lease re-armed over the stock route");
+  android.os.SystemClock.nowMs=41003L+16000L;
+  Hook.call("updateTBTInfo",nc,0x42,0,0f,450f,0,0,0,0,0);
+  check(nc.tbtCalls==tbt0+3,"an unrenewed phone-first lease expires and stock resumes");
+  awaitResend.invoke(null);
   return;
  }
  if(mode.equals("reconnect")) {
