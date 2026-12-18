@@ -2,6 +2,14 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.166
+
+- HUD 표시 항목·경고 거리 설정: 차 화면 관리 탭의 HUD 아래에 "HUD 표시 항목"과 "HUD 경고 시작 거리"를 추가했습니다. 값은 앱 데이터 폴더의 `hud-options`(키=값 줄)에 저장하고, 바꾸면 `ACTION_HUD_PREFS_CHANGED`로 서비스가 다시 읽어 지금 HUD에 있는 내용을 바로 다시 보냅니다. 파일이 없거나 값이 이상하면 지금까지와 같은 기본값을 씁니다.
+  - 항목(기본 모두 켬): 차선 안내(끄면 차선 프레임을 비움), 과속 단속 카메라(끄면 카메라 프레임을 보내지 않지만 구간 단속 판단용 추적은 계속), 구간 단속, 어린이 보호구역, 과속방지턱, 터널(PE_00), 지도 톨게이트 미리 안내(0xb2 선표시), 도착 예정 시각(`updateTBTSubInfo` 시각 칸을 비움).
+  - 거리: 단속 카메라 0(순정 표: 제한 속도별 210~830 m, 기타 카메라 100 m)·200·300·500·700·1000 m(값을 고르면 모든 카메라에 같은 거리), 어린이 보호구역 100·150(기본)·200·300·500 m, 과속방지턱 50·100(기본)·150·200·300 m, 터널 300·500·1000(기본) m(PE_00 거리 한계 1023 m), 지도 톨게이트 300·500·1000(기본) m.
+  - 폰 내비가 안내할 때 우리 앱이 보내는 것만 바뀝니다. 순정 내비 안내는 그대로입니다. 로그 `HUD_PREFS: … lanes=… camera_m=…`.
+  - 순정 내비 HUD 설정 메뉴의 항목 이름·구성은 순정 코드에서 확인하지 않았습니다. 여기 항목은 이 앱이 실제로 보내는 것 기준입니다.
+
 ## 0.3.165
 
 - 무선 Android Auto 처음 연결이 순정 확인 창에서 멈추던 문제: 순정 PhoneProjection 분석(로컬 비공개 분석 aa-firstconnect-20261218)에서, 처음 연결하는 폰은 무선 등록(GPM의 `requestDeviceInfoAdd`) 뒤 "블루투스에서 시작한 연결" 주소(`START_SPP_CONNECT_FOR_CONNECTIVITY`)가 있어야 확인 창까지 가고, 확인 창에서 '예'를 누르면 순정은 `init_popup=1`을 저장하고 SPP를 끊은 뒤 CarPlay로 표시된 주소만 다시 연결합니다(AA 폰은 그대로 멈춤). 0.3.164의 SPP 재요청은 그 주소를 먼저 보내므로 확인 창까지는 갑니다. 이제 확인 창의 답(`com.android.app.PhoneProjection.AA_FIRST_CONNECTED`, `initPopupDone=true`)이 우리 후보 폰이고 우리 AA용 AP가 켜져 있으면 4초 뒤 순정 장치 목록의 "연결" 동작(`SEND_CONNECTION_PHONEPROJECTION`, `deviceAddress`)을 한 번 보냅니다. 순정은 이때 `on_off=1`로 두고 SPP를 `auto_connection=1`로 다시 연결하거나 바로 `connectPP`를 부릅니다. 이 방송을 우리가 받지 못하는 경우를 위해, AP가 켜진 뒤 15초부터 10초 간격(최대 12번)으로 순정 등록이 AA이고 확인 창을 이미 수락했는데(`getWLDInitPopup`) 순정이 연결 중도 연결됨도 아니면 같은 동작을 한 번 보냅니다. AP 한 번에 한 번만 보냅니다. 로그 `path=relay event=aa-first-connected`, `event=aa-connect why=first-connected|stalled`.

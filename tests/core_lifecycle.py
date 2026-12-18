@@ -60,6 +60,7 @@ turnframe_src = turnframe_src[turnframe_src.index('public final class TurnFrame'
 harness = r'''
 import java.util.*;
 import kr.gen5w.hud.LaneFrame;
+import kr.gen5w.core.HudOptions;
 public class CoreLifecycleTest {
     static class Handler { void post(Runnable r) { r.run(); } }
     static class ClusterIcon {
@@ -189,6 +190,7 @@ public class CoreLifecycleTest {
     // stock-GPM single-writer gate is asserted separately in portable_gpm_display.py.
     static final boolean STOCK_GPM_OWNS_AA_TBT = false;
     boolean mapMatchEnabled = true, stockIdleLaneEnabled = true, hafLaneEnabled = true;
+    volatile HudOptions hudOpts = HudOptions.defaults();
     byte[] lastMapMatchedLanes, stubMapMatchedLanes, lastStockIdleLane;
     String matchedStockLabel = "", cpStockLabel = "", aaStockLabel = "", stubStockLabel = "";
     int matchedMapTunnel = -1, cpMapTunnel = -1, aaMapTunnel = -1, stubMapTunnel = -1;

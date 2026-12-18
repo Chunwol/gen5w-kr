@@ -23,7 +23,12 @@ public final class ZoneWarning {
      * @return {@link #NONE}, {@link #SCHOOL} or {@link #BUMP}
      */
     public int tick(double schoolM, double bumpM, double movedM) {
-        if (schoolM >= 0.0 && schoolM <= SCHOOL_START_M) {
+        return tick(schoolM, bumpM, movedM, SCHOOL_START_M, BUMP_START_M);
+    }
+
+    /** As {@link #tick(double, double, double)} with start distances chosen by the user. */
+    public int tick(double schoolM, double bumpM, double movedM, double schoolStartM, double bumpStartM) {
+        if (schoolM >= 0.0 && schoolM <= schoolStartM) {
             holdLeftM = SCHOOL_HOLD_M;
             return shown = SCHOOL;
         }
@@ -32,7 +37,7 @@ public final class ZoneWarning {
             if (holdLeftM > 0.0) return SCHOOL;
         }
         holdLeftM = 0.0;
-        return shown = bumpM >= 0.0 && bumpM <= BUMP_START_M ? BUMP : NONE;
+        return shown = bumpM >= 0.0 && bumpM <= bumpStartM ? BUMP : NONE;
     }
 
     public int shown() { return shown; }

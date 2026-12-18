@@ -10,7 +10,7 @@ work=$(mktemp -d "$PWD/tests/java-tests.XXXXXX")
 trap 'rc=$?; rm -rf "$work"; exit $rc' EXIT
 javac -encoding UTF-8 -nowarn --release 8 -d "$work" \
     shared/src/kr/gen5w/diag/*.java app/src/kr/gen5w/ui/RecoveryStatus.java \
-    app/src/kr/gen5w/hud/*.java app/src/kr/gen5w/map/*.java app/src/kr/gen5w/core/StockFlag.java app/src/kr/gen5w/core/HudSwitch.java app/src/kr/gen5w/core/StarKeyPolicy.java shared/src/kr/gen5w/net/ApPresence.java tools/portable/adapters/src/kr/gen5w/portable/ScreenRecoveryPolicy.java app/src/kr/gen5w/ui/LogTranslator.java app/src/kr/gen5w/ui/I18n.java app/src/kr/gen5w/ui/ProjectionSettings.java app/src/kr/gen5w/ui/StatusModel.java app/src/kr/gen5w/ui/BoundedLines.java app/src/kr/gen5w/ui/SwitchRequest.java app/test/*Test.java \
+    app/src/kr/gen5w/hud/*.java app/src/kr/gen5w/map/*.java app/src/kr/gen5w/core/StockFlag.java app/src/kr/gen5w/core/HudSwitch.java app/src/kr/gen5w/core/HudOptions.java app/src/kr/gen5w/core/StarKeyPolicy.java shared/src/kr/gen5w/net/ApPresence.java tools/portable/adapters/src/kr/gen5w/portable/ScreenRecoveryPolicy.java app/src/kr/gen5w/ui/LogTranslator.java app/src/kr/gen5w/ui/I18n.java app/src/kr/gen5w/ui/ProjectionSettings.java app/src/kr/gen5w/ui/StatusModel.java app/src/kr/gen5w/ui/BoundedLines.java app/src/kr/gen5w/ui/SwitchRequest.java app/test/*Test.java \
     packages/wireless-bridge/src/kr/gen5w/wireless/WirelessSession.java \
     packages/wireless-bridge/src/kr/gen5w/wireless/BtRelaySession.java \
     packages/wireless-bridge/src/kr/gen5w/wireless/BtRelayPipe.java \
@@ -36,6 +36,7 @@ java -cp "$work" HudTest
 java -cp "$work" HafGuideCodesTest
 java -cp "$work" StarKeyPolicyTest
 java -cp "$work" ApPresenceTest
+java -cp "$work" HudOptionsTest
 java -cp "$work" ScreenRecoveryPolicyTest
 java -cp "$work" SafeDiagnosticTest
 java -cp "$work" DebugTraceTest

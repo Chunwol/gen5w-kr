@@ -21,6 +21,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import kr.gen5w.core.CoreService;
+import kr.gen5w.core.HudOptions;
 import kr.gen5w.core.HudSwitch;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -546,6 +547,24 @@ public final class MainActivity extends Activity {
                         render();
                     }
                 });
+        String hudLock = readable ? null : "상태를 읽을 수 없어 바꿀 수 없습니다";
+        section(page, "HUD 표시 항목");
+        note(page, "폰 내비가 안내할 때 계기판·HUD에 보낼 항목을 고릅니다. 바꾸면 바로 반영됩니다. 순정 내비 안내는 바뀌지 않습니다.");
+        hudOptionRow(page, "차선 안내", "폰과 지도의 차선 화살표를 표시합니다.", hudLock, HudOptions.LANES);
+        hudOptionRow(page, "과속 단속 카메라", "지도에 있는 과속 단속 카메라 경고와 제한 속도를 표시합니다.", hudLock, HudOptions.CAMERA);
+        hudOptionRow(page, "구간 단속", "구간 단속 구간 안에서 제한 속도와 과속 여부(평균 속도 기준)를 표시합니다.", hudLock, HudOptions.SECTION);
+        hudOptionRow(page, "어린이 보호구역", "어린이 보호구역 경고를 표시합니다.", hudLock, HudOptions.SCHOOL);
+        hudOptionRow(page, "과속방지턱", "과속방지턱 경고를 표시합니다.", hudLock, HudOptions.BUMP);
+        hudOptionRow(page, "터널", "앞쪽 터널 표시를 켭니다.", hudLock, HudOptions.TUNNEL);
+        hudOptionRow(page, "지도 톨게이트 미리 안내", "폰이 따로 알리지 않는 톨게이트를 지도로 찾아 먼저 안내합니다.", hudLock, HudOptions.TOLL);
+        hudOptionRow(page, "도착 예정 시각", "남은 거리와 함께 목적지 도착 예정 시각을 표시합니다.", hudLock, HudOptions.ARRIVAL);
+        section(page, "HUD 경고 시작 거리");
+        note(page, "버튼을 누를 때마다 다음 값으로 바뀝니다. 그 거리 안에 들어오면 경고를 시작합니다.");
+        hudDistanceRow(page, "단속 카메라", "순정: 순정 내비처럼 제한 속도에 따라 210~830 m 앞에서 시작합니다.", hudLock, HudOptions.CAMERA_M);
+        hudDistanceRow(page, "어린이 보호구역", "순정 내비는 150 m 앞에서 시작합니다.", hudLock, HudOptions.SCHOOL_M);
+        hudDistanceRow(page, "과속방지턱", "순정 내비는 100 m 앞에서 시작합니다.", hudLock, HudOptions.BUMP_M);
+        hudDistanceRow(page, "터널", "계기판 터널 거리는 1000 m까지 표시됩니다.", hudLock, HudOptions.TUNNEL_M);
+        hudDistanceRow(page, "지도 톨게이트", "지도로 찾은 톨게이트를 안내하기 시작하는 거리입니다.", hudLock, HudOptions.TOLL_M);
         if (model.portable()) {
             section(page, "폰 프로젝션 (순정 숨김 설정)");
             note(page, "무선 기능 활성화 시 순정 설정에서 숨겨지는 항목을 여기서 직접 변경합니다. 변경 후 재연결하면 반영됩니다.");
@@ -578,6 +597,36 @@ public final class MainActivity extends Activity {
         row(page, "오디오 모듈", model.portable() ? "자동 적용 (설치·제거로 관리)" : "설치 / 제거로만", DIM);
         if (!model.portable()) row(page, "주행 기록", "USB 키트가 필요", DIM);
         row(page, "Wi-Fi 동글", model.dongleText(), DIM);
+    }
+
+    private void hudOptionRow(LinearLayout page, String name, String help, String locked, final String key) {
+        final File dir = new File(getApplicationInfo().dataDir);
+        switchRowView(page, name, help, locked, HudOptions.read(dir).flag(key) ? "on" : "off", new View.OnClickListener() {
+            public void onClick(View v) {
+                HudOptions cur = HudOptions.read(dir);
+                if (!HudOptions.write(dir, cur.with(key, cur.flag(key) ? "off" : "on"))) return;
+                hudOptionsChanged(dir);
+            }
+        });
+    }
+
+    private void hudDistanceRow(LinearLayout page, String name, String help, String locked, final String key) {
+        final File dir = new File(getApplicationInfo().dataDir);
+        int meters = HudOptions.read(dir).distance(key);
+        buttonRow(page, name, locked != null ? locked : help, meters == 0 ? I18n.t("순정") : meters + " m",
+                locked == null, 2, new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!HudOptions.write(dir, HudOptions.read(dir).next(key))) return;
+                hudOptionsChanged(dir);
+            }
+        });
+    }
+
+    private void hudOptionsChanged(File dir) {
+        if (!HudSwitch.isOff(dir)) {
+            startService(new Intent(MainActivity.this, CoreService.class).setAction(CoreService.ACTION_HUD_PREFS_CHANGED));
+        }
+        render();
     }
 
     /** Sends the three switch states to the collector. Runs off the main thread. */

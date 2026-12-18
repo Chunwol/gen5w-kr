@@ -126,10 +126,12 @@ public final class CoreService extends Service {
     private int roadLimitShown, roadLimitCandidate, roadLimitCandidateCount, roadLimitBlankCount;
     private String roadLimitLogged = "";
     private long roadLimitLogMs = -1L;
-    private static final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
+    /** HUD display items and start distances chosen on the in-car screen (HudOptions); io thread reads. */
+    private volatile HudOptions hudOpts = HudOptions.defaults();
+    private final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
         public boolean accepts(HafAipCameraReader.Camera camera, double distanceM) {
             return CameraFrame.of(camera.grp, camera.type, camera.sub, camera.speedKmh,
-                    Double.isNaN(distanceM) ? 0.0 : distanceM, -1) != null;
+                    Double.isNaN(distanceM) ? 0.0 : distanceM, -1, hudOpts.cameraM) != null;
         }
     };
     private int cameraShadowId = Integer.MIN_VALUE;
@@ -338,8 +340,8 @@ public final class CoreService extends Service {
                 if (!refreshOwnership()) return false;
                 try {
                     if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
-                    byte[] out = frame;
-                    if (mapMatchEnabled && hafLaneEnabled && lastMapMatchedLanes != null
+                    byte[] out = hudOpts.lanes ? frame : LaneFrame.clear();
+                    if (hudOpts.lanes && mapMatchEnabled && hafLaneEnabled && lastMapMatchedLanes != null
                             && session != null && session.hasPhoneRoute()
                             && java.util.Arrays.equals(frame, LaneFrame.clear())) {
                         out = lastMapMatchedLanes;
@@ -421,9 +423,14 @@ public final class CoreService extends Service {
         mapMatchEnabled = HudSwitch.isMapMatchEnabled(dataDir);
         stockIdleLaneEnabled = HudSwitch.isStockIdleLaneEnabled(dataDir);
         hafLaneEnabled = HudSwitch.isHafLaneEnabled(dataDir);
+        HudOptions previous = hudOpts;
+        hudOpts = HudOptions.read(dataDir);
         if (!mapMatchEnabled || !hafLaneEnabled) lastMapMatchedLanes = null;
         writeDebugLog("HUD_PREFS: far3km=" + limit3km + " mapMatch=" + mapMatchEnabled
-                + " idleLane=" + stockIdleLaneEnabled + " hafLane=" + hafLaneEnabled);
+                + " idleLane=" + stockIdleLaneEnabled + " hafLane=" + hafLaneEnabled + " " + hudOpts.summary());
+        if (io != null && !previous.format().equals(hudOpts.format())) {
+            io.post(new Runnable() { public void run() { reapplyHudOptions(); } });
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -633,7 +640,8 @@ public final class CoreService extends Service {
         try {
             if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
             // The arrival clock is fixed when the duration arrived, so a re-send does not move it later.
-            int[] clock = subArrivalMs < 0 ? null : TimeFrame.arrival(subArrivalMs, 0L, java.util.TimeZone.getDefault());
+            int[] clock = subArrivalMs < 0 || !hudOpts.arrival ? null
+                    : TimeFrame.arrival(subArrivalMs, 0L, java.util.TimeZone.getDefault());
             cluster.updateTBTSubInfo(
                     TurnFrame.tbtDistanceValue(subMeters),
                     TurnFrame.tbtDistanceError(subMeters),
@@ -704,6 +712,8 @@ public final class CoreService extends Service {
         if (cpTunnelWant) { any = true; dist = cpTunnelDist; }
         else if (aaTunnelWant && !carPlayGuiding) { any = true; dist = aaTunnelDist; }
         if (posTunnelWant && (!any || posTunnelDist < dist)) { any = true; dist = posTunnelDist; }
+        HudOptions opts = hudOpts;
+        if (!opts.tunnel || (any && dist > opts.tunnelM)) any = false;
         return sendTunnelPe00(any, any ? dist : -1L);
     }
 
@@ -736,7 +746,7 @@ public final class CoreService extends Service {
         try {
             RoadGraphSource.EdgeMatch here = roads.snap(pose.extrapolate(t), 20.0, 30.0);
             if (here == null || here.confidence < 0.5f) { holdPositionTunnel(t, "snap_miss"); return; }
-            d = roads.tunnelOnApproach(here, POS_TUNNEL_START_M, route, cameraPassThroughM);
+            d = roads.tunnelOnApproach(here, Math.min(POS_TUNNEL_START_M, hudOpts.tunnelM), route, cameraPassThroughM);
         } catch (RuntimeException e) {
             writeDebugLog("TUNNEL_POS: error=" + e.getClass().getSimpleName());
             return;
@@ -787,13 +797,13 @@ public final class CoreService extends Service {
      */
     private void positionToll(VehiclePose pose, boolean usable, long t, RoadGraphSource.RouteStep route) {
         HafMapReader roads = hafMapReader;
-        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && roads != null && roads.isAvailable();
+        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && hudOpts.toll && roads != null && roads.isAvailable();
         if (!enabled || !usable) { setPositionToll(-1L, enabled ? "no_fix" : "off"); return; }
         double d;
         try {
             RoadGraphSource.EdgeMatch here = roads.snap(pose.extrapolate(t), 20.0, 30.0);
             if (here == null || here.confidence < 0.5f) { setPositionToll(-1L, "snap_miss"); return; }
-            d = roads.tollOnApproach(here, POS_TOLL_START_M, route, cameraPassThroughM);
+            d = roads.tollOnApproach(here, Math.min(POS_TOLL_START_M, hudOpts.tollM), route, cameraPassThroughM);
         } catch (RuntimeException e) {
             writeDebugLog("TOLL_POS: error=" + e.getClass().getSimpleName());
             return;
@@ -812,6 +822,13 @@ public final class CoreService extends Service {
             writeDebugLog("TOLL_POS: " + (want ? "dist=" + bucket + "m via=" + why : "clear why=" + why));
         }
         posTollLogged = bucket;
+        if (session != null && session.hasPhoneRoute()) session.rerender();
+        else if (isAaGuidanceActive()) { aaRoute.invalidateOutput(); writeAaRoute(); }
+    }
+
+    /** io thread: the in-car HUD options changed; rewrite what is on the HUD now instead of waiting for the next update. */
+    private void reapplyHudOptions() {
+        applyTunnelPe00();
         if (session != null && session.hasPhoneRoute()) session.rerender();
         else if (isAaGuidanceActive()) { aaRoute.invalidateOutput(); writeAaRoute(); }
     }
@@ -1443,7 +1460,7 @@ public final class CoreService extends Service {
     /** io thread. A failed lane write stays pending in aaRoute and is retried with the turn. */
     private void writeAaLanes(byte[] frame) {
         if (frame == null) return;
-        byte[] out = LaneFrame.withRoadFeature(frame, aaStockIcon);
+        byte[] out = LaneFrame.withRoadFeature(hudOpts.lanes ? frame : LaneFrame.clear(), aaStockIcon);
         try {
             if (cluster == null) cluster = new NavigationCluster(getApplicationContext());
             cluster.updateLaneInfo(out);
@@ -1792,7 +1809,7 @@ public final class CoreService extends Service {
             int holdId = hold != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE;
             // A stop inside an enforcement section (traffic) keeps the section item, as the section is still open.
             sectionClock(t);
-            if (fresh && sectionSpeed.active()) {
+            if (fresh && sectionSpeed.active() && hudOpts.section) {
                 hold = sectionSpeed.frame(Math.round(pose.speedMps * 3.6f));
                 holdId = sectionSpeed.endId();
             }
@@ -1806,7 +1823,8 @@ public final class CoreService extends Service {
             sendCameraFrame(hold, holdId);
             return;
         }
-        HafAipCameraReader nt = noticeReader, hm = humpReader;
+        HudOptions opts = hudOpts;
+        HafAipCameraReader nt = opts.school ? noticeReader : null, hm = opts.bump ? humpReader : null;
         if (nt != null && !nt.isAvailable()) nt = null;
         if (hm != null && !hm.isAvailable()) hm = null;
         boolean zones = lastPhoneGuidingSent && (nt != null || hm != null);
@@ -1815,11 +1833,12 @@ public final class CoreService extends Service {
         positionTunnel(pose, true, t, route);
         positionToll(pose, true, t, route);
         HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
-                CameraFrame.MAX_START_DISTANCE_M, hafMapReader, HUD_CAMERA_FILTER, route,
+                Math.max(CameraFrame.MAX_START_DISTANCE_M, opts.cameraM), hafMapReader, HUD_CAMERA_FILTER, route,
                 mapMatchEnabled ? cameraPassThroughM : 0.0);
         int speedKmh = Math.round(pose.speedMps * 3.6f);
-        CameraFrame.Out out = a == null ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
-                a.camera.speedKmh, a.distM, speedKmh);
+        // A camera switched off on the in-car screen is still tracked (section detection, CAMERA_SHADOW log).
+        CameraFrame.Out out = a == null || !opts.camera ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
+                a.camera.speedKmh, a.distM, speedKmh, opts.cameraM);
         double movedM = sectionTickMs < 0 || t <= sectionTickMs ? 0.0 : pose.speedMps * Math.min(5000L, t - sectionTickMs) / 1000.0;
         sectionTickMs = t;
         sectionClock(t);
@@ -1834,7 +1853,7 @@ public final class CoreService extends Service {
         if (a == null) sectionSpeed.tick(Integer.MIN_VALUE, 0, 0, 0, 0, 0.0, sectionRoad, movedM);
         else sectionSpeed.tick(a.camera.id, a.camera.grp, a.camera.type, a.camera.sub, a.camera.speedKmh, a.distM, sectionRoad, movedM);
         int sectionId = Integer.MIN_VALUE;
-        if (sectionSpeed.active() && (out == null || a.camera.id == sectionSpeed.endId())) {
+        if (opts.section && sectionSpeed.active() && (out == null || a.camera.id == sectionSpeed.endId())) {
             // Stock shows the section-end item for the whole section; a spot camera ahead keeps priority.
             out = sectionSpeed.frame(speedKmh);
             sectionId = sectionSpeed.endId();
@@ -1853,10 +1872,10 @@ public final class CoreService extends Service {
         if (zones) {
             double schoolM = Double.NaN, bumpM = Double.NaN;
             if (out == null) {
-                schoolM = zoneDistance(nt, pose, t, SCHOOL_FILTER, ZoneWarning.SCHOOL_START_M, route);
-                bumpM = zoneDistance(hm, pose, t, BUMP_FILTER, ZoneWarning.BUMP_START_M, route);
+                schoolM = zoneDistance(nt, pose, t, SCHOOL_FILTER, opts.schoolM, route);
+                bumpM = zoneDistance(hm, pose, t, BUMP_FILTER, opts.bumpM, route);
             }
-            zone = zoneWarning.tick(schoolM, bumpM, movedM);
+            zone = zoneWarning.tick(schoolM, bumpM, movedM, opts.schoolM, opts.bumpM);
             if (zone != zoneLogged) {
                 zoneLogged = zone;
                 writeDebugLog("ZONE: " + (zone == ZoneWarning.SCHOOL ? "school d=" + (int) schoolM

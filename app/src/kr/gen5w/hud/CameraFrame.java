@@ -123,8 +123,17 @@ public final class CameraFrame {
      * @return frame values, or null when this camera is not shown or it is farther than the stock start distance
      */
     public static Out of(int grp, int type, int sub, int limitKmh, double distanceM, int speedKmh) {
+        return of(grp, type, sub, limitKmh, distanceM, speedKmh, 0);
+    }
+
+    /**
+     * As {@link #of(int, int, int, int, double, int)}, with a start distance chosen by the user
+     * (in-car HUD options); startOverrideM &lt;= 0 keeps the stock start distance.
+     */
+    public static Out of(int grp, int type, int sub, int limitKmh, double distanceM, int speedKmh, int startOverrideM) {
         if (!shown(grp, type, sub) || !(distanceM >= 0.0) || limitKmh <= 0 || limitKmh > 255) return null;
-        if (distanceM >= startDistanceM(type, limitKmh)) return null;
+        int start = startOverrideM > 0 ? startOverrideM : startDistanceM(type, limitKmh);
+        if (distanceM >= start) return null;
         final int spd, alert;
         if (type == 3) {
             spd = 5; alert = TYPE3_ALERT;
