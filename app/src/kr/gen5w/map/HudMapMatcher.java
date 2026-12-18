@@ -45,7 +45,7 @@ public final class HudMapMatcher {
         /** Stock cluster code for {@link #guideValue}, ClusterIcon.NONE when the map has none. */
         public final int guideIcon;
         /** |map walk - phone distance| in metres for a confident result, NaN otherwise. */
-        final double distanceErrorM;
+        public final double distanceErrorM;
 
         private MatchResult(
                 boolean confident,

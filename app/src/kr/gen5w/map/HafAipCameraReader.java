@@ -39,10 +39,20 @@ public final class HafAipCameraReader implements Closeable {
     /** One camera record. Coordinates are in HAF units (1/360000 degree). */
     public static final class Camera {
         public final int lonU, latU, headingDeg, speedKmh, type, sub, grp, id;
+        /**
+         * Rear-photographing camera ("IsRearRecognition"): record flag b1 bit 1, which libExSLNavi
+         * CHafAip::ReadParcel copies to stRecord+0x44 for file versions above 0x4E8A and SetAipInfo
+         * (0x325eb78) to stAlertData+0x89; the engine log prints that field as IsRearRecognition.
+         */
+        public final boolean rear;
 
         Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id) {
+            this(lonU, latU, headingDeg, speedKmh, type, sub, grp, id, false);
+        }
+
+        Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id, boolean rear) {
             this.lonU = lonU; this.latU = latU; this.headingDeg = headingDeg; this.speedKmh = speedKmh;
-            this.type = type; this.sub = sub; this.grp = grp; this.id = id;
+            this.type = type; this.sub = sub; this.grp = grp; this.id = id; this.rear = rear;
         }
 
         public boolean isSectionStart() { return grp == 0 && type == 1 && sub == 2; }
@@ -74,6 +84,8 @@ public final class HafAipCameraReader implements Closeable {
     private final int bx, by, px, py, bw, bh, pw, ph;
     private final long[] blockTable;
     private final boolean wideTail;
+    /** Record flag b1 bit 1 means a rear camera only in files newer than 0x4E8A (the TP layer, 0x4E8B). */
+    private final boolean rearFlag;
     private final LinkedHashMap<Integer, Camera[]> cache = new LinkedHashMap<Integer, Camera[]>(8, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Integer, Camera[]> e) { return size() > CACHE_CAPACITY; }
     };
@@ -82,16 +94,17 @@ public final class HafAipCameraReader implements Closeable {
         this.status = status; this.file = null; this.fileLen = 0;
         minLonU = minLatU = maxLonU = maxLatU = 0;
         bx = by = px = py = bw = bh = pw = ph = 1;
-        blockTable = new long[0]; wideTail = false;
+        blockTable = new long[0]; wideTail = false; rearFlag = false;
     }
 
-    private HafAipCameraReader(RandomAccessFile f, long len, int[] box, int[] grid, long[] table, boolean wide) {
+    private HafAipCameraReader(RandomAccessFile f, long len, int[] box, int[] grid, long[] table, boolean wide,
+                               boolean rearFlag) {
         this.status = "ok"; this.file = f; this.fileLen = len;
         minLonU = box[0]; minLatU = box[1]; maxLonU = box[2]; maxLatU = box[3];
         bx = grid[0]; by = grid[1]; px = grid[2]; py = grid[3];
         bw = (maxLonU - minLonU) / bx; bh = (maxLatU - minLatU) / by;
         pw = bw / px; ph = bh / py;
-        blockTable = table; wideTail = wide;
+        blockTable = table; wideTail = wide; this.rearFlag = rearFlag;
     }
 
     public boolean isAvailable() { return file != null; }
@@ -163,7 +176,7 @@ public final class HafAipCameraReader implements Closeable {
             long[] table = new long[nblk];
             for (int i = 0; i < nblk; i++) table[i] = i32(tb, 4 * i) & 0xffffffffL;
             boolean wide = (h[0x92] & 0x20) != 0;
-            return new HafAipCameraReader(r, len, box, grid, table, wide);
+            return new HafAipCameraReader(r, len, box, grid, table, wide, ver > 0x4E8A);
         } catch (IOException e) {
             closeQuiet(r);
             return new HafAipCameraReader("io:" + e.getClass().getSimpleName());
@@ -318,7 +331,7 @@ public final class HafAipCameraReader implements Closeable {
             if ((b1 & 0x40) == 0) p += 6;
             if ((b1 & 0x20) == 0) p += wideTail ? 8 : 4;
             if (p > d.length) return NONE;
-            out.add(new Camera(oLon + x, oLat + y, w & 0x1ff, val & 0x1ff, type, sub, grp, id));
+            out.add(new Camera(oLon + x, oLat + y, w & 0x1ff, val & 0x1ff, type, sub, grp, id, rearFlag && (b1 & 0x02) != 0));
         }
         return out.toArray(new Camera[out.size()]);
     }

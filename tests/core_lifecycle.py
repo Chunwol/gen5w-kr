@@ -198,6 +198,21 @@ public class CoreLifecycleTest {
     int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
     int stubRoadFeatureIcon;
     Maneuver resolveMapRoundabout(Maneuver maneuver, long meters) { return null; }
+    // Pass-through stand-in: the real hold rules are covered by app/test/MapFrameLatchTest.
+    static final class MapFrameLatch {
+        byte[] lanes;
+        static String key(Maneuver m, int icon) { return String.valueOf(icon); }
+        void reset() { lanes = null; }
+        StockTurn.Frame choose(String k, StockTurn.Frame base, StockTurn.Frame mapped, byte[] l, long d) { lanes = l; return mapped; }
+        StockTurn.Frame choose(String k, StockTurn.Frame base, StockTurn.Frame mapped, byte[] l, long d, double e) { lanes = l; return mapped; }
+        byte[] lanes() { return lanes; }
+    }
+    final MapFrameLatch cpFrameLatch = new MapFrameLatch(), aaFrameLatch = new MapFrameLatch();
+    StockTurn.Frame latchMapFrame(MapFrameLatch latch, StockTurn.Frame base, StockTurn.Frame mapped, String key, long dist, String tag) {
+        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist);
+        lastMapMatchedLanes = latch.lanes();
+        return shown;
+    }
     StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
         lastMapMatchedLanes = stubMapMatchedLanes;
         matchedStockLabel = stubStockLabel;

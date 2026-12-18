@@ -23,9 +23,13 @@ public final class HafAipCameraReaderTest {
     static void le32(ByteArrayOutputStream o, int v) { le16(o, v); le16(o, v >>> 16); }
 
     static byte[] record(int type, int sub, int grp, int dx, int dy, int heading, int id, int speed) {
+        return record(type, sub, grp, dx, dy, heading, id, speed, 0xc0);
+    }
+
+    static byte[] record(int type, int sub, int grp, int dx, int dy, int heading, int id, int speed, int b1) {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         o.write(type | (sub << 5) | (grp << 7));
-        o.write(0xc0);                       // no second point, no value skip bit 0x08 -> value present, no tail
+        o.write(b1);                       // no second point, no value skip bit 0x08 -> value present, no tail
         le16(o, dx); le16(o, dy); le16(o, heading);
         le32(o, id);
         le16(o, speed);
@@ -89,7 +93,7 @@ public final class HafAipCameraReaderTest {
     public static void main(String[] args) throws Exception {
         byte[] camA = record(1, 0, 0, 4000, 4000, 90, 111, 80);            // fixed camera heading east, 80 km/h
         byte[] junc = record(0, 0, 0, 4100, 4100, 90, 222, 0);             // type 0 junction cluster, never reported
-        byte[] camB = record(3, 0, 0, 100, 100, 270, 333, 50);              // heading west, other parcel
+        byte[] camB = record(3, 0, 0, 100, 100, 270, 333, 50, 0xc2); // rear camera flag              // heading west, other parcel
         byte[] data = file("02.01.07", new byte[][] { parcel(MIN_LON, MIN_LAT, camA, junc), parcel(MIN_LON + CELL, MIN_LAT, camB), null, null });
         File f = write(data);
         HafAipCameraReader r = HafAipCameraReader.openFile(f);
@@ -99,6 +103,8 @@ public final class HafAipCameraReaderTest {
         check("camera decoded with speed, heading, type and id",
                 near.size() == 2 && find(near, 111) != null && find(near, 111).speedKmh == 80
                 && find(near, 111).headingDeg == 90 && find(near, 111).type == 1 && find(near, 111).sub == 0);
+        check("TP b1 bit 1 = rear camera", find(r.camerasNear(lonDeg(MIN_LON + CELL + 100), latDeg(MIN_LAT + 100), 30), 333).rear);
+        check("b1 0xc0 = not a rear camera", !find(near, 111).rear);
         check("junction cluster is stored but not reportable", find(near, 222) != null && !find(near, 222).isReportable());
 
         // 100 m west of camera A driving east: camera is ahead at about 100 m.
@@ -132,11 +138,12 @@ public final class HafAipCameraReaderTest {
         r.close();
 
         check("other version fails closed", !HafAipCameraReader.openFile(write(file("02.01.08", new byte[][] { null, null, null, null }))).isAvailable());
-        File nt = write(file("02.01.02", new byte[][] { parcel(MIN_LON, MIN_LAT, record(4, 0, 1, 4000, 4000, 90, 444, 0)), null, null, null }));
+        File nt = write(file("02.01.02", new byte[][] { parcel(MIN_LON, MIN_LAT, record(4, 0, 1, 4000, 4000, 90, 444, 0, 0xc2)), null, null, null }));
         HafAipCameraReader ntr = HafAipCameraReader.openFile(nt, HafAipCameraReader.NOTICE_VERSION);
         HafAipCameraReader.Camera school = ntr.isAvailable() ? find(ntr.camerasNear(lonDeg(A_LON), latDeg(A_LAT), 20), 444) : null;
         check("notice layer (02.01.02) opens with its version and decodes grp 1 type 4",
                 school != null && school.grp == 1 && school.type == 4 && school.sub == 0 && school.headingDeg == 90);
+        check("bit 1 is not a rear flag in the 02.01.02 notice layer", school != null && !school.rear);
         ntr.close();
         check("notice layer is refused by the TP version gate", !HafAipCameraReader.openFile(nt).isAvailable());
         check("TP layer is refused by the notice version gate", !HafAipCameraReader.openFile(f, HafAipCameraReader.NOTICE_VERSION).isAvailable());

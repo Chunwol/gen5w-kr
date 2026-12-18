@@ -32,6 +32,8 @@ import kr.gen5w.hud.GuidanceRequest;
 import kr.gen5w.hud.HudVariant;
 import kr.gen5w.hud.LaneFrame;
 import kr.gen5w.hud.Maneuver;
+import kr.gen5w.hud.MapFrameLatch;
+import kr.gen5w.map.RearCameraHold;
 import kr.gen5w.hud.NotificationEpoch;
 import kr.gen5w.hud.StockIdleLaneMerger;
 import kr.gen5w.hud.TimeFrame;
@@ -242,6 +244,7 @@ public final class CoreService extends Service {
                     if (clearing) {
                         cpStockNear = false;
                         cpNearManeuverKey = null;
+                        cpFrameLatch.reset();
                         cpNearGuideDist = 0L;
                         lastMapMatchedLanes = null;
                         matchedStockLabel = "";
@@ -264,8 +267,13 @@ public final class CoreService extends Service {
                             cpNearGuideDist = 0L;
                         }
                         cpStockNear = frame.near;
-                        frame = tollMeters >= 0L ? frame.withRoadFeatureIcon(ClusterIcon.TOLL)
-                                : applyMapMatch(frame, maneuver, icon, meters, "CP");
+                        if (tollMeters >= 0L) {
+                            cpFrameLatch.reset();
+                            frame = frame.withRoadFeatureIcon(ClusterIcon.TOLL);
+                        } else {
+                            frame = latchMapFrame(cpFrameLatch, frame, applyMapMatch(frame, maneuver, icon, meters, "CP"),
+                                    MapFrameLatch.key(maneuver, icon), meters, "CP");
+                        }
                     }
                     if (!cpStockLabel.equals(matchedStockLabel)) {
                         cpStockLabel = matchedStockLabel;
@@ -633,6 +641,7 @@ public final class CoreService extends Service {
             cpStockIcon = ClusterIcon.NONE;
             aaStockNear = false;
             aaNearManeuverKey = null;
+            aaFrameLatch.reset();
             aaNearGuideDist = 0L;
             aaStockIcon = ClusterIcon.NONE;
             // Stock guidance owns PE_00 now; never clear over it later.
@@ -1328,6 +1337,7 @@ public final class CoreService extends Service {
         aaModern.reset();
         aaStockNear = false;
         aaNearManeuverKey = null;
+        aaFrameLatch.reset();
         aaNearGuideDist = 0L;
         aaRoute.clear();
         aaStockLabel = "";
@@ -1537,6 +1547,7 @@ public final class CoreService extends Service {
     private StockTurn.Frame applyMapMatch(StockTurn.Frame base, Maneuver maneuver, int displayIcon, long dist, String tag) {
         matchedStockLabel = "";
         matchedMapTunnel = -1;
+        matchedErrM = Double.NaN;
         if (poseTracker == null || mapMatcher == null || base == null) return base;
         boolean junctionType = base.displayType == StockTurn.DISPLAY_TURN
                 || base.displayType == StockTurn.DISPLAY_FORK
@@ -1560,6 +1571,7 @@ public final class CoreService extends Service {
             writeDebugLog("MAPMATCH[" + tag + "]: reject=exception:" + e.getClass().getSimpleName());
             return base;
         }
+        if (res.confident) matchedErrM = res.distanceErrorM;
         if (nameEligible && res.confident) matchedStockLabel = res.stockLabel;
         if (mapMatchEnabled && res.confident) {
             matchedMapTunnel = (res.exitTunnel && ClusterIcon.tunnelEntranceIcon(displayIcon)) ? 1 : 0;
@@ -1623,6 +1635,31 @@ public final class CoreService extends Service {
         }
         if (!appliedSide && !appliedDir) return base;
         return new StockTurn.Frame(outDisplayType, outMask, outDir, base.combiSideStreet, true);
+    }
+
+    /** One drawn junction per maneuver (see MapFrameLatch); io thread only. */
+    private final MapFrameLatch cpFrameLatch = new MapFrameLatch(), aaFrameLatch = new MapFrameLatch();
+    private String lastLatchLog = "";
+    /** |junction walk - phone distance| of the last confident applyMapMatch result, NaN otherwise; io thread. */
+    private double matchedErrM = Double.NaN;
+
+    private StockTurn.Frame latchMapFrame(MapFrameLatch latch, StockTurn.Frame base, StockTurn.Frame mapped,
+                                          String key, long dist, String tag) {
+        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist, matchedErrM);
+        lastMapMatchedLanes = latch.lanes();
+        String log = MapFrameLatch.sameFrame(shown, mapped) ? "" : tag + "|" + key + "|" + frameText(shown) + "|" + frameText(mapped);
+        if (!log.equals(lastLatchLog)) {
+            lastLatchLog = log;
+            if (!log.isEmpty()) {
+                writeDebugLog("MAPLATCH[" + tag + "]: kept " + frameText(shown) + " over " + frameText(mapped) + " dist=" + dist);
+            }
+        }
+        return shown;
+    }
+
+    private static String frameText(StockTurn.Frame f) {
+        return f == null ? "null" : f.displayType + "/0x" + Integer.toHexString(f.sideStreet) + "/" + f.directionType
+                + (f.near ? "n" : "f");
     }
 
     private int lastGuideLogIcon = Integer.MIN_VALUE;
@@ -1702,8 +1739,13 @@ public final class CoreService extends Service {
             aaNearGuideDist = 0L;
         }
         aaStockNear = frame.near;
-        frame = tollMeters >= 0L ? frame.withRoadFeatureIcon(ClusterIcon.TOLL)
-                : applyMapMatch(frame, maneuver, displayIcon, dist, "AA");
+        if (tollMeters >= 0L) {
+            aaFrameLatch.reset();
+            frame = frame.withRoadFeatureIcon(ClusterIcon.TOLL);
+        } else {
+            frame = latchMapFrame(aaFrameLatch, frame, applyMapMatch(frame, maneuver, displayIcon, dist, "AA"),
+                    MapFrameLatch.key(maneuver, displayIcon), dist, "AA");
+        }
         aaStockLabel = matchedStockLabel;
         aaMapTunnel = matchedMapTunnel;
         try {
@@ -1858,6 +1900,8 @@ public final class CoreService extends Service {
         HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
                 Math.max(CameraFrame.MAX_START_DISTANCE_M, opts.cameraM), hafMapReader, HUD_CAMERA_FILTER, route,
                 mapMatchEnabled ? cameraPassThroughM : 0.0);
+        // A rear-photographing camera stays 50 m past its pole like the stock engine (RearCameraHold).
+        a = rearCameraHold.apply(a, pose.extrapolate(t), t);
         int speedKmh = Math.round(pose.speedMps * 3.6f);
         // A camera switched off on the in-car screen is still tracked (section detection, CAMERA_SHADOW log).
         CameraFrame.Out out = a == null || !opts.camera ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
@@ -1932,6 +1976,7 @@ public final class CoreService extends Service {
         cameraShadowId = c.id;
         cameraShadowLogMs = t;
         writeDebugLog("CAMERA_SHADOW: grp=" + c.grp + " type=" + c.type + " sub=" + c.sub + " id=" + c.id
+                + " rear=" + (c.rear ? 1 : 0) + (rearCameraHold.holding() ? " hold=1" : "")
                 + " path=" + (route == null ? "approach" : route.roundabout ? "rotary" : "turn")
                 + " pass=" + (int) cameraPassThroughM
                 + " limit=" + c.speedKmh + " dist=" + (int) a.distM + " off=" + (int) a.bearingOffsetDeg
@@ -2000,6 +2045,7 @@ public final class CoreService extends Service {
         return roadLimitShown;
     }
 
+    private final RearCameraHold rearCameraHold = new RearCameraHold(); // io thread only
     private CameraFrame.Out lastCameraSent;
     private int lastCameraSentId = Integer.MIN_VALUE;
     private long lastCameraSentMs = -1L;
@@ -2266,6 +2312,7 @@ public final class CoreService extends Service {
             aaModern.reset();
             aaStockNear = false;
             aaNearManeuverKey = null;
+            aaFrameLatch.reset();
             return;
         }
         kr.gen5w.hud.AaNavigationState.Snapshot next = aaModern.accept(event);
@@ -2281,6 +2328,7 @@ public final class CoreService extends Service {
             aaRoute.clear(); // keep pending modern step/distance state; reset only the displayed cache
             aaStockNear = false;
             aaNearManeuverKey = null;
+            aaFrameLatch.reset();
             aaNearGuideDist = 0L;
             aaPhoneLaneAtMs = -1L;
             aaLanesFromPhone = false;
