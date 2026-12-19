@@ -486,6 +486,7 @@ public class WirelessBridgeIntegrationTest {
         android.os.SystemClock.nowMs=20000L+WirelessBridge.AA_JOIN_TIMEOUT_MS+1000L;
         maintain.invoke(c.bridge);settle(c);
         check(!c.bridge.relay.aaActive&&"no-phone-joined".equals(c.bridge.relay.lastAaStopReason),"unused AA AP stops after the join window");
+        check(android.util.Log.lines.contains("path=relay event=aa-hint result=re-pair"),"unused AA AP shows the re-pair hint");
         c.bridge.relayEvent("aa-ap","decision=stop reason=no-phone-joined");
         int ensures=c.bridge.relay.aaEnsures;
         maintain.invoke(c.bridge);settle(c);

@@ -439,6 +439,25 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }
     }
 
+    private boolean repairHintShown;
+    static final String REPAIR_HINT = "\uBB34\uC120 Android Auto\uAC00 \uC5F0\uACB0\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. "
+            + "\uCC98\uC74C \uD55C \uBC88\uC740 \uCC28\uC640 \uD3F0 \uC591\uCABD\uC5D0\uC11C \uBE14\uB8E8\uD22C\uC2A4 \uB4F1\uB85D\uC744 \uC9C0\uC6B0\uACE0 "
+            + "\uB2E4\uC2DC \uB4F1\uB85D\uD574 \uC8FC\uC138\uC694(\uC544\uC774\uD3F0 \uBE14\uB8E8\uD22C\uC2A4\uB294 \uC7A0\uC2DC \uB044\uAE30).";
+
+    /** The phone never entered the car's AA Bluetooth channel within the join window.
+     * korea-projection's remedy: delete and re-pair once on both sides. Once per boot. */
+    private void repairHint() {
+        if (repairHintShown) return;
+        repairHintShown = true;
+        log("path=relay event=aa-hint result=re-pair");
+        try {
+            Class<?> toast = Class.forName("android.widget.Toast");
+            Object t = toast.getMethod("makeText", Context.class, CharSequence.class, int.class)
+                    .invoke(null, context, REPAIR_HINT, Integer.valueOf(1));
+            toast.getMethod("show").invoke(t);
+        } catch (Throwable ignored) { }
+    }
+
     private void noteVendor(String address, BluetoothDevice device) {
         Integer vendor = vendorOf(device);
         if (address == null || vendor == null || vendor.intValue() <= 0) return;
@@ -692,6 +711,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                         aaGaveUpFor = address;
                         log("path=relay event=aa-ap result=unused waited=" + (now() - aaApReadyAt));
                         relay.stopAa("no-phone-joined");
+                        repairHint();
                         return;
                     }
                     if (state != null && (state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO
