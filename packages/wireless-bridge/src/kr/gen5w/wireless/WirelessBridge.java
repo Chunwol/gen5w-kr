@@ -46,6 +46,15 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
     final Map<String, Boolean> appleCarPlay = new LinkedHashMap<String, Boolean>();
     /** Phones whose SDP record lists the Android Auto wireless service. */
     final Set<String> aaWireless = new LinkedHashSet<String>();
+    /** Bluetooth Device ID vendor per connected phone (76 = Apple, 117 = Samsung). */
+    final Map<String, Integer> btVendor = new LinkedHashMap<String, Integer>();
+    /** Wireless AA needs the AP before stock GPM talks to the phone; none of the working
+     * references (stock GPM, korea-projection, WirelessAndroidAutoDongle) waits for the
+     * phone's SDP record, and the Galaxy S23 never answered ours (car log 2026-12-19). */
+    static final long AA_JOIN_TIMEOUT_MS = 120000L;
+    private long aaApReadyAt = -1L;
+    private boolean aaJoined;
+    private String aaGaveUpFor;
     private String aaSppResentFor;
     static final String AP_STATIONS = "android.net.wifi.WIFI_AP_STATION_CONNECTED_CHANGED_ACTION";
     /** Stock PP WirelessAlertDialogActivity.putInitConnect: answer to the AA first-use popup. */
@@ -259,6 +268,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                 Map<String, String> list = stationList(i);
                 if (num >= 0 || list != null) {
                     aaPresence.stations(list, num, now());
+                    if (relay.aaApActive() && num > 0) aaJoined = true;
                     if (relay.aaApActive()) {
                         log("path=relay event=aa-stations num=" + num + " listed=" + (list == null ? -1 : list.size()));
                         checkAaPhone(0L);
@@ -361,6 +371,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         String address = device.getAddress();
         linked.add(address);
         falseConnectionSince.remove(address.toUpperCase(java.util.Locale.US));
+        noteVendor(address, device);
         requestFreshSdp(device);
         offerCandidate();
     }
@@ -375,6 +386,8 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         sdpDeferredMusic.remove(address);
         appleCarPlay.remove(address);
         aaWireless.remove(address);
+        btVendor.remove(address);
+        if (address.equalsIgnoreCase(aaGaveUpFor)) aaGaveUpFor = null;
         if (relayCandidate && relay.aaApActive()) endAaSession(address, "bluetooth-disconnected");
         if (relayCandidate) relay.bluetoothLost();
         if (relayCandidate) relay.stopAa("bluetooth-disconnected");
@@ -395,6 +408,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             linked.remove(cached);
             appleCarPlay.remove(cached);
             aaWireless.remove(cached);
+            btVendor.remove(cached);
             sdpDeferredMusic.remove(cached);
             sdpRefresh.reset(cached);
         }
@@ -406,6 +420,29 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             relayCandidateGeneration = session.generation();
         }
         log("path=relay event=bond-none generation=" + relay.generation() + " time=" + now() + " result=deleted");
+    }
+
+    static Integer vendorOf(BluetoothDevice device) {
+        if (device == null) return null;
+        try {
+            Object vendor = BluetoothDevice.class.getMethod("getVendor").invoke(device);
+            return vendor instanceof Integer ? (Integer) vendor : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void noteVendor(String address, BluetoothDevice device) {
+        Integer vendor = vendorOf(device);
+        if (address == null || vendor == null || vendor.intValue() <= 0) return;
+        Integer old = btVendor.put(address, vendor);
+        if (!vendor.equals(old)) log("path=stock event=vendor result=" + vendor);
+    }
+
+    /** A known Bluetooth vendor that is not Apple: the stock GPM test (getVendor() != 76). */
+    boolean nonAppleVendor(String address) {
+        Integer vendor = address == null ? null : btVendor.get(address);
+        return vendor != null && vendor.intValue() > 0 && vendor.intValue() != 76;
     }
 
     static boolean isAppleVendor(BluetoothDevice device) {
@@ -486,6 +523,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             if (APPLE_CAFF.equals(uuid) || APPLE_CAFE.equals(uuid)) { apple = true; break; }
         }
         noteAaWireless(device.getAddress(), values);
+        noteVendor(device.getAddress(), device);
         sdpRefresh.complete(device.getAddress(), now(), apple || hasUuids);
         if (apple || hasUuids) appleCarPlay.put(device.getAddress(), Boolean.valueOf(apple));
         maintainRelay();
@@ -501,11 +539,14 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }
     }
 
-    /** Android phone with the AA wireless service but no stock wireless profile
-     * (Korean V039 never registers one: getPPWLDInfo "Not Exist device info"). */
+    /** Android phone with no stock wireless profile (Korean V039 never registers one:
+     * getPPWLDInfo "Not Exist device info"): a known non-Apple vendor or the AA wireless
+     * service in its SDP record. Not again after its AP went unused (until it reconnects). */
     private boolean unregisteredAaPhone(String address, int profileType) {
-        return profileType == 0 && address != null && aaWireless.contains(address)
-                && !Boolean.TRUE.equals(appleCarPlay.get(address));
+        return profileType == 0 && address != null
+                && (aaWireless.contains(address) || nonAppleVendor(address))
+                && !Boolean.TRUE.equals(appleCarPlay.get(address))
+                && !address.equalsIgnoreCase(aaGaveUpFor);
     }
 
     void offerCandidate() {
@@ -628,6 +669,14 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                         if (relay.active()) relay.cancel(BtRelaySession.CancelReason.REQUESTED);
                         if (state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO)
                             relay.stopAa("stock-setting-disabled");
+                        return;
+                    }
+                    if (relay.aaApActive() && aaApReadyAt >= 0 && !aaJoined
+                            && now() - aaApReadyAt >= AA_JOIN_TIMEOUT_MS
+                            && state != null && !state.active && !state.connecting) {
+                        aaGaveUpFor = address;
+                        log("path=relay event=aa-ap result=unused waited=" + (now() - aaApReadyAt));
+                        relay.stopAa("no-phone-joined");
                         return;
                     }
                     if (state != null && (state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO
@@ -939,6 +988,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             return;
         }
         log("path=relay event=aa-first-connected result=accepted");
+        if (aaApReadyAt >= 0) aaApReadyAt = now(); // the phone joins after the popup answer
         sendAaConnect(address, 4000L, "first-connected");
     }
 
@@ -1061,9 +1111,13 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             maintainRelay();
         }
         if ("aa-ap".equals(name) && result != null && result.startsWith("result=ready")) {
+            aaApReadyAt = now();
+            aaJoined = false;
             resendAaSpp();
             scheduleAaConnectKick(AA_CONNECT_KICK_FIRST_MS, AA_CONNECT_KICK_TRIES);
         } else if ("aa-ap".equals(name) && result != null && result.startsWith("decision=stop")) {
+            aaApReadyAt = -1L;
+            aaJoined = false;
             aaSppResentFor = null;
             aaConnectSentFor = null;
             aaKickGeneration++;

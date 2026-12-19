@@ -459,7 +459,40 @@ public class WirelessBridgeIntegrationTest {
         }finally{android.os.Handler.runDelayed=false;}
       }finally{c.bridge.shutdown();}
     }
-    public static void main(String[] args)throws Exception{unregisteredAndroidPhoneWithAaServiceStartsAp();androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
+    static void nonAppleVendorStartsAaApWithoutSdpAndStopsWhenUnused()throws Exception{
+      java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay");maintain.setAccessible(true);
+      TestContext c=new TestContext();try{
+        c.manager.saved=false;c.manager.idle=true;
+        c.bridge.enableRelay();
+        android.bluetooth.BluetoothDevice apple=new android.bluetooth.BluetoothDevice("iphone");apple.vendor=76;
+        c.bridge.connected(apple);settle(c);
+        check(!c.bridge.nonAppleVendor("iphone"),"Apple vendor 76 is never an AA candidate");
+        android.bluetooth.BluetoothDevice d=new android.bluetooth.BluetoothDevice("phone");d.vendor=117;d.sdpResult=false;
+        c.bridge.connected(d);settle(c);
+        check(c.bridge.nonAppleVendor("phone")&&!c.bridge.aaWireless.contains("phone"),"Samsung vendor 117 known without any SDP answer");
+        c.bridge.session.lost(null,0);
+        c.bridge.session.candidate("phone",0);c.bridge.session.tick(0);settle(c);
+        maintain.invoke(c.bridge);settle(c);
+        check(c.bridge.relay.aaEnsures>=1&&"phone".equals(c.bridge.relay.lastAaAddr),"non-Apple phone without SDP starts AA AP");
+        android.os.SystemClock.nowMs=20000L;
+        android.os.Handler.runDelayed=true;
+        try{c.bridge.relayEvent("aa-ap","result=ready mode=2 credentials=connectivity");settle(c);}
+        finally{android.os.Handler.runDelayed=false;}
+        android.os.SystemClock.nowMs=20000L+WirelessBridge.AA_JOIN_TIMEOUT_MS-1000L;
+        maintain.invoke(c.bridge);settle(c);
+        check(c.bridge.relay.aaActive,"AA AP kept while the join window is open");
+        android.os.SystemClock.nowMs=20000L+WirelessBridge.AA_JOIN_TIMEOUT_MS+1000L;
+        maintain.invoke(c.bridge);settle(c);
+        check(!c.bridge.relay.aaActive&&"no-phone-joined".equals(c.bridge.relay.lastAaStopReason),"unused AA AP stops after the join window");
+        c.bridge.relayEvent("aa-ap","decision=stop reason=no-phone-joined");
+        int ensures=c.bridge.relay.aaEnsures;
+        maintain.invoke(c.bridge);settle(c);
+        check(c.bridge.relay.aaEnsures==ensures,"unused AA AP is not restarted for the same connection");
+        c.bridge.disconnected(d);settle(c);
+        check(!c.bridge.nonAppleVendor("phone"),"vendor forgotten on disconnect");
+      }finally{android.os.SystemClock.nowMs=10L;c.bridge.shutdown();}
+    }
+    public static void main(String[] args)throws Exception{nonAppleVendorStartsAaApWithoutSdpAndStopsWhenUnused();unregisteredAndroidPhoneWithAaServiceStartsAp();androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
 }
 """
 with tempfile.TemporaryDirectory(prefix='gen5w-wireless-bridge-') as tmp:
