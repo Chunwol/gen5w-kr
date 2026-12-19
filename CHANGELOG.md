@@ -2,6 +2,15 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.170
+
+- 0.3.169에서도 무선 Android Auto용 와이파이가 켜지지 않던 문제: 12/19 13:06 로그에서 Galaxy S23이 연결됐지만 `path=stock event=vendor` 줄이 한 번도 없었습니다. 블루투스 vendor 값(Device ID 기록)은 ACL·HFP·A2DP 연결보다 늦게 오는데(순정 BTCM은 13:06:13에 vendor 117을 읽음), 앱은 연결 순간(13:06:05~10)에만 읽어 0을 받았고 다시 읽지 않았습니다. 이제 후보 폰의 vendor를 모를 때 2초마다 다시 읽습니다(`VENDOR_RECHECK_MS`).
+- 순정 블루투스 SPP 로그(`HfDeviceBTCMSppApi`, `BluetoothSocket`, `BluetoothServerSocket`)를 USB 주행 로그에 남깁니다. 같은 13:06:13에 순정 `btcmSppConnect`는 `onSppConnect() ret = false`를 냈습니다. 순정 Bluetooth smali 분석: 이미 HFP로 연결된 비애플 폰에는 이 함수가 아무것도 하지 않고 false를 돌려주고, AA용 SPP는 차가 UUID `4de17a00…`로 듣고(`AA_RFCOMM`) 폰이 들어오는 방식입니다. 그 대기(listener)가 이번에 있었는지는 로그 태그가 없어 확인하지 못했습니다.
+  - 실차 미확인: 폰이 차의 AA RFCOMM에 들어오는지(=폰 와이파이 자동 켜짐·비밀번호 전달)는 다음 로그로 확인합니다.
+- 전체 단계 비교(12/15~12/19 로그 전부, korea-projection): 이 차에서 S23의 AA 블루투스 SPP(상태 2)는 한 번도 없었고(아이폰만 있음), 그 뒤 단계(`WifiVersionRequest`·`isWifiApEnable`·`Sent start request`·40515)도 0건입니다. korea-projection은 AA용 블루투스 훅이 없고 순정 흐름에 맡기며, 처음 한 번은 차·폰 양쪽 블루투스 등록을 지우고 다시 등록하라고 안내합니다(폰은 등록할 때 받은 차의 서비스 목록을 기억함, 추정). USB 안내에 같은 절차를 넣었습니다.
+- AA AP 비밀번호 불일치 가능성: 이미 모드 2로 켜진 AP(12/19 13:06:10, 순정 부팅 복원)를 그대로 "준비됨"으로 봤습니다. GPM은 폰에 ConnectivitySSID/PSK를 보내므로, 이제 우리가 그 짝으로 켠 AP만 유지하고 아니면 그 짝으로 다시 켭니다(`ApProfiles.ensureAa`).
+- 핫스팟에 아무 기기나 붙어도 AA 폰이 붙은 것으로 보던 문제: 12/19 13:06:22에 붙은 기기는 저장된 SSID로 스스로 붙는 아이폰일 수 있습니다. 이제 순정 AA가 연결 중·연결됨일 때만 붙은 것으로 보고, 아니면 2분 뒤 AP를 끕니다.
+
 ## 0.3.169
 
 - 무선 Android Auto가 시작조차 하지 않던 문제: 12/19 09:51 로그에서 Galaxy S23(블루투스 vendor 117)이 연결됐지만 0.3.164 조건(폰 SDP에 AA 무선 서비스 UUID `4de17a00…`)이 끝까지 충족되지 않아 AA용 AP를 켜지 않았습니다(`aa-ap` 0건, S23 SDP 응답 없음, 2초마다 `wifi-interface-missing` 후 09:52:17 `profile-bootstrap-timeout`). 순정 GPM(조건: vendor≠76·SPP 연결·AP 모드 2), korea-projection(부팅 때부터 AP 상시), WirelessAndroidAutoDongle 모두 폰 SDP를 확인하지 않습니다.

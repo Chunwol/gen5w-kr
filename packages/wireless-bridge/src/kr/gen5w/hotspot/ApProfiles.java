@@ -125,7 +125,12 @@ public final class ApProfiles {
             Profile ordinary = port.configuration();
             if (ordinary == null || !ordinary.connectivityReady())
                 throw new Exception("Connectivity settings unavailable");
-            if (port.state() == ENABLED && port.mode() == CONNECTIVITY) return false;
+            // Mode 2 alone is not enough: stock restores the AP at boot with the ordinary
+            // pair (car 12/19 13:06:10, before our request), while GPM sends the phone the
+            // Connectivity pair. Keep only an AP this process started with that exact pair.
+            if (port.state() == ENABLED && port.mode() == CONNECTIVITY
+                    && same(liveSsid, ordinary.connectivitySsid) && same(liveKey, ordinary.connectivityKey)) return false;
+            liveSsid = null; liveKey = null;
             boolean attempted = false;
             try {
                 if (port.state() != DISABLED) {
@@ -141,6 +146,7 @@ public final class ApProfiles {
                 guard.check();
                 if (port.mode() != CONNECTIVITY) throw new ApRejectedException();
                 port.transitionDone(true);
+                liveSsid = latest.connectivitySsid; liveKey = latest.connectivityKey;
             } catch (Exception failure) {
                 if (attempted) try { port.transitionDone(false); } catch (Exception ignored) { }
                 if (attempted) try {

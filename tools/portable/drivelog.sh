@@ -55,7 +55,7 @@ fi
 # Camera / BT delete / BT music (Codex-8 audit): RearCamera CameraPreviewReceiver/Launcher
 # (RearCamera-Receiver, RearCamera-App), HKMC_BtSettings BluetoothDeleteDevicesActivity,
 # PhoneProjection WirelessPhoneProjectionService (getSimpleName tag).
-DL_FILTER='Gen5wDrive:I Gen5wDisplay:I Gen5wCore:V Gen5wNavi:V Gen5wWireless:V gen5w-wireless:V PhoneProjection:V AAProjection:V GalReceiver:V GPM:V Gen5wPortable:I Iap2Service:V CarPlay_:V CarPlayService:V DipoService:D SplitScreenManager:D SplitScreen:D SplitScreenBase:D ModeManagerService:V MicomAudioService:I PgsService:I CameraEventLogger:I Iap2SendNotiThread:D MobisExternalCommunicator:D DiPOManager:V BTCMService:V BTCMStateMachine:V HfDeviceService:V BluetoothHfDevice:V A2dpStateMachine:V BluetoothA2dp:D BluetoothManagerService:I BluetoothDeleteDevicesActivity:I WirelessPhoneProjectionService:V RearCamera-App:I RearCamera-Receiver:I WifiService:I WifiStateMachine:I SoftapController:V NetworkManagementService:I Tethering:I iAP2:V IAP2:V AndroidRuntime:E libc:F DEBUG:I ActivityManager:I lowmemorykiller:I dalvikvm:W TccCarPlay:I TccCarPlay_iAP:I System.err:W *:S'
+DL_FILTER='Gen5wDrive:I Gen5wDisplay:I Gen5wCore:V Gen5wNavi:V Gen5wWireless:V gen5w-wireless:V PhoneProjection:V AAProjection:V GalReceiver:V GPM:V Gen5wPortable:I Iap2Service:V CarPlay_:V CarPlayService:V DipoService:D SplitScreenManager:D SplitScreen:D SplitScreenBase:D ModeManagerService:V MicomAudioService:I PgsService:I CameraEventLogger:I Iap2SendNotiThread:D MobisExternalCommunicator:D DiPOManager:V BTCMService:V BTCMStateMachine:V HfDeviceService:V BluetoothHfDevice:V A2dpStateMachine:V BluetoothA2dp:D BluetoothManagerService:I BluetoothDeleteDevicesActivity:I WirelessPhoneProjectionService:V HfDeviceBTCMSppApi:V BluetoothSocket:V BluetoothServerSocket:V RearCamera-App:I RearCamera-Receiver:I WifiService:I WifiStateMachine:I SoftapController:V NetworkManagementService:I Tethering:I iAP2:V IAP2:V AndroidRuntime:E libc:F DEBUG:I ActivityManager:I lowmemorykiller:I dalvikvm:W TccCarPlay:I TccCarPlay_iAP:I System.err:W *:S'
 
 if [ -n "${DL_GETPROP:-}" ] || [ "${DL_TESTING:-0}" = 1 ]; then
     until [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 5; done
@@ -291,7 +291,7 @@ while :; do
                                     _dl_pin_last=$_dl_pin_vals
                                     dl_ring_write pin "${_dl_line:0:$DL_WIRE_LINE}" || exit 4
                                 fi;;
-                            *'/Gen5wDisplay('*|*'Gen5wTrace code=cp.'*|*'/Gen5wWireless('*|*'/CarPlayService('*|*'/AAProjection('*|*'/Gen5wPortable('*|*'/Gen5wCore('*)
+                            *'/Gen5wDisplay('*|*'Gen5wTrace code=cp.'*|*'/Gen5wWireless('*|*'/CarPlayService('*|*'/AAProjection('*|*'/Gen5wPortable('*|*'/Gen5wCore('*|*'/HfDeviceBTCMSppApi('*)
                                 dl_ring_write pin "${_dl_line:0:$DL_WIRE_LINE}" || exit 4;;
                         esac
                         dl_ring_write wire "${_dl_line:0:$DL_WIRE_LINE}" || exit 4;;

@@ -49,6 +49,14 @@ public class ApProfilesAaTest {
                 && "aa_conn_ssid".equals(port.enabledProfile.connectivitySsid)
                 && "aa_conn_key_12".equals(port.enabledProfile.connectivityKey),
                 "AA AP must select ConnectivitySSID/ConnectivityPSK");
+        profiles.ensureAa(port, new ApProfiles.Guard() { public void check() {} });
+        check(port.enables == 1, "AA AP that this process started with the Connectivity pair is kept");
+        ApProfiles other = new ApProfiles();
+        Port restored = new Port();
+        restored.apState = ApProfiles.ENABLED; restored.apMode = ApProfiles.CONNECTIVITY;
+        other.ensureAa(restored, new ApProfiles.Guard() { public void check() {} });
+        check(restored.enables == 1 && "aa_conn_ssid".equals(restored.enabledProfile.carplaySsid),
+                "an AP already up in mode 2 with unknown credentials (stock boot restore) is restarted with the Connectivity pair");
         System.out.println("PASS ApProfiles AA runtime");
     }
 }

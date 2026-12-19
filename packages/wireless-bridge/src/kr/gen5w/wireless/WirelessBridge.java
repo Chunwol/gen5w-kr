@@ -48,6 +48,11 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
     final Set<String> aaWireless = new LinkedHashSet<String>();
     /** Bluetooth Device ID vendor per connected phone (76 = Apple, 117 = Samsung). */
     final Map<String, Integer> btVendor = new LinkedHashMap<String, Integer>();
+    /** Connected phones, kept to read the vendor again: on the car (12/19 13:06) the Device ID
+     * record that carries it arrived after ACL/HFP/A2DP, so every connected() read 0. */
+    final Map<String, BluetoothDevice> linkedDevice = new LinkedHashMap<String, BluetoothDevice>();
+    static final long VENDOR_RECHECK_MS = 2000L;
+    private long vendorCheckedAt = -VENDOR_RECHECK_MS;
     /** Wireless AA needs the AP before stock GPM talks to the phone; none of the working
      * references (stock GPM, korea-projection, WirelessAndroidAutoDongle) waits for the
      * phone's SDP record, and the Galaxy S23 never answered ours (car log 2026-12-19). */
@@ -268,7 +273,6 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                 Map<String, String> list = stationList(i);
                 if (num >= 0 || list != null) {
                     aaPresence.stations(list, num, now());
-                    if (relay.aaApActive() && num > 0) aaJoined = true;
                     if (relay.aaApActive()) {
                         log("path=relay event=aa-stations num=" + num + " listed=" + (list == null ? -1 : list.size()));
                         checkAaPhone(0L);
@@ -370,6 +374,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         DriveLog.bridge(2, 1, 0, 0, 0, 0, 0);
         String address = device.getAddress();
         linked.add(address);
+        linkedDevice.put(address, device);
         falseConnectionSince.remove(address.toUpperCase(java.util.Locale.US));
         noteVendor(address, device);
         requestFreshSdp(device);
@@ -387,6 +392,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         appleCarPlay.remove(address);
         aaWireless.remove(address);
         btVendor.remove(address);
+        linkedDevice.remove(address);
         if (address.equalsIgnoreCase(aaGaveUpFor)) aaGaveUpFor = null;
         if (relayCandidate && relay.aaApActive()) endAaSession(address, "bluetooth-disconnected");
         if (relayCandidate) relay.bluetoothLost();
@@ -409,6 +415,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             appleCarPlay.remove(cached);
             aaWireless.remove(cached);
             btVendor.remove(cached);
+            linkedDevice.remove(cached);
             sdpDeferredMusic.remove(cached);
             sdpRefresh.reset(cached);
         }
@@ -588,6 +595,10 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }
         String address = session.candidate();
         if (address == null) return;
+        if (!btVendor.containsKey(address) && now() - vendorCheckedAt >= VENDOR_RECHECK_MS) {
+            vendorCheckedAt = now();
+            noteVendor(address, linkedDevice.get(address));
+        }
         // Same rule as the bootstrap skip, for an SDP answer that came after the bootstrap.
         if (relay.adapterReady() && Boolean.TRUE.equals(appleCarPlay.get(address)) && !cable)
             session.relayTakeover(address);
@@ -671,6 +682,10 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                             relay.stopAa("stock-setting-disabled");
                         return;
                     }
+                    // Any station is not proof: the paired iPhone rejoins the same saved SSID on
+                    // its own (car 12/19 13:06:22). Only stock AA connecting counts as joined.
+                    if (state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO
+                            && (state.active || state.connecting)) aaJoined = true;
                     if (relay.aaApActive() && aaApReadyAt >= 0 && !aaJoined
                             && now() - aaApReadyAt >= AA_JOIN_TIMEOUT_MS
                             && state != null && !state.active && !state.connecting) {
