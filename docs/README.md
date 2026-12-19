@@ -32,6 +32,7 @@
 | [HUD](hud.md) · [iAP2](iap2-fields.md) | 길안내 수신·변환·출력 |
 | [순정 내비와 HUD 우선순위](hud-ownership.md) | 순정 내비 경로 안내와 HUD 출력 상태 제어 |
 | [Bluetooth](bt-wireless-start.md) · [설치 제어부](bridge-install.md) · [DiPO](dipo-control.md) | 무선 시작과 순정 서비스 연결 |
+| [무선 연결 로직](wireless-connection-logic.md) | CarPlay·Android Auto 연결 순서, AP 규칙, 속도 |
 | [오디오](audio.md) | 압축 오디오 형식과 원본 검사 |
 | [통화 버튼](wireless-call-button.md) | CarPlay 핸들 통화 버튼 보완 |
 | [USB Wi-Fi 동글](usb-wifi-experiment.md) | 동글형 드라이버 빌드와 대리 모듈 |
