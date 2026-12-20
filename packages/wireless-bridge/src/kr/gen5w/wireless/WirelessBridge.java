@@ -65,7 +65,9 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
     /** Stock PP WirelessAlertDialogActivity.putInitConnect: answer to the AA first-use popup. */
     static final String AA_FIRST_CONNECTED = "com.android.app.PhoneProjection.AA_FIRST_CONNECTED";
     static final long AA_PHONE_POLL_MS = 5000L;
-    static final long AA_CONNECT_KICK_FIRST_MS = 15000L;
+    // The phone keeps the car's AA RFCOMM link about 38 s while stock waits for our AP
+    // (car 12/20 16:36:05-43), so the first check after the AP is up must come early.
+    static final long AA_CONNECT_KICK_FIRST_MS = 5000L;
     static final long AA_CONNECT_KICK_EVERY_MS = 10000L;
     static final int AA_CONNECT_KICK_TRIES = 12;
     /** Identifies the wireless AA phone on the hotspot (stock GPM accepts it on port 40515). */
@@ -137,6 +139,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }
         refreshWired();
         scan();
+        startedAt = now();
         main.post(tick);
         log("path=stock event=service result=started");
     }
@@ -173,6 +176,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             relay.tick();
             maintainRelay();
             if (relay.aaApActive() && now() - aaPhonePolledAt >= AA_PHONE_POLL_MS) checkAaPhone(0L);
+            logAlive();
             main.postDelayed(this, 1000L);
         }
     };
@@ -373,10 +377,11 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                 || unpaired.contains(device.getAddress().toUpperCase(java.util.Locale.US))) return;
         DriveLog.bridge(2, 1, 0, 0, 0, 0, 0);
         String address = device.getAddress();
-        linked.add(address);
+        boolean fresh = linked.add(address);
         linkedDevice.put(address, device);
         falseConnectionSince.remove(address.toUpperCase(java.util.Locale.US));
         noteVendor(address, device);
+        if (fresh) log("path=stock event=acl result=connected vendor=" + btVendor.get(address));
         requestFreshSdp(device);
         offerCandidate();
     }
@@ -437,6 +442,26 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /** Seconds after start at which the bridge state is written once each. At boot the drive
+     * log reader starts about 24 s after the bridge and catches up on a burst of stock lines;
+     * every boot-time start in 12/19-12/20 is missing its "service started" line, so a boot
+     * test needs a later line that shows whether the bridge was up and what it held. */
+    static final long[] ALIVE_AT_MS = {30000L, 60000L, 90000L};
+    private long startedAt = -1L;
+    private int aliveLogged;
+
+    private void logAlive() {
+        if (startedAt < 0 || aliveLogged >= ALIVE_AT_MS.length || now() - startedAt < ALIVE_AT_MS[aliveLogged]) return;
+        aliveLogged++;
+        String candidate = session.candidate();
+        log("path=stock event=service result=alive after=" + (now() - startedAt)
+                + " relay=" + relayEnabled + " linked=" + linked.size()
+                + " candidate=" + (candidate != null)
+                + " vendor=" + (candidate == null ? "-" : String.valueOf(btVendor.get(candidate)))
+                + " profile=" + session.observedProfileType()
+                + " aa-ap=" + (relay.aaApActive() ? "on" : relay.aaApPending() ? "pending" : "off"));
     }
 
     private boolean repairHintShown;
@@ -630,6 +655,12 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         if (apProgress == ProjectionWifiAccess.ApProgress.READY) relay.apObservedReady();
     }
 
+    /** An Android Auto row that is switched on but has auto-connection off. */
+    static boolean aaAutoOffOnly(StockProjectionSession.Observation state) {
+        return state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO
+                && state.profileState == StockProjectionSession.ProfileState.AUTO_CONNECT_DISABLED;
+    }
+
     private boolean androidAutoCandidate(String address) {
         return !cable && !shuttingDown && address != null && address.equals(session.candidate())
                 && (session.observedProfileType() == PhoneProjectionAccess.TYPE_ANDROID_AUTO
@@ -695,7 +726,12 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                     }
                     // The stock settings say this phone must not connect wirelessly
                     // (or not automatically): never start, and stop a running attempt.
-                    if (StockProjectionSession.userDisabled(state)) {
+                    // Android Auto: only the device OFF switch stops us. Stock itself goes on with
+                    // AUTO_CONNECTION=false for the phone whose Bluetooth just connected (PP
+                    // WirelessPhoneProjectionService.connectivityConnectPP, di() check) and a new AA
+                    // row reads Auto=false while the first-use popup is up (car 12/20 16:33:35); our
+                    // AP is only the precondition stock checks, so stock still makes the decision.
+                    if (StockProjectionSession.userDisabled(state) && !aaAutoOffOnly(state)) {
                         if (relay.active()) relay.cancel(BtRelaySession.CancelReason.REQUESTED);
                         if (state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO)
                             relay.stopAa("stock-setting-disabled");
@@ -1024,6 +1060,15 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }
         log("path=relay event=aa-first-connected result=accepted");
         if (aaApReadyAt >= 0) aaApReadyAt = now(); // the phone joins after the popup answer
+        // Stock starts the wireless AA connection on this answer only while the AP is on in
+        // mode 2 (PP wireless/service/h: f.b(ctx,"CONNECTIVITY") = isWifiApEnabled && mode 2).
+        // Car 12/20 16:33:36-40: our AP was off at the answer and nothing followed. The user
+        // just chose to use AA: bring the AP back for this phone, then ask stock to connect.
+        if (address.equalsIgnoreCase(aaGaveUpFor)) aaGaveUpFor = null;
+        if (!relay.aaApActive()) {
+            log("path=relay event=aa-ap result=rearm reason=first-connected");
+            relay.ensureAa(candidate, session.generation());
+        }
         sendAaConnect(address, 4000L, "first-connected");
     }
 
@@ -1046,7 +1091,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                     } catch (RuntimeException ignored) { }
                     StockProjectionSession.Observation state = inspectOem(address);
                     final boolean ready = profile != null && profile.type == PhoneProjectionAccess.TYPE_ANDROID_AUTO
-                            && profile.initPopup && state != null && !state.active && !state.connecting && !state.otherActive;
+                            && profile.enabled && profile.initPopup && state != null && !state.active && !state.connecting && !state.otherActive;
                     main.post(new Runnable() { public void run() {
                         if (generation != aaKickGeneration) return;
                         if (ready) sendAaConnect(address, 0L, "stalled");
@@ -1057,13 +1102,28 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
         }}, delayMs);
     }
 
+    static final long AA_CONNECT_AP_WAIT_MS = 1000L;
+    static final int AA_CONNECT_AP_WAIT_TRIES = 15;
+
     private void sendAaConnect(final String address, long delayMs, final String why) {
         if (address.equalsIgnoreCase(aaConnectSentFor)) return;
         aaConnectSentFor = address;
+        sendAaConnectWhenApUp(address, delayMs, why, AA_CONNECT_AP_WAIT_TRIES);
+    }
+
+    /** Stock needs the AP on when it connects; an AP still starting is waited for, bounded. */
+    private void sendAaConnectWhenApUp(final String address, long delayMs, final String why, final int triesLeft) {
         main.postDelayed(new Runnable() { public void run() {
             String candidate = session.candidate();
-            if (shuttingDown || cable || candidate == null || !candidate.equalsIgnoreCase(address)
-                    || !relay.aaApActive()) {
+            if (shuttingDown || cable || candidate == null || !candidate.equalsIgnoreCase(address)) {
+                log("path=relay event=aa-connect why=" + why + " result=skipped");
+                return;
+            }
+            if (!relay.aaApActive()) {
+                if (triesLeft > 0 && relay.aaApPending()) {
+                    sendAaConnectWhenApUp(address, AA_CONNECT_AP_WAIT_MS, why, triesLeft - 1);
+                    return;
+                }
                 log("path=relay event=aa-connect why=" + why + " result=skipped");
                 return;
             }

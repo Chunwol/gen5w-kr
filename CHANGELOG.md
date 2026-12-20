@@ -2,6 +2,14 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.171
+
+- 무선 Android Auto 첫 연결이 확인 창에서 멈추던 문제: 12/20 16:33:35 차·폰 블루투스 재등록 뒤 S23이 처음으로 차의 AA RFCOMM에 들어왔고 `WifiVersionResponse STATUS_SUCCESS`까지 갔습니다. 순정은 새 AA 기기 행을 `Auto[false]`로 만든 채 첫 사용 확인 창을 띄우는데, 앱은 이를 "사용자가 자동 연결을 끔"으로 보고 16:33:36.5에 AA 와이파이를 껐습니다. 16:33:40에 '사용'을 눌렀지만 순정은 그 순간 AP가 모드 2로 켜져 있어야만 연결을 시작해서(`wireless/service/h`, `f.b(ctx,"CONNECTIVITY")` = `isWifiApEnabled` && 모드 2) 아무 일도 없었습니다.
+  - AA는 기기 사용 스위치(OnOff)가 꺼졌을 때만 멈춥니다. 자동 연결 꺼짐만으로는 멈추지 않습니다. 순정도 방금 블루투스로 붙은 폰이면 `AUTO_CONNECTION = false`여도 진행합니다(`connectivityConnectPP`). CarPlay 판단은 그대로입니다.
+  - 확인 창에서 '사용'을 받으면 AA 와이파이가 꺼져 있으면 다시 켜고, 켜질 때까지(최대 15초) 기다린 뒤 순정 연결 요청을 보냅니다. 로그 `aa-ap result=rearm reason=first-connected`.
+  - 연결이 멈췄을 때 보내는 순정 연결 요청의 첫 확인을 AP 준비 15초 뒤에서 5초 뒤로 당겼습니다. 재부팅 뒤(16:36:05) 폰은 RFCOMM을 38초 유지하다 끊었고, 순정은 그때 AP가 없어(`APMode.UNKNOWN`) 멈췄습니다. 기기 사용이 꺼진 행에는 보내지 않습니다.
+- 부팅 직후 앱 로그가 비던 문제: 12/19~12/20의 부팅 시작마다 `service result=started` 줄이 없습니다(주행 로그는 부팅 약 24초 뒤 시작). 시작 30·60·90초 뒤 상태 한 줄(`service result=alive`, 블루투스 연결 수·후보·vendor·프로필·AA AP)과 블루투스 연결마다 `event=acl result=connected vendor=`를 남깁니다(주소 없음).
+
 ## 0.3.170
 
 - 0.3.169에서도 무선 Android Auto용 와이파이가 켜지지 않던 문제: 12/19 13:06 로그에서 Galaxy S23이 연결됐지만 `path=stock event=vendor` 줄이 한 번도 없었습니다. 블루투스 vendor 값(Device ID 기록)은 ACL·HFP·A2DP 연결보다 늦게 오는데(순정 BTCM은 13:06:13에 vendor 117을 읽음), 앱은 연결 순간(13:06:05~10)에만 읽어 0을 받았고 다시 읽지 않았습니다. 이제 후보 폰의 vendor를 모를 때 2초마다 다시 읽습니다(`VENDOR_RECHECK_MS`).

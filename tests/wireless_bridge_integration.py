@@ -31,7 +31,7 @@ final class V039RelayCoordinator {
  void start(String a){starts++;owner++;aaActive=false;} long generation(){return owner;} void candidateLost(){owner++;losses++;running=false;aaActive=false;} void handoverRequested(){}
  boolean owned; int kept,retries; boolean hasCandidate(String a){return owned;} boolean carPlayOwned(){return owned;} void bluetoothLost(){if(owned){kept++;return;}candidateLost();} void retryNow(){retries++;}
  void handoverConnected(){} void handoverDisconnected(){} void handoverDisconnected(long t){} void apObservedReady(){}
- void ensureAa(String a,long g){aaEnsures++;aaActive=true;lastAaAddr=a;lastAaGen=g;} void stopAa(String r){aaStops++;aaActive=false;lastAaStopReason=r;} boolean aaApActive(){return aaActive;}
+ void ensureAa(String a,long g){aaEnsures++;aaActive=true;lastAaAddr=a;lastAaGen=g;} void stopAa(String r){aaStops++;aaActive=false;lastAaStopReason=r;} boolean aaApActive(){return aaActive;} boolean aaApPending(){return false;}
  void credentialsReady(){} void projectionActive(){} void close(){}
  void cancel(BtRelaySession.CancelReason r){cancels++;} boolean active(){return running;} static boolean adapterOk=true; boolean adapterReady(){return adapterOk;}
 }''',
@@ -454,8 +454,10 @@ public class WirelessBridgeIntegrationTest {
           check(c.broadcasts==sent+1,"connect action is not repeated in one AP session");
           c.bridge.relayEvent("aa-ap","decision=stop reason=test");
           c.bridge.relay.aaActive=false;
+          int ensures=c.bridge.relay.aaEnsures;
           c.bridge.aaFirstConnected(true,"phone");settle(c);
-          check(c.broadcasts==sent+1,"no connect action without our AA AP");
+          check(c.bridge.relay.aaEnsures==ensures+1&&c.bridge.relay.aaActive,"accepted popup with our AP off brings the AA AP back");
+          check(c.broadcasts==sent+2,"then the stock connect action is sent with the AP on");
         }finally{android.os.Handler.runDelayed=false;}
       }finally{c.bridge.shutdown();}
     }
@@ -495,6 +497,20 @@ public class WirelessBridgeIntegrationTest {
         check(!c.bridge.nonAppleVendor("phone"),"vendor forgotten on disconnect");
       }finally{android.os.SystemClock.nowMs=10L;c.bridge.shutdown();}
     }
+    static void aaAutoConnectionOffKeepsApButDeviceOffStopsIt()throws Exception{
+      java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay");maintain.setAccessible(true);
+      TestContext c=new TestContext();try{
+        c.manager.saved=true;c.manager.idle=true;c.manager.noAuto=true;c.manager.profileType=PhoneProjectionAccess.TYPE_ANDROID_AUTO;
+        c.bridge.enableRelay();
+        c.bridge.session.candidate("phone",0);c.bridge.session.tick(0);settle(c);
+        maintain.invoke(c.bridge);settle(c);maintain.invoke(c.bridge);settle(c);
+        check(c.bridge.relay.aaEnsures>=1&&c.bridge.relay.aaActive,"AA row with auto-connection off (new row during the first-use popup) still gets the AP");
+        check(!"stock-setting-disabled".equals(c.bridge.relay.lastAaStopReason),"auto-connection off alone never stops the AA AP");
+        c.manager.off=true;
+        maintain.invoke(c.bridge);settle(c);
+        check(!c.bridge.relay.aaActive&&"stock-setting-disabled".equals(c.bridge.relay.lastAaStopReason),"AA device switched off stops the AP");
+      }finally{c.bridge.shutdown();}
+    }
     static void lateVendorStartsAaApWithoutNewBluetoothEvent()throws Exception{
       java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay");maintain.setAccessible(true);
       TestContext c=new TestContext();try{
@@ -514,7 +530,7 @@ public class WirelessBridgeIntegrationTest {
         check(c.bridge.relay.aaEnsures>=1&&"phone".equals(c.bridge.relay.lastAaAddr),"late vendor starts the AA AP without a new Bluetooth event");
       }finally{android.os.SystemClock.nowMs=10L;c.bridge.shutdown();}
     }
-    public static void main(String[] args)throws Exception{lateVendorStartsAaApWithoutNewBluetoothEvent();nonAppleVendorStartsAaApWithoutSdpAndStopsWhenUnused();unregisteredAndroidPhoneWithAaServiceStartsAp();androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
+    public static void main(String[] args)throws Exception{aaAutoConnectionOffKeepsApButDeviceOffStopsIt();lateVendorStartsAaApWithoutNewBluetoothEvent();nonAppleVendorStartsAaApWithoutSdpAndStopsWhenUnused();unregisteredAndroidPhoneWithAaServiceStartsAp();androidAutoApStartsAndStopsAtBoundaries();unpairClearsCachesAndEndsOwnedWifi();stockOffSettingBlocksAndStopsRelay();failedRelayReadNeverSticks();relayNoticesRequireSystemSender();ownershipChangesCancelAtEveryBoundary();idleOwnershipAllowsOneBootstrap();apGuardFailureSendsNoOemAction();interfaceDiagnosticsNeverBlockBootstrap();missingProfileFallsBackOnlyForFreshAppleSdp();relayReadySkipsStockBootstrap();relayAdmissionRechecksOwnershipAndGeneration();scanCandidateGenerationResetsRelay();runningWifiSessionSurvivesBluetoothSideLoss();wifiSettingsAreNeverReadOnTheMainThread();lateAppleSdpEndsStockProfileWait();scanDisconnectResetsSdpAndMusicDefersSdp();acceptFreshSdpPreservesAppleVendorAndRetriesEmptyUnknown();adapterReadyTriggersMaintainRelayImmediately();retryCarPlayBroadcastClearsBackoffAndStarts();System.out.println("PASS production WirelessBridge ownership integration");}
 }
 """
 with tempfile.TemporaryDirectory(prefix='gen5w-wireless-bridge-') as tmp:
