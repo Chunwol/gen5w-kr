@@ -73,13 +73,14 @@ public final class ApBroker {
             IWifiManager wifi = IWifiManager.Stub.asInterface(ServiceManager.getService("wifi"));
             if (wifi == null) throw new IOException("wifi unavailable");
             AndroidWifiAp port = new AndroidWifiAp(wifi, profiles, guard);
-            if (operation == 'E') profiles.ensure(port, guard);
-            else profiles.stop(port, guard);
+            if (operation == 'E') { AaFirewall.requestClose(); profiles.ensure(port, guard); }
+            else if (operation == 'A') { profiles.ensureAa(port, guard); AaFirewall.requestOpen(); }
+            else { profiles.stop(port, guard); AaFirewall.requestClose(); }
             guard.check();
             client.getOutputStream().write('O');
             client.getOutputStream().flush();
         } catch (Exception e) {
-            kr.gen5w.diag.SafeDiagnostic.failure(operation == 'E' ? "ap.broker.ensure" : "ap.broker.stop",e);
+            kr.gen5w.diag.SafeDiagnostic.failure(operation == 'E' || operation == 'A' ? "ap.broker.ensure" : "ap.broker.stop",e);
             Log.e("gen5w-wireless", "AP broker failure: " + e.getClass().getName());
             try { client.getOutputStream().write('F'); } catch (IOException ignoredAgain) { }
         } finally { try { client.close(); } catch (IOException ignored) { } }

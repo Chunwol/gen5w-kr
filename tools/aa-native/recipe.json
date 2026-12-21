@@ -1,0 +1,58 @@
+{
+  "id": "aa-modern-v039-1",
+  "original_sha256": "eff8c509b0534950b5e7eeac9e4505e3ab92eb5e4cace27371c254281baa2840",
+  "patched_sha256": "3091fff5beef727e9f868d37a554aeeb9430a67d937389fdce9f70533bdfe612",
+  "original_size": 1837108,
+  "output_size": 1852908,
+  "segment": 1851392,
+  "payload_address": 1852416,
+  "symbols": {
+    "_DYNAMIC": 1852908,
+    "aa_media_route": 1852808,
+    "aa_route": 1852500,
+    "aa_status": 1852826,
+    "continuation": 1852452,
+    "emit": 1852536,
+    "media_continuation": 1852492,
+    "media_route_entry": 1852456,
+    "route_entry": 1852416,
+    "status_entry": 1852496
+  },
+  "patches": [
+    {
+      "offset": 727598,
+      "length": 1,
+      "sha256": "67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6"
+    },
+    {
+      "offset": 747544,
+      "length": 4,
+      "sha256": "8c19784bb1d429e00431a66a86d52f9dde93f7232d3b14f32ca9e38fa010fca9"
+    },
+    {
+      "offset": 742188,
+      "length": 4,
+      "sha256": "f4046792f8b412f4c37f31490acd522f90af7e83dda6315a8a778d237b60149b"
+    },
+    {
+      "offset": 1481176,
+      "length": 4,
+      "sha256": "194da7e28b169e39d55c1eb6af50ecd4c6f3611b6f38ecaa9b9ba0b0e82837f1"
+    },
+    {
+      "offset": 28,
+      "length": 4,
+      "sha256": "73797a9a5202701234b5308211dd395b5a69292a4237dbd659d7c5be4cde536e"
+    },
+    {
+      "offset": 44,
+      "length": 2,
+      "sha256": "a2c4aed1cf757cd9a509734a267ffc7b1166b55f4c8f9c3e3550c56e743328fc"
+    },
+    {
+      "offset": 1852416,
+      "length": 492,
+      "sha256": "f6a18125cd3fd0841344b20990c802aafadaefa923e66b213d2290c7fb2e359d"
+    }
+  ]
+}

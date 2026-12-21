@@ -19,6 +19,18 @@ public final class GuidanceParserTest {
             number(3, 23), text(4, "동탄IC"), number(5, 150), number(8, 0), number(9, 0), number(11, 90)));
         check("stock maneuver field ids", m != null && m.component == 1 && m.index == 7 && m.type == 23
             && m.drivingSide == 0 && m.exitAngle == 90 && m.distanceMeters == 150 && "동탄IC".equals(m.afterRoad));
+        Item angles = new Item(); angles.id = 10; angles.ints = new int[]{0, 90, 65446};
+        m = GuidanceParser.maneuver(fields(number(0, 1), number(1, 7), number(3, 1), angles, number(11, 270), number(12, 99)));
+        check("junction geometry survives iAP2 ID 10 and ID 11", m != null && m.hasJunctionElementAngles
+            && m.junctionElementAngles.length == 3 && m.junctionElementAngles[1] == 90
+            && m.junctionElementAngles[2] == -90 && m.exitAngle == 270);
+        Maneuver delta = GuidanceParser.maneuver(fields(number(0, 1), number(1, 7), number(5, 350)), m);
+        check("delta maneuver preserves iAP2 junction angles and exit angle", delta != null
+            && delta.hasJunctionElementAngles && delta.junctionElementAngles.length == 3
+            && delta.junctionElementAngles[2] == -90 && delta.exitAngle == 270 && delta.distanceMeters == 350);
+        Maneuver onlyId12 = GuidanceParser.maneuver(fields(number(0, 1), number(1, 8), number(3, 1), number(12, 55)));
+        check("iAP2 ID 12 LinkedLaneGuidanceInformation is not parsed as junction angles",
+            onlyId12 != null && !onlyId12.hasJunctionElementAngles && onlyId12.exitAngle == Maneuver.UNKNOWN_ANGLE);
         check("maneuver requires type", GuidanceParser.maneuver(fields(number(0, 1), number(1, 0))) == null);
         check("maneuver requires component", GuidanceParser.maneuver(fields(number(1, 0), number(3, 1))) == null);
         check("maneuver rejects duplicate ids", GuidanceParser.maneuver(fields(number(0, 1), number(1, 0), number(3, 1), number(3, 2))) == null);
@@ -80,6 +92,36 @@ public final class GuidanceParserTest {
         gap.groups.add(fields(number(0,0),number(1,1),number(2,0)));
         gap.groups.add(fields(number(0,2),number(1,1),number(2,90)));
         check("lane index gaps rejected", GuidanceParser.lanes(fields(number(0,1),number(1,7),gap)) == null);
+        // Wire regression (Tmap/Kakao mask=0x1ff): omitted JunctionType defaults to 0 so type=3 maps to 0x41.
+        Maneuver noJunc = GuidanceParser.maneuver(fields(number(0, 5), number(1, 3), text(2, "직진"),
+            number(3, 3), text(4, "정왕역"), number(5, 250), number(8, 0)));
+        check("omitted junctionType defaults to 0 and maps straight icon",
+            noJunc != null && noJunc.junctionType == 0 && kr.gen5w.hud.ClusterIcon.of(noJunc) == 0x41);
+        Maneuver roundabout = GuidanceParser.maneuver(fields(number(0, 5), number(1, 4),
+            number(3, 6), number(8, 0), number(9, 1), number(11, 90)));
+        check("explicit junctionType=1 retains roundabout icon",
+            roundabout != null && roundabout.junctionType == 1 && kr.gen5w.hud.ClusterIcon.of(roundabout) == 0x63);
+        Maneuver negJunc = new Maneuver();
+        negJunc.type = 3; negJunc.drivingSide = 0; negJunc.junctionType = -1; negJunc.exitAngle = Maneuver.UNKNOWN_ANGLE;
+        check("ClusterIcon normalizes negative junctionType to 0", kr.gen5w.hud.ClusterIcon.of(negJunc) == 0x41);
+        check("isActiveData rejects idle state=0 status",
+            !GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 0), text(19, "TMAP"))));
+        check("isActiveData accepts active guidance, locating, rerouting, and current indices",
+            GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 1)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 4)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 5)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(1, 6)))
+            && GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(0, 1), number(13, 0)))
+            && !GuidanceParser.isActiveData(GuidanceParser.MANEUVER, fields(number(0, 1)))
+            && !GuidanceParser.isActiveData(GuidanceParser.LANES, fields(number(0, 1)))
+            && !GuidanceParser.isActiveData(GuidanceParser.STATUS, null)
+            && !GuidanceParser.isActiveData(GuidanceParser.STATUS, fields(number(1, 1))));
+        Item emptyLanes = new Item(); emptyLanes.id = 2;
+        check("valid empty lane removal does not confirm route recovery",
+            GuidanceParser.lanes(fields(number(0,1),number(1,0),emptyLanes)) != null
+            && !GuidanceParser.isActiveData(GuidanceParser.LANES, fields(number(0,1),number(1,0),emptyLanes)));
+        check("complete maneuver confirms route data", GuidanceParser.isActiveData(GuidanceParser.MANEUVER,
+            fields(number(0,1),number(1,0),number(3,3))));
         System.out.println("guidance parser: " + passed + " passed");
     }
     static boolean allClear(int... states) {

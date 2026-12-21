@@ -89,4 +89,36 @@ check 'kernel permission failure is distinct from no kernel messages' grep -q 'o
 check 'acquisition stderr secrets are not exported' eval '! grep -q secret-diag "$W/usb/GEN5W-REPORT/DIAG-3.txt"'
 echo 0 > "$W/props/sys.boot_completed"
 check 'refuses before boot completes' eval '! run && test ! -e "$W/usb/GEN5W-REPORT/DIAG-4.txt"'
+# Saved Android log on /data (logring) is copied whole and unfiltered, oldest first.
+mkdir -p "$W/data/nemesis/gen5wkr.logs"
+echo 'older-ap-start' > "$W/data/nemesis/gen5wkr.logs/logcat.txt.4"
+echo 'middle-line' > "$W/data/nemesis/gen5wkr.logs/logcat.txt.1"
+echo 'old-wireless' > "$W/data/nemesis/gen5wkr.logs/wireless.txt.1"
+echo 'new-wireless' > "$W/data/nemesis/gen5wkr.logs/wireless.txt"
+printf 'newer-ap-start
+SSID=home-ap aa:bb:cc:dd:ee:ff
+Unrelated noise-line
+' > "$W/data/nemesis/gen5wkr.logs/logcat.txt"
+echo 1 > "$W/props/sys.boot_completed"
+# A kernel log larger than the report's 60 KB rotation size.
+printf '#!/bin/sh
+i=0; while [ $i -lt 2500 ]; do echo "<6>[ $i.000000] kernel line padding padding padding padding"; i=$((i+1)); done
+' > "$W/bin/dmesg"
+run
+check 'saved Android log copied whole to its own file' eval 'printf "older-ap-start
+middle-line
+newer-ap-start
+SSID=home-ap aa:bb:cc:dd:ee:ff
+Unrelated noise-line
+" | cmp -s - "$W/usb/GEN5W-REPORT/LOGCAT-4.txt"'
+check 'wireless log copied to its own file, oldest first' eval 'printf "old-wireless
+new-wireless
+" | cmp -s - "$W/usb/GEN5W-REPORT/WIRELESS-4.txt"'
+check 'diagnosis points to the saved log file' grep -q 'LOGCAT-4.txt' "$W/usb/GEN5W-REPORT/DIAG-4.txt"
+check 'kernel log is saved whole in its own file' eval 'grep -q "copied whole to GEN5W-REPORT/KERNEL-4.txt" "$W/usb/GEN5W-REPORT/DIAG-4.txt" && test -s "$W/usb/GEN5W-REPORT/KERNEL-4.txt"'
+check 'a large kernel log keeps the report start' eval 'grep -qx 0123abcd "$W/usb/GEN5W-REPORT/DIAG-4.txt" && test ! -e "$W/usb/GEN5W-REPORT/DIAG-4.txt.1"'
+check 'saved log is not dumped into the diagnosis text' eval '! grep -q older-ap-start "$W/usb/GEN5W-REPORT/DIAG-4.txt"'
+rm -rf "$W/data/nemesis/gen5wkr.logs"
+run
+check 'no saved log: no empty log file' eval 'test ! -e "$W/usb/GEN5W-REPORT/LOGCAT-5.txt" && test ! -e "$W/usb/GEN5W-REPORT/WIRELESS-5.txt"'
 done_tests diag

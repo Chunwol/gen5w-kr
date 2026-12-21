@@ -15,11 +15,31 @@ public final class StatusModelTest {
     public static void main(String[] args) {
         List<String> alive = l("ts=1000", "host=alive", "relay=on", "backend=builtin", "version=0.3.46", "apguard=on", "wired=no");
         StatusModel ok = StatusModel.parse(alive, l("bridge|WAIT bridge: wired-only mode is set"), 1010);
+        check("legacy screen keeps legacy lifecycle", !ok.portable() && !ok.portableRemovalDone());
+        check("portable done survives activity token loss", StatusModel.parse(l("portable_enabled=0", "removed=42:done"), null, 1000).portableRemovalDone());
+        check("rearmed install ignores previous done", !StatusModel.parse(l("portable_enabled=1", "removed=42:done"), null, 1000).portableRemovalDone());
+        same("rearmed screen drops old completion", "0:none", StatusModel.parse(l("portable_enabled=1", "removed=42:done"), null, 1000).removedState());
+        check("portable failed is not done", !StatusModel.parse(l("portable_enabled=0", "removed=42:failed"), null, 1000).portableRemovalDone());
+        check("unknown installation is not portable", !StatusModel.parse(l("portable_enabled=unknown"), null, 1000).portable());
         check("readable", ok.readable());
         check("fresh", !ok.stale());
         same("host", "alive", ok.host());
         same("relay", "on", ok.relay());
         same("backend", "builtin", ok.backend());
+        same("built-in type", "내장 Wi-Fi", ok.wifiTypeText());
+        same("built-in needs no dongle", "해당 없음 (이 차는 내장 Wi-Fi)", ok.dongleText());
+        StatusModel noWifi = StatusModel.parse(l("backend=none", "wifi_why=none"), null, 1000);
+        same("no Wi-Fi is not called unknown", "없음 (무선 사용 불가)", noWifi.wifiTypeText());
+        same("no Wi-Fi is not called built-in", "지원 동글 없음. 5GHz 동글을 꽂고 다시 설치하세요", noWifi.dongleText());
+        same("2.4 GHz-only install says why", "2.4GHz 전용 동글. 5GHz 동글로 다시 설치하세요",
+                StatusModel.parse(l("backend=none", "wifi_why=2g-only"), null, 1000).dongleText());
+        same("unknown backend stays unknown", "확인 못 함", StatusModel.parse(l("backend=x"), null, 1000).dongleText());
+        same("dongle connected", "연결됨", StatusModel.parse(l("backend=dongle", "dongle=ready"), null, 1000).dongleText());
+        same("dongle waiting", "5GHz 지원 동글을 꽂아 주세요", StatusModel.parse(l("backend=dongle", "dongle=waiting"), null, 1000).dongleText());
+        same("dongle failed", "드라이버 실패. 동글을 뽑았다 다시 꽂으세요", StatusModel.parse(l("backend=dongle", "dongle=failed"), null, 1000).dongleText());
+        same("dongle blocked", "재시작 보호로 멈춤. 동글을 뽑았다 다시 꽂으세요", StatusModel.parse(l("backend=dongle", "dongle=blocked"), null, 1000).dongleText());
+        same("dongle 2.4 GHz", "2.4GHz 전용 동글. 5GHz 동글을 꽂아 주세요", StatusModel.parse(l("backend=dongle", "dongle=2g"), null, 1000).dongleText());
+        same("edition without a dongle state", "동글 방식으로 설치됨 (설치 때 정함)", StatusModel.parse(l("backend=dongle", "dongle=bad"), null, 1000).dongleText());
         same("wlan unknown without the key", "unknown", ok.wlan());
         same("wlan present", "present", StatusModel.parse(l("ts=1000", "wlan=present"), null, 1010).wlan());
         same("wlan missing", "missing", StatusModel.parse(l("ts=1000", "wlan=missing"), null, 1010).wlan());
@@ -73,6 +93,21 @@ public final class StatusModelTest {
         check("adb switch missing is unknown", StatusModel.parse(java.util.Arrays.asList("ts=10"), null, 12).switchAdb().equals("unknown"));
         check("removed state is read", StatusModel.parse(java.util.Arrays.asList("ts=10", "removed=5:failed:gen5w.kr.audio"), null, 12).removedState().equals("5:failed:gen5w.kr.audio"));
         check("missing removed state is none", StatusModel.parse(java.util.Arrays.asList("ts=10"), null, 12).removedState().equals("0:none"));
+        check("pp result default is 0:none", StatusModel.parse(java.util.Arrays.asList("ts=10"), null, 12).projectionResult().equals("0:none"));
+        check("pp result ok parsed", StatusModel.parse(java.util.Arrays.asList("ts=10", "pp_result=42:ok"), null, 12).projectionResult().equals("42:ok"));
+        check("pp result failed parsed", StatusModel.parse(java.util.Arrays.asList("ts=10", "pp_result=42:failed"), null, 12).projectionResult().equals("42:failed"));
+        check("pp result working parsed", StatusModel.parse(java.util.Arrays.asList("ts=10", "pp_result=42:working"), null, 12).projectionResult().equals("42:working"));
+        StatusModel ext = StatusModel.parse(java.util.Arrays.asList(
+                "ts=10", "sw_cp_consent=off", "sw_cp_autolaunch=on", "sw_cp_display=off", "sw_drivelog=on", "sw_star_key=on"), null, 12);
+        check("extended portable flags parsed", ext.switchCpConsent().equals("off")
+                && ext.switchCpAutolaunch().equals("on")
+                && ext.switchCpDisplay().equals("off")
+                && ext.switchDrivelog().equals("on")
+                && ext.switchStarKey().equals("on"));
+        check("missing extended flags default unknown", StatusModel.parse(java.util.Arrays.asList("ts=10"), null, 12)
+                .switchCpConsent().equals("unknown")
+                && StatusModel.parse(java.util.Arrays.asList("ts=10"), null, 12).switchStarKey().equals("unknown"));
+        check("star_key is a valid flag request key", kr.gen5w.ui.SwitchRequest.validFlagKey("star_key"));
         if (failures != 0) { System.out.println("== StatusModel: " + failures + " failed"); System.exit(1); }
         System.out.println("== StatusModel: all passed");
     }

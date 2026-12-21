@@ -1,4 +1,8 @@
 #!/system/bin/sh
+# Background work yields the CPU to Android (zygote, system_server, stock apps);
+# children inherit it. VM 2026-11-21: polling at normal priority starved a stock
+# provider until the system_server watchdog reset the unit.
+renice 10 $$ >/dev/null 2>&1
 HOLD_SCRIPT=${0%/*}/install-hold.sh
 . "$HOLD_SCRIPT"
 install_hold && exit 0
@@ -23,6 +27,36 @@ AM=${TIMER_TEST_AM:-am}
 GETPROP=${TIMER_TEST_GETPROP:-getprop}
 RUN=$PKG/run
 GEN=$RUN/generation
+# Production does nothing until boot completes: the SystemUI hash check and a
+# logcat reader during boot compete with zygote and system_server. Without -T a
+# later reader still replays the whole buffer, so no consent line is missed.
+# Tests drive boot state themselves.
+if [ -z "${TIMER_TEST_GETPROP:-}" ]; then
+    # Wait on persistent-start's boot-ready marker (0 forks during boot, 1 s granularity),
+    # falling back to getprop every 30 s, then let 1-vCPU load settle before logcat/md5.
+    gen5w_bid= gen5w_m= gen5w_elapsed=0 gen5w_n=0 gen5w_line= gen5w_l1= gen5w_rest= gen5w_waited=0
+    IFS= read -r gen5w_bid < /proc/sys/kernel/random/boot_id 2>/dev/null || gen5w_bid=
+    while :; do
+        gen5w_m=
+        [ -r /data/nemesis/gen5wkr.boot-ready ] && [ ! -L /data/nemesis/gen5wkr.boot-ready ] && IFS= read -r gen5w_m < /data/nemesis/gen5wkr.boot-ready 2>/dev/null || gen5w_m=
+        [ -n "$gen5w_bid" ] && [ "$gen5w_m" = "$gen5w_bid" ] && break
+        if [ "$gen5w_elapsed" -gt 0 ] && [ $((gen5w_elapsed % 30)) = 0 ]; then
+            [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ] && break
+        fi
+        sleep 1; gen5w_elapsed=$((gen5w_elapsed + 1))
+    done
+    while IFS= read -r gen5w_line; do case "$gen5w_line" in processor*) gen5w_n=$((gen5w_n+1));; esac; done < /proc/cpuinfo 2>/dev/null
+    [ "$gen5w_n" -gt 0 ] || gen5w_n=1
+    while [ "$gen5w_waited" -lt 600 ]; do
+        IFS=' ' read -r gen5w_l1 gen5w_rest < /proc/loadavg 2>/dev/null || break
+        gen5w_l1=${gen5w_l1%%.*}
+        case "$gen5w_l1" in ''|*[!0-9]*) break;; esac
+        [ "$gen5w_l1" -ge $((gen5w_n * 2)) ] || break
+        sleep 5; gen5w_waited=$((gen5w_waited + 5))
+    done
+    [ "$gen5w_waited" = 0 ] || sleep 15
+    unset gen5w_bid gen5w_m gen5w_elapsed gen5w_n gen5w_line gen5w_l1 gen5w_rest gen5w_waited
+fi
 stock_systemui || { log 'timer: SystemUI.odex is not a recognised stock file; stock 10 second timer kept'; exit 0; }
 [ ! -L "$RUN" ] || exit 1
 mkdir -p "$RUN" || exit 1
@@ -77,7 +111,10 @@ reject_reason() {
 booted() { [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; }
 send_close() {
     local output rc
-    output=$(err_run timer runtime close-consent "$AM" broadcast -a com.hkmc.intent.action.CLOSE_CONSENTSCREEN_FORCE)
+    # am broadcast is ordered (it waits for the result). On the background
+    # queue it waited 31 s behind the ordered BOOT_COMPLETED dispatch (car
+    # 2026-11-21), so send it on the foreground queue: FLAG_RECEIVER_FOREGROUND.
+    output=$(err_run timer runtime close-consent "$AM" broadcast -f 268435456 -a com.hkmc.intent.action.CLOSE_CONSENTSCREEN_FORCE)
     rc=$?
     case "$output" in
         *'Broadcast completed'*) log 'timer: close broadcast command completed';;

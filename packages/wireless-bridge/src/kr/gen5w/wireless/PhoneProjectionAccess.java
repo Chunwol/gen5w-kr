@@ -32,12 +32,23 @@ public final class PhoneProjectionAccess {
         public final int type;
         public final boolean enabled;
         public final boolean autoConnect;
+        /** WLD init_popup: the user accepted stock's first-use popup (false if unknown). */
+        public final boolean initPopup;
+        /** WLD device_serial, or null. */
+        public final String serial;
 
         public Profile(String address, int type, boolean enabled, boolean autoConnect) {
+            this(address, type, enabled, autoConnect, false, null);
+        }
+
+        public Profile(String address, int type, boolean enabled, boolean autoConnect,
+                boolean initPopup, String serial) {
             this.address = address;
             this.type = type;
             this.enabled = enabled;
             this.autoConnect = autoConnect;
+            this.initPopup = initPopup;
+            this.serial = serial;
         }
     }
 
@@ -150,8 +161,18 @@ public final class PhoneProjectionAccess {
             Object auto = info.getClass().getMethod("getWLDAutoConnection").invoke(info);
             if (!(storedAddress instanceof String) || !(type instanceof Integer) ||
                     !(enabled instanceof Boolean) || !(auto instanceof Boolean)) return null;
+            boolean initPopup = false;
+            String serial = null;
+            try {
+                Object popup = info.getClass().getMethod("getWLDInitPopup").invoke(info);
+                initPopup = Boolean.TRUE.equals(popup);
+                Object serialValue = info.getClass().getMethod("getWLDevSerialNum").invoke(info);
+                if (serialValue instanceof String) serial = (String) serialValue;
+            } catch (ReflectiveOperationException optional) {
+                // Optional fields: the four required ones above are still valid.
+            }
             return new Profile((String) storedAddress, ((Integer) type).intValue(),
-                    ((Boolean) enabled).booleanValue(), ((Boolean) auto).booleanValue());
+                    ((Boolean) enabled).booleanValue(), ((Boolean) auto).booleanValue(), initPopup, serial);
         } catch (InvocationTargetException e) {
             Throwable root = cause(e);
             if (root instanceof SecurityException) throw (SecurityException) root;
@@ -273,6 +294,42 @@ public final class PhoneProjectionAccess {
             return StockProjectionSession.BootstrapResult.SECURITY;
         } catch (RuntimeException e) {
             return StockProjectionSession.BootstrapResult.INVOCATION;
+        }
+    }
+
+    /**
+     * Ends the running wireless Android Auto session the way stock PhoneProjection does
+     * (WirelessPhoneProjectionService.disconnectPP -> PPManager.disconnectPP(2, addr,
+     * serial, 1) -> GPM PPActionListener.disconnectPP -> WifiTransport.disconnect).
+     * auto_connection is left as is, so the phone reconnects when it comes back.
+     */
+    public static String disconnectWirelessAa(ServiceProvider services, Object context, String address) {
+        if (services == null || address == null) return "invocation";
+        try {
+            Object manager = services.get("phoneprojection");
+            if (manager == null) return "service-unavailable";
+            String serial = null;
+            try {
+                Profile profile = context == null ? null : readCurrentProfile(manager, context, address);
+                if (profile != null) serial = profile.serial;
+            } catch (RuntimeException ignored) {
+                // The serial is optional: stock accepts an address alone.
+            }
+            Method disconnect = manager.getClass().getMethod("disconnectPP",
+                    Integer.TYPE, String.class, String.class, Integer.TYPE);
+            disconnect.invoke(manager, Integer.valueOf(TYPE_ANDROID_AUTO), address,
+                    serial == null ? "" : serial, Integer.valueOf(1));
+            return "requested";
+        } catch (NoSuchMethodException e) {
+            return "method-unavailable";
+        } catch (InvocationTargetException e) {
+            return cause(e) instanceof SecurityException ? "security" : "invocation";
+        } catch (IllegalAccessException e) {
+            return "security";
+        } catch (SecurityException e) {
+            return "security";
+        } catch (RuntimeException e) {
+            return "invocation";
         }
     }
 

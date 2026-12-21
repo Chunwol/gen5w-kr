@@ -3,7 +3,7 @@
 . "$(dirname "$0")/lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PKG=$ROOT/packages/core
-W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+W=$(mktemp -d); trap 'rc=$?; rm -rf "$W"; exit $rc' EXIT
 mkdir -p "$W/bin" "$W/data/nemesis/logs" "$W/data/nemesis/apps/gen5w.kr.bridge" "$W/app" "$W/proc"
 cat > "$W/bin/getprop" <<FAKE
 #!/bin/sh
@@ -272,6 +272,13 @@ check 'facts show the nemesis folder mode' grep -q -- '-- /data/nemesis' "$UI/fa
 check 'facts stay under the line cap' test "$(grep -c '' "$UI/facts")" -le 60
 reset; mkdir -p "$W/usb"; echo "tmpfs $W/usb vfat rw 0 0" > "$W/mounts"
 printf 'E/AndroidRuntime( 1): FATAL EXCEPTION in kr.gen5w.wirelesshost\n' > "$W/logcat.out"
+mkdir -p "$W/data/nemesis/gen5wkr.logs"
+echo 'older-ring-line' > "$W/data/nemesis/gen5wkr.logs/logcat.txt.4"
+echo 'older-wireless' > "$W/data/nemesis/gen5wkr.logs/wireless.txt.1"
+echo 'newer-wireless' > "$W/data/nemesis/gen5wkr.logs/wireless.txt"
+printf 'newer-ring-line
+SSID=home-ap aa:bb:cc:dd:ee:ff
+' > "$W/data/nemesis/gen5wkr.logs/logcat.txt"
 sed -i "s# $W/usb # $W/usb #" "$W/mounts"
 printf 'save=12345
 ' > "$W/request"; runw
@@ -283,6 +290,13 @@ check 'deep section never lands in the screen files' eval '! grep -q "FATAL EXCE
 check 'deep temp files are cleaned up' eval '[ ! -e "$UI/deep-save.tmp" ] && [ ! -e "$UI/deep-in.tmp" ]'
 check 'a local copy is kept' test -f "$UI/diag-latest.txt"
 check 'status reports the save' test "$(status saved)" = 12345:usb
+check 'saved Android log is copied whole, oldest first, unfiltered' eval 'printf "older-ring-line
+newer-ring-line
+SSID=home-ap aa:bb:cc:dd:ee:ff
+" | cmp -s - "$W/usb/gen5w-kr-diag/logcat-12345.txt"'
+check 'wireless log is copied to its own file, oldest first' eval 'printf "older-wireless
+newer-wireless
+" | cmp -s - "$W/usb/gen5w-kr-diag/wireless-12345.txt"'
 rm -f "$W/usb/gen5w-kr-diag/diag-12345.txt"; runs
 check 'the same save number is not run twice' test ! -e "$W/usb/gen5w-kr-diag/diag-12345.txt"
 printf 'save=12346
@@ -450,4 +464,15 @@ for _save_wait in $(seq 1 100); do
 done
 check 'deep logcat acquisition failure is not confused with empty output' grep -q 'operation=logcat-main.*rc=13.*reason=permission' "$UI/diag-latest.txt"
 check 'diagnostic acquisition error never exports secret stderr' eval '! grep -q secret-collector "$UI/diag-latest.txt"'
+# NEMESIS service logs of our packages are kept under the size cap, in place.
+reset
+mkdir -p "$LOGS/gen5w.kr.bridge" "$LOGS/manager"
+for i in $(seq 1 3000); do echo "bridge line $i"; done > "$LOGS/gen5w.kr.bridge/bridge.log"
+for i in $(seq 1 3000); do echo "foreign line $i"; done > "$LOGS/manager/press.log"
+inode=$(stat -c %i "$LOGS/gen5w.kr.bridge/bridge.log")
+UILOG_TEST_PKG_LOG_MAX=1000 run
+check 'oversized package log keeps only the newest lines' eval 'test "$(wc -l < "$LOGS/gen5w.kr.bridge/bridge.log")" = 2001 && tail -1 "$LOGS/gen5w.kr.bridge/bridge.log" | grep -qx "bridge line 3000" && head -1 "$LOGS/gen5w.kr.bridge/bridge.log" | grep -q trimmed'
+check 'trim rewrites the same file (NEMESIS writer keeps appending)' test "$(stat -c %i "$LOGS/gen5w.kr.bridge/bridge.log")" = "$inode"
+check 'logs of other packages are never trimmed' test "$(wc -l < "$LOGS/manager/press.log")" = 3000
+check 'no trim scratch file is left' test ! -e "$LOGS/gen5w.kr.bridge/.gen5w-trim.tmp"
 done_tests uilog

@@ -42,6 +42,17 @@ last_lines() {
     done < "$file"
 }
 clean() { grep -v -E "$PRIV"; }
+# Whole logs go to their own files: the report rotates past 60 KB (DIAG-n.txt.1..3,
+# oldest part dropped), so a large kernel log there would push out its first sections.
+KOUT=GEN5W-REPORT/KERNEL-$n.txt
+BOUT=GEN5W-REPORT/BROKER-$n.txt
+whole_to() { typeset out=$1; shift; [ ! -e "$out" ] && [ ! -L "$out" ] || return 0; "$@" > "$out"; }
+broker_logs() {
+    for f in "$ERR_DIR/broker-stderr.log.1" "$ERR_DIR/broker-stderr.log"; do
+        [ -f "$f" ] && [ ! -L "$f" ] && cat "$f"
+    done
+    return 0
+}
 section() { echo; echo "== $1"; }
 if {
     echo "# Gen5W KR diagnosis $n"
@@ -77,6 +88,8 @@ if {
     section 'bridge runtime state (installer and supervisor markers)'
     for f in "$DATA"/nemesis/gen5wkr.*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
+        # The saved Android log has its own filtered section below.
+        [ "${f##*/}" != gen5wkr.logs ] || continue
         if [ -f "$f" ] && [ ! -L "$f" ]; then
             ls -l "$f" 2>/dev/null | clean
             v=; IFS= read -r v < "$f"; echo "  first line: $v" | clean
@@ -115,12 +128,30 @@ if {
         section "nemesis log ${f#$LOGS/} (last 80 lines)"
         last_lines 80 "$f" | clean
     done
-    section 'kernel log: wifi/usb'
-    err_run diag collect kernel dmesg | grep -i -E 'wlan|dhd|wifi|sdio|bcm|usb|hostapd|firmware' | clean
+    section 'local hotspot switch (WifiSettings ODEX: patched = works without Bluelink, after one restart)'
+    _hp=$APPS/gen5w.kr.localhotspot/bin/hotspot-patch
+    [ -f "$_hp" ] || _hp=${IT_SYSTEM:-/system}/etc/gen5w-kr-backup/local-hotspot/hotspot-patch
+    _ho=${IT_SYSTEM:-/system}/app/HKMC_WifiSettings.odex
+    if [ ! -f "$_hp" ]; then echo 'module not installed'
+    elif "$_hp" patched "$_ho"; then echo patched
+    elif "$_hp" original "$_ho"; then echo original
+    else echo "unknown (rc=$?)"; fi
+    section 'kernel log (dmesg)'
+    err_run diag collect kernel whole_to "$KOUT" dmesg
+    if [ -s "$KOUT" ]; then echo "copied whole to $KOUT"; else rm -f "$KOUT"; echo 'no kernel log'; fi
     section 'logcat main (filtered)'
     err_run diag collect logcat-main logcat -d -v time | grep -E "$KEYS" | grep -v -E "$NOISE" | clean
     section 'logcat system (filtered)'
     err_run diag collect logcat-system logcat -d -v time -b system | grep -E "$KEYS" | grep -v -E "$NOISE" | clean
+    section 'AP broker stderr'
+    whole_to "$BOUT" broker_logs
+    if [ -s "$BOUT" ]; then echo "copied whole to $BOUT"; else rm -f "$BOUT"; echo 'empty'; fi
+    section 'saved log files on /data (sizes show how far back the ring reaches)'
+    ls -l "$DATA/nemesis/gen5wkr.logs" 2>&1
+    section 'logcat writers (more than one per ring file means interleaved rotation)'
+    ps 2>/dev/null | grep logcat
+    section 'saved Android log on /data (logring)'
+    echo "copied whole to GEN5W-REPORT/LOGCAT-$n.txt"
     section 'logcat buffer range (first and last line)'
     logcat -d -v time 2>/dev/null | clean | {
         IFS= read -r line; print -r -- "$line"
@@ -141,6 +172,24 @@ fi
 if [ ! -s "$OUT" ]; then
     echo 'FAILED diagnosis export; USB may be unwritable'
     exit 1
+fi
+# Saved Android log (logring + wirelog, up to 50 MiB): copied whole and unfiltered, oldest
+# first, so nothing needed for a diagnosis is lost. A failure here never fails
+# the diagnosis above.
+LOGDIR=$DATA/nemesis/gen5wkr.logs
+LOUT=GEN5W-REPORT/LOGCAT-$n.txt
+if [ -d "$LOGDIR" ] && [ ! -L "$LOGDIR" ] && [ ! -e "$LOUT" ] && [ ! -L "$LOUT" ]; then
+    for f in "$LOGDIR/logcat.txt.4" "$LOGDIR/logcat.txt.3" "$LOGDIR/logcat.txt.2" "$LOGDIR/logcat.txt.1" "$LOGDIR/logcat.txt"; do
+        [ -f "$f" ] && [ ! -L "$f" ] && cat "$f" 2>/dev/null
+    done > "$LOUT" 2>/dev/null
+    if [ -s "$LOUT" ]; then echo "SAVED $LOUT"; else rm -f "$LOUT"; echo 'NOTE no saved Android log to copy'; fi
+fi
+WOUT=GEN5W-REPORT/WIRELESS-$n.txt
+if [ -d "$LOGDIR" ] && [ ! -L "$LOGDIR" ] && [ ! -e "$WOUT" ] && [ ! -L "$WOUT" ]; then
+    for f in "$LOGDIR/wireless.txt.1" "$LOGDIR/wireless.txt"; do
+        [ -f "$f" ] && [ ! -L "$f" ] && cat "$f" 2>/dev/null
+    done > "$WOUT" 2>/dev/null
+    if [ -s "$WOUT" ]; then echo "SAVED $WOUT"; else rm -f "$WOUT"; fi
 fi
 sync
 echo "SAVED GEN5W-REPORT/DIAG-$n.txt"

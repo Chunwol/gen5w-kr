@@ -62,6 +62,8 @@ public final class BtRelaySession {
     private boolean component5Requested;
     private boolean component5Connected;
     private boolean credentialsReady;
+    /** Bluetooth iAP2 link deadline; kept apart because starting the AP moves {@code deadline}. */
+    private long iap2Deadline;
     private boolean apRequested;
     private boolean apReady;
     private FailureReason failure;
@@ -87,6 +89,7 @@ public final class BtRelaySession {
             phase = Phase.IAP2_BLUETOOTH;
             component4Requested = true;
             deadline = now + IAP2_TIMEOUT_MS;
+            iap2Deadline = deadline;
             requestApIfReady(now, commands);
             commands.add(command(CommandType.START_IAP2, 4));
         }
@@ -98,12 +101,14 @@ public final class BtRelaySession {
         if (!current(callbackGeneration)) return update(commands);
         if (component == 4 && phase == Phase.IAP2_BLUETOOTH && component4Requested) {
             phase = Phase.CARPLAY_HANDOVER;
+            iap2Deadline = 0;
             if (!apRequested) deadline = now + HANDOVER_TIMEOUT_MS;
         } else if (component == 5 && phase == Phase.CARPLAY_HANDOVER && component5Requested &&
                 !component5Connected) {
             component5Connected = true;
             if (!apRequested) deadline = now + HANDOVER_TIMEOUT_MS;
             requestApIfReady(now, commands);
+            activateIfCarPlayRuns();
         }
         return update(commands);
     }
@@ -137,6 +142,7 @@ public final class BtRelaySession {
                 phase == Phase.CARPLAY_HANDOVER) && apRequested && !apReady) {
             apReady = true;
             deadline = now + ACTIVATION_TIMEOUT_MS;
+            activateIfCarPlayRuns();
         }
         return update(commands);
     }
@@ -152,8 +158,10 @@ public final class BtRelaySession {
 
     public synchronized Update tick(long callbackGeneration, long now) {
         List<Command> commands = new ArrayList<Command>();
-        if (!current(callbackGeneration) || !waiting() || now < deadline) return update(commands);
-        failure = timeoutReason();
+        if (!current(callbackGeneration) || !waiting()) return update(commands);
+        boolean iap2Late = phase == Phase.IAP2_BLUETOOTH && iap2Deadline != 0 && now >= iap2Deadline;
+        if (!iap2Late && now < deadline) return update(commands);
+        failure = iap2Late ? FailureReason.IAP2_TIMEOUT : timeoutReason();
         phase = Phase.STOPPING;
         cleanup(commands);
         return update(commands);
@@ -189,7 +197,32 @@ public final class BtRelaySession {
         return completed;
     }
 
+    /**
+     * True once DiPO runs a wireless CarPlay session for this attempt (it asked for
+     * component 5). From then on the session lives on Wi-Fi: losing the Bluetooth side
+     * (ACL, SPP, component 4) does not end it, and a PhoneProjection state that does
+     * not name our phone is this session, not another owner. It still ends on DiPO's
+     * handover-disconnected, a cable, Bluetooth off, power-on, shutdown, or a timeout.
+     */
+    public synchronized boolean carPlayOwned() {
+        return phase == Phase.ACTIVE || (phase == Phase.CARPLAY_HANDOVER && component5Requested);
+    }
+
     public synchronized Phase phase() { return phase; }
+
+    /**
+     * Component 5 is connected only when DiPO's wireless CarPlay session is passing
+     * iAP2 data over our AP, so AP ready + component 5 is a running session. The
+     * PhoneProjection "connected" state is a second way in (projectionActivated): it is
+     * not proven that PhoneProjection reports it when the stock bootstrap was skipped,
+     * and waiting for it alone would stop a working session at ACTIVATION_TIMEOUT.
+     */
+    private void activateIfCarPlayRuns() {
+        if (phase == Phase.CARPLAY_HANDOVER && apReady && component5Connected) {
+            phase = Phase.ACTIVE;
+            deadline = 0;
+        }
+    }
     public synchronized long generation() { return generation; }
 
     private void requestApIfReady(long now, List<Command> commands) {
@@ -220,6 +253,7 @@ public final class BtRelaySession {
         apRequested = false;
         apReady = false;
         deadline = 0;
+        iap2Deadline = 0;
     }
 
     private FailureReason timeoutReason() {

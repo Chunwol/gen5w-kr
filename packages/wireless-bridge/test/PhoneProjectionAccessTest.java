@@ -20,6 +20,12 @@ public final class PhoneProjectionAccessTest {
         public String getAAConnectedBTAddress() { aaGetterCalls++; return aaConnected; }
         public int getWirelessConnectState() { return wirelessState; }
         public void requestConnectSPP(String address) { sppRequests++; sppAddress = address; }
+        int disconnects, disconnectType, disconnectTransfer;
+        String disconnectAddress, disconnectSerial;
+        public void disconnectPP(int type, String address, String serial, int transfer) {
+            disconnects++; disconnectType = type; disconnectAddress = address;
+            disconnectSerial = serial; disconnectTransfer = transfer;
+        }
     }
 
     private static PhoneProjectionAccess.ServiceProvider provider(final Object manager) {
@@ -57,6 +63,15 @@ public final class PhoneProjectionAccessTest {
     }
 
     public static void main(String[] args) {
+        FakeManager aa = new FakeManager();
+        check("requested".equals(PhoneProjectionAccess.disconnectWirelessAa(provider(aa), null, "AA:BB"))
+                && aa.disconnects == 1 && aa.disconnectType == PhoneProjectionAccess.TYPE_ANDROID_AUTO
+                && "AA:BB".equals(aa.disconnectAddress) && "".equals(aa.disconnectSerial) && aa.disconnectTransfer == 1,
+                "wireless AA end = stock disconnectPP(2, address, serial, 1)");
+        check("method-unavailable".equals(PhoneProjectionAccess.disconnectWirelessAa(provider(new Object()), null, "AA:BB")),
+                "missing disconnectPP is reported, not thrown");
+        check("service-unavailable".equals(PhoneProjectionAccess.disconnectWirelessAa(provider(null), null, "AA:BB")),
+                "missing service is reported");
         FakeManager manager = new FakeManager();
         PhoneProjectionAccess.ServiceProvider provider = provider(manager);
         FakeActionSender admittedBroadcast = new FakeActionSender();

@@ -32,6 +32,9 @@ public final class I18n {
     private static void add(String ko, String en) { EN.put(ko, en); }
 
     static {
+        add("상세 디버깅", "Detailed debugging");
+        add("오디오·HUD·INFO 상세 기록", "Detailed audio, HUD and INFO logs");
+        add("로그는 용량을 제한해 보관합니다. 문제가 있으면 연결된 상태에서 진단을 저장하세요.", "Log storage is bounded. Save a diagnosis while connected if a function fails.");
         add("상태가 오래되었거나 수집기가 응답하지 않아 조작을 잠갔습니다.", "Controls are locked because status is stale or the collector is not responding.");
         add("무선 호스트 준비", "Wireless host ready");
         add("호스트 실행은 Wi-Fi나 휴대폰 연결 성공을 뜻하지 않습니다.", "A running host does not confirm Wi-Fi or phone connection.");
@@ -105,6 +108,15 @@ public final class I18n {
         add("Wi-Fi 동글", "Wi-Fi dongle");
         add("동글 방식으로 설치됨 (설치 때 정함)", "Installed in dongle mode (chosen at install)");
         add("해당 없음 (이 차는 내장 Wi-Fi)", "Not applicable (this car has built-in Wi-Fi)");
+        add("없음 (무선 사용 불가)", "None (wireless unavailable)");
+        add("2.4GHz 전용 동글. 5GHz 동글로 다시 설치하세요", "2.4 GHz-only dongle. Reinstall with a 5 GHz dongle");
+        add("지원 동글 없음. 5GHz 동글을 꽂고 다시 설치하세요", "No supported dongle. Plug in a 5 GHz dongle and reinstall");
+        add("연결됨", "Connected");
+        add("5GHz 지원 동글을 꽂아 주세요", "Plug in a 5 GHz dongle");
+        add("드라이버 준비 중", "Preparing driver");
+        add("드라이버 실패. 동글을 뽑았다 다시 꽂으세요", "Driver failed. Unplug and replug the dongle");
+        add("재시작 보호로 멈춤. 동글을 뽑았다 다시 꽂으세요", "Stopped by restart guard. Unplug and replug the dongle");
+        add("2.4GHz 전용 동글. 5GHz 동글을 꽂아 주세요", "2.4 GHz-only dongle. Plug in a 5 GHz dongle");
         // Manage
         add("전체 제거", "Remove everything");
         add("제거하는 중입니다", "Removing");
@@ -181,5 +193,110 @@ public final class I18n {
         add("기능을 켜고 끕니다. 설치된 파일은 지워지지 않습니다.", "Turns features on or off. Installed files are not deleted.");
         add("최근 기록을 보여 줍니다. 종류와 출처로 걸러 볼 수 있습니다.", "Shows the recent log. You can filter by kind and source.");
         add("진단 저장과 제거 같은 관리 작업을 합니다.", "Management tasks such as saving a diagnosis or removing.");
+        add("안전 보호 또는 자동 적용 상태 때문에 여기서 켤 수 없습니다", "Safety protection or automatic activation state prevents enabling wireless here.");
+        add("끄지 말고 기다려 주세요. 자동 적용을 끄고 적용한 기능을 되돌립니다. {0}", "Please wait. Disabling automatic activation and restoring applied features. {0}");
+        add("자동 적용을 끄고 적용한 기능을 되돌렸습니다. 패키지와 앱은 남아 있습니다. 완전히 제거하려면 NEMESIS Manager의 My Packages에서 \"Gen5W KR - CarPlay HUD\"를 눌러 Uninstall 하세요.", "Automatic activation is off and applied features are restored. The package and app remain. To remove them, select Gen5W KR - CarPlay HUD in NEMESIS Manager / My Packages and Uninstall.");
+        add("{0} 단계에서 멈췄습니다. 진단을 저장하고 복원 상태를 확인하세요. 복원이 끝나기 전에는 패키지를 지우지 마세요.", "Stopped at {0}. Save a diagnosis and check restoration status. Keep the package until restoration is complete.");
+        add("자동 적용을 끄고 이 패키지가 적용한 기능을 되돌립니다. 패키지와 앱은 마지막에 NEMESIS Manager에서 지웁니다.", "Disables automatic activation and restores features applied by this package. Remove the package and app in NEMESIS Manager afterwards.");
+        add("기능을 되돌리는 동안 차를 끄지 마세요. Android가 다시 시작될 수 있습니다. 실패하면 진단을 저장하고 복원 상태를 확인하세요.", "Keep the car on while features are restored. Android may restart. If restoration fails, save a diagnosis and check its status.");
+        add("자동 적용을 끄고 기능을 되돌립니다. 다시 사용하려면 설치 키트로 설정해야 합니다.", "Disables automatic activation and restores features. Use the installation kit to configure it again.");
+        add("폰 프로젝션 (순정 숨김 설정)", "Phone Projection (hidden stock settings)");
+        add("무선 기능 활성화 시 순정 설정에서 숨겨지는 항목을 여기서 직접 변경합니다. 변경 후 재연결하면 반영됩니다.", "Edit stock Phone Projection settings hidden while wireless projection is active. Reconnect after changing them.");
+        add("설정을 적용하는 중입니다...", "Applying setting...");
+        add("폰 프로젝션 설정 적용에 실패했습니다. 잠시 뒤 다시 시도하세요.", "Failed to apply the Phone Projection setting. Try again shortly.");
+        add("Apple CarPlay 분할 화면 사용", "Use Split Screen for Apple CarPlay");
+        add("변경 시 CarPlay를 다시 연결합니다.",
+            "Changing this reconnects CarPlay.");
+        add("Android Auto 분할 화면 사용", "Use Split Screen for Android Auto");
+        add("Android Auto 오른쪽에 차량 분할창을 표시합니다. 변경 후 Android Auto를 다시 연결해야 적용됩니다.",
+            "Shows the vehicle split screen on the right side of Android Auto. Reconnect Android Auto after changing.");
+        add("Apple CarPlay 사용", "Enable Apple CarPlay");
+        add("순정 Apple CarPlay 활성화 설정(carplay_information)을 켜고 끕니다.", "Turns the stock Apple CarPlay activation setting (carplay_information) on or off.");
+        add("Android Auto 사용", "Enable Android Auto");
+        add("순정 Android Auto 활성화 설정을 켜고 끕니다.", "Turns the stock Android Auto activation setting on or off.");
+        add("CarPlay 우핸들 레이아웃 (RHD)", "CarPlay Right-Hand Drive layout (RHD)");
+        add("켜면 CarPlay 사이드바를 오른쪽(우핸들 차량 기준)으로 옮깁니다. 변경 시 CarPlay를 다시 연결해 적용합니다.",
+            "Moves the CarPlay sidebar to the right side for right-hand-drive vehicles. Automatically reconnects CarPlay when changed.");
+        add("설정이 저장되었습니다. CarPlay 연결을 다시 시도합니다.",
+            "Setting saved. Reconnecting CarPlay now.");
+        add("설정이 저장되었습니다. Android Auto를 다시 연결하면 적용됩니다.",
+            "Setting saved. Reconnect Android Auto to apply.");
+        add("무선 호스트 실행 중", "Wireless host running");
+        add("무선 서비스가 준비되었습니다. 실제 연결은 휴대폰 블루투스·Wi-Fi 연결 후 진행됩니다.", "Wireless service is ready. Phone connection starts after pairing via Bluetooth and Wi-Fi.");
+        add("CarPlay 무선 중계", "CarPlay wireless relay");
+        add("● 활성", "● Active"); add("● 비활성", "● Inactive");
+        add("순정 내비 미안내 (폰 HUD 대기)", "Stock navi idle (phone HUD ready)");
+        add("Android Auto 출력 대기/허용", "Android Auto output ready/allowed");
+        add("CarPlay / AA HUD 연동", "CarPlay / AA HUD link");
+        add("끄면 계기판·HUD 길안내 서비스를 멈춥니다. 켜면 바로 다시 시작합니다.", "Stops cluster/HUD guidance service when off; starts again right away when on.");
+        add("3km 밖 원거리 회전 숨기기", "Hide turns beyond 3 km");
+        add("켜면 순정 내비처럼 3km가 넘는 구간은 직진으로 표시합니다. 끄면 멀리 있는 IC·분기 안내를 미리 표시합니다.", "Shows straight-ahead beyond 3 km like stock navigation when on; previews distant IC and fork turns when off.");
+        add("지도 매칭 갈래길/차선 보강", "Map-match junctions & lanes");
+        add("켜면 오프라인 지도 데이터(HAF/OSM)와 5Hz GPS를 매칭해 교차로 갈래길과 고속도로 차선을 보강합니다. 끄면 관찰 로그만 기록합니다.", "Combines offline map data (HAF/OSM) with 5 Hz GPS to enrich junction spokes and highway lanes when on; shadow logs only when off.");
+        add("켜면 오프라인 지도 데이터(HAF/OSM)와 5Hz GPS를 매칭해 교차로 갈래길과 차선 화살표를 보강합니다. 끄면 관찰 로그만 기록하며, 오래된 지도·신규 도로는 자동 차단됩니다.", "Combines offline maps (HAF/OSM) and 5 Hz GPS to enrich junction spokes and lane arrows (with stale-map guards); shadow logs only when off.");
+        add("안내창 · 동의 화면", "Notices & Consent Prompts");
+        add("CarPlay 동의 팝업 자동 닫기", "Auto-dismiss CarPlay consent popup");
+        add("최초 연결 시 차량의 Apple CarPlay 주의 안내 팝업을 자동으로 닫습니다.", "Automatically dismisses the first-connect Apple CarPlay consent dialog.");
+        add("CarPlay 동작", "CarPlay Behavior");
+        add("CarPlay 연결 시 자동 화면 진입", "Auto-enter CarPlay on connect");
+        add("CarPlay 연결이 완료되면 자동으로 CarPlay 화면으로 전환합니다.", "Automatically switches to the CarPlay screen once connected.");
+        add("CarPlay 동적 화면 전환 (1280↔1920)", "CarPlay dynamic resize (1280<->1920)");
+        add("켜면 분할 화면 열림·닫힘에 맞춰 CarPlay를 1280/1920 해상도로 자동 조절합니다. 끄면 순정 해상도로 고정합니다(재연결 시 반영).", "Automatically resizes CarPlay between 1280 and 1920 when split screen toggles; fixes stock layout when off (apply on reconnect).");
+        add("순정 내비 유휴 차선 패스스루", "Stock navi idle lane passthrough");
+        add("켜면 폰 내비가 차선 정보를 주지 않을 때 순정 내비의 유휴 차선(0xF1)에 폰 안내 방향을 강조해 표시합니다.", "Highlights the phone turn direction on stock navi's passive idle lanes (0xF1) when phone navigation omits lanes.");
+        add("순정 지도(HAF) 차선 화살표 보강", "Stock map (HAF) lane arrow synthesis");
+        add("켜면 폰 내비와 순정 유휴 차선이 없을 때 순정 지도(HAF v4) 차선 화살표를 합성해 계기판·HUD에 표시합니다.", "Synthesizes 0xF1 lane arrows from the built-in HAF v4 map when both phone and passive stock lanes are absent.");
+        add("주행 기록", "Drive Logging");
+        add("USB 주행 로그 자동 기록", "Auto-record USB drive logs");
+        add("켜면 USB 메모리가 꽂혀 있을 때 주행·연결 기록을 GEN5W-DRIVELOG 폴더에 자동 저장합니다.", "Automatically saves numeric HUD/connection and wire logs to GEN5W-DRIVELOG on USB when connected.");
+        add("단축 버튼", "Shortcut Button");
+        add("별(★) 버튼으로 Gen5W KR 열기", "Open Gen5W KR with Star (★) button");
+        add("켜면 대시보드 별(★) 버튼을 한 번 눌러 이 화면을 바로 엽니다. 끄면 원래 별 버튼 설정으로 되돌립니다.", "Press the dashboard Star (★) button once to open this screen directly. Turning off restores your previous Star button setting.");
+        add("AA 동적 화면 전환 (1240↔1920, 실험)", "AA dynamic resize (1240<->1920, experimental)");
+        add("켜면 Android Auto 연결 중 INFO/분할 토글 시 0x8009 인셋 재협상을 시도합니다(미응답 시 자동 복귀).", "Attempts in-session 0x8009 inset renegotiation on INFO/split toggle in Android Auto when on (falls back automatically on timeout).");
+        add("순정 Apple CarPlay 사용 설정을 켜고 끕니다.", "Turns the stock Apple CarPlay setting on or off.");
+        add("자동 적용 (설치·제거로 관리)", "Managed by install / remove");
+        add("켜면 상세 로그를 용량 제한으로 보관합니다. 문제가 생기면 USB를 꽂고 아래 진단 저장을 누르세요.", "Keeps bounded detailed logs when enabled. Insert USB and press Save below if a problem occurs.");
+        add("USB를 꽂은 뒤 저장을 누르면 상태·최근 기록·진단 스냅샷을 USB의 gen5w-kr-diag 폴더에 저장합니다. USB 연결만으로 자동 저장되지 않으며 개인정보 줄은 제외합니다.", "Insert USB and press Save to write status, recent logs, and diagnosis snapshots to gen5w-kr-diag on USB. Plugging in USB alone does not auto-save; private lines are excluded.");
+        add("USB의 gen5w-kr-diag 폴더에 저장했습니다. USB를 빼서 PC로 확인하세요.", "Saved to gen5w-kr-diag on USB. Unplug and check on a PC.");
+        add("USB가 연결되어 있지 않아 차량 내부에만 저장했습니다. USB를 꽂고 다시 저장을 누르세요.", "No USB connected, so saved in car only. Insert USB and press Save again.");
+        add("USB에 쓰지 못했습니다. USB 연결과 용량을 확인한 뒤 다시 누르세요.", "Could not write to USB. Check USB connection and space, then try again.");
+        add("자동 적용을 끄고 기능을 되돌립니다. 다시 사용하려면 설치 USB로 다시 설치해야 합니다.", "Turns off automatic application and restores stock features. Use the install USB to reinstall later.");
+        add("기록된 오류가 없습니다.", "No recorded errors.");
+        add("무선 연결·HUD·Wi-Fi 상태와 설치 버전을 보여 줍니다.", "Shows wireless, HUD, Wi-Fi status and installed version.");
+        add("무선·안내창·HUD·순정 숨김 설정을 켜고 끕니다. 설치된 파일은 지워지지 않습니다.", "Turns wireless, notice, HUD and hidden stock settings on or off. Installed files are not deleted.");
+        add("최근 동작 기록과 오류 로그를 파일별 역순으로 보여 줍니다. 종류와 출처로 걸러 볼 수 있습니다.", "Shows recent logs and errors grouped by file in reverse order, filtered by category and source.");
+        add("상세 디버깅, 수동 진단 저장(USB), 복구와 제거 작업을 합니다.", "Manage detailed debugging, manual USB diagnosis save, recovery and removal.");
+        add("HUD 표시 항목", "HUD items");
+        add("순정", "Stock");
+        add("폰 내비가 안내할 때 계기판·HUD에 보낼 항목을 고릅니다. 바꾸면 바로 반영됩니다. 순정 내비 안내는 바뀌지 않습니다.",
+                "Choose what is sent to the cluster and HUD while the phone navigates. Changes apply at once. Stock navigation guidance is not changed.");
+        add("차선 안내", "Lane guidance");
+        add("폰과 지도의 차선 화살표를 표시합니다.", "Shows lane arrows from the phone and the map.");
+        add("과속 단속 카메라", "Speed cameras");
+        add("지도에 있는 과속 단속 카메라 경고와 제한 속도를 표시합니다.", "Shows speed camera warnings and limits from the map.");
+        add("구간 단속", "Average speed zones");
+        add("구간 단속 구간 안에서 제한 속도와 과속 여부(평균 속도 기준)를 표시합니다.", "Inside an average speed zone, shows the limit and whether the average speed is over it.");
+        add("어린이 보호구역", "School zones");
+        add("어린이 보호구역 경고를 표시합니다.", "Shows school zone warnings.");
+        add("과속방지턱", "Speed bumps");
+        add("과속방지턱 경고를 표시합니다.", "Shows speed bump warnings.");
+        add("터널", "Tunnels");
+        add("앞쪽 터널 표시를 켭니다.", "Shows tunnels ahead.");
+        add("지도 톨게이트 미리 안내", "Toll plazas from the map");
+        add("폰이 따로 알리지 않는 톨게이트를 지도로 찾아 먼저 안내합니다.", "Finds toll plazas the phone does not announce on the map and announces them first.");
+        add("도착 예정 시각", "Arrival time");
+        add("남은 거리와 함께 목적지 도착 예정 시각을 표시합니다.", "Shows the arrival time at the destination with the remaining distance.");
+        add("폰 안내 우선", "Phone guidance first");
+        add("순정 내비 목적지가 남아 있어도 CarPlay·Android Auto 안내가 시작되면 HUD에 폰 안내를 표시합니다. 폰 안내가 끝나면 순정 안내로 돌아갑니다.", "When CarPlay or Android Auto guidance starts, the HUD shows it even if a stock navigation destination is still set. It returns to stock guidance when the phone guidance ends.");
+        add("HUD 경고 시작 거리", "HUD warning distances");
+        add("버튼을 누를 때마다 다음 값으로 바뀝니다. 그 거리 안에 들어오면 경고를 시작합니다.", "Each press moves to the next value. A warning starts within that distance.");
+        add("단속 카메라", "Speed cameras");
+        add("순정: 순정 내비처럼 제한 속도에 따라 210~830 m 앞에서 시작합니다.", "Stock: like the stock navigation, starts 210-830 m ahead depending on the limit.");
+        add("순정 내비는 150 m 앞에서 시작합니다.", "Stock navigation starts at 150 m.");
+        add("순정 내비는 100 m 앞에서 시작합니다.", "Stock navigation starts at 100 m.");
+        add("계기판 터널 거리는 1000 m까지 표시됩니다.", "The cluster shows tunnel distances up to 1000 m.");
+        add("지도 톨게이트", "Map toll plazas");
+        add("지도로 찾은 톨게이트를 안내하기 시작하는 거리입니다.", "Distance at which a toll plaza found on the map is announced.");
     }
 }

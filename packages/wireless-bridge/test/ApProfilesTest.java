@@ -28,7 +28,9 @@ public final class ApProfilesTest {
             ApProfilesTest.check(locked, "enable under shared lock");
             ApProfilesTest.check(config.ssid.equals(expected.ssid) && config.key.equals(expected.key),
                     "never replace ordinary credentials when submitting OEM AP config");
-            if (!config.carplaySsid.equals(expected.carplaySsid) || !config.carplayKey.equals(expected.carplayKey))
+            if ((!config.carplaySsid.equals(expected.carplaySsid) || !config.carplayKey.equals(expected.carplayKey))
+                    && (!config.connectivitySsid.equals(expected.carplaySsid)
+                    || !config.connectivityKey.equals(expected.carplayKey)))
                 throw new Exception("CP settings changed");
             submitted = expected; enables++;
             // Contract of the hash-gated native implementation: save unchanged
@@ -95,6 +97,12 @@ public final class ApProfilesTest {
         check(f.enables == 0 && f.disables == 0 && !f.locked, "validate before any radio operation");
         f = new Fake();
         check(new ApProfiles().ensure(f, f) && f.doneOk == 1 && f.doneFail == 0, "successful start reports done once");
+        new ApProfiles().stop(f, f);
+        check(f.doneFail == 1 && f.state == 11, "clean stop clears pending restart evidence");
+        final Fake cancelledStop = new Fake(); cancelledStop.cancelled = true;
+        try { new ApProfiles().stop(cancelledStop, cancelledStop); throw new AssertionError("must cancel stop"); }
+        catch (Exception expected) { }
+        check(cancelledStop.doneFail == 0, "cancelled stop cannot clear another generation guard");
         f = new Fake(); f.fail = true;
         try { new ApProfiles().ensure(f, f); } catch (Exception expected) { }
         check(f.doneOk == 0 && f.doneFail == 1, "failed start clears the start guard");
@@ -113,6 +121,13 @@ public final class ApProfilesTest {
         }
         f = new Fake(); f.config = new ApProfiles.Profile("ordinary", "ordinary-key", "카플레이 1234567890123456789", "carplay-key", 1);
         check(new ApProfiles().ensure(f, f), "32-byte UTF-8 SSID accepted");
+        f = new Fake();
+        f.config = new ApProfiles.Profile("ordinary", "ordinary-key", "cp", "carplay-key",
+                "aa-connectivity", "aa-connectivity-key", 1);
+        check(new ApProfiles().ensureAa(f, f), "AA activation uses Connectivity credentials");
+        check("aa-connectivity".equals(f.submitted.carplaySsid)
+                && "aa-connectivity-key".equals(f.submitted.carplayKey),
+                "AA activation never submits ordinary or CarPlay credentials");
         System.out.println("AP native selection/preservation/failure/cancel/edit/reuse passed");
     }
 }

@@ -66,8 +66,15 @@ public final class GuidanceParser {
             m.distanceMeters = number(f, 5, previous == null ? -1 : previous.distanceMeters);
             if (m.distanceMeters < -1 || m.distanceMeters > 0xffffffffL) return null;
             m.drivingSide = unsigned(f, 8, previous == null ? Maneuver.UNKNOWN_DRIVING_SIDE : previous.drivingSide, 1);
-            m.junctionType = unsigned(f, 9, previous == null ? -1 : previous.junctionType, 65535);
-            m.exitAngle = integer(f, 11, previous == null ? Maneuver.UNKNOWN_ANGLE : previous.exitAngle);
+            // Stock HKMC_DiPO (v.java:224) defaults omitted JunctionType (param 9) to 0 (Intersection).
+            m.junctionType = unsigned(f, 9, previous == null ? 0 : previous.junctionType, 65535);
+            m.junctionElementAngles = f.containsKey(10)
+                    ? angles(f.get(10))
+                    : (previous == null ? new int[0] : previous.junctionElementAngles.clone());
+            m.hasJunctionElementAngles = f.containsKey(10) || (previous != null && previous.hasJunctionElementAngles);
+            m.exitAngle = f.containsKey(11)
+                    ? signedAngle(f, 11, Maneuver.UNKNOWN_ANGLE)
+                    : (previous == null ? Maneuver.UNKNOWN_ANGLE : previous.exitAngle);
             return m;
         } catch (IllegalArgumentException e) { return null; }
     }
@@ -142,6 +149,21 @@ public final class GuidanceParser {
             s.laneVisible = unsigned(f, 18, 0, 1) == 1;
             return s;
         } catch (IllegalArgumentException e) { return null; }
+    }
+
+    /** True only when a notification carries live guidance rather than an idle state=0 ping. */
+    public static boolean isActiveData(int what, List<Item> fields) {
+        if (fields == null) return false;
+        if (what == MANEUVER) return maneuver(fields) != null;
+        if (what == LANES) {
+            Lanes parsed = lanes(fields);
+            return parsed != null && !parsed.lanes.isEmpty();
+        }
+        if (what != STATUS) return false;
+        Status s = status(fields);
+        return s != null && (s.canDisplay() || s.state == 4 || s.state == 5
+                || s.current.length > 0
+                || (s.hasSource && s.source != null && !s.source.isEmpty() && s.state != 0));
     }
 
     public static Lanes lanes(List<Item> fields) { return lanes(fields, null); }
@@ -243,5 +265,19 @@ public final class GuidanceParser {
         if (item == null) return new int[0];
         if (item.ints == null || item.ints.length > 32) throw new IllegalArgumentException();
         return item.ints.clone();
+    }
+    private static int normalizeAngle(int raw) {
+        if (raw == Maneuver.UNKNOWN_ANGLE) return raw;
+        if (raw >= 32768 && raw <= 65535) return (short) raw;
+        return raw;
+    }
+    private static int signedAngle(Map<Integer, Item> f, int id, int fallback) {
+        if (!f.containsKey(id)) return fallback;
+        return normalizeAngle(integer(f, id, fallback));
+    }
+    private static int[] angles(Item item) {
+        int[] raw = array(item);
+        for (int i = 0; i < raw.length; i++) raw[i] = normalizeAngle(raw[i]);
+        return raw;
     }
 }

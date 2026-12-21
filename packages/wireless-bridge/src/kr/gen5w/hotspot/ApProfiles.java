@@ -22,14 +22,26 @@ public final class ApProfiles {
         void pause() throws Exception;
     }
     public static final class Profile {
-        public final String ssid, key, carplaySsid, carplayKey;
+        public final String ssid, key, carplaySsid, carplayKey, connectivitySsid, connectivityKey;
         public final int mode;
         public Profile(String ssid, String key, String carplaySsid, String carplayKey, int mode) {
+            this(ssid, key, carplaySsid, carplayKey, carplaySsid, carplayKey, mode);
+        }
+        public Profile(String ssid, String key, String carplaySsid, String carplayKey,
+                String connectivitySsid, String connectivityKey, int mode) {
             this.ssid = ssid; this.key = key; this.carplaySsid = carplaySsid;
-            this.carplayKey = carplayKey; this.mode = mode;
+            this.carplayKey = carplayKey; this.connectivitySsid = connectivitySsid;
+            this.connectivityKey = connectivityKey; this.mode = mode;
         }
         public boolean carplayReady() {
             return ssidSafe(carplaySsid) && keySafe(carplayKey);
+        }
+        public boolean connectivityReady() {
+            return ssidSafe(connectivitySsid) && keySafe(connectivityKey);
+        }
+        public Profile aaActivation() {
+            return new Profile(ssid, key, connectivitySsid, connectivityKey,
+                    connectivitySsid, connectivityKey, mode);
         }
     }
     /** netd writes the SSID into hostapd.conf as "ssid=%s": 1 to 32 bytes, and no
@@ -103,6 +115,51 @@ public final class ApProfiles {
             return true;
         } finally { port.unlock(); }
     }
+    /** Match-mode AA uses the exact ConnectivitySSID/ConnectivityPSK pair that
+     * stock HKMC_GPM sends to the phone; ordinary and CarPlay credentials are
+     * never used as a fallback. */
+    public synchronized boolean ensureAa(Port port, Guard guard) throws Exception {
+        port.lock(guard);
+        try {
+            guard.check();
+            Profile ordinary = port.configuration();
+            if (ordinary == null || !ordinary.connectivityReady())
+                throw new Exception("Connectivity settings unavailable");
+            // Mode 2 alone is not enough: stock restores the AP at boot with the ordinary
+            // pair (car 12/19 13:06:10, before our request), while GPM sends the phone the
+            // Connectivity pair. Keep only an AP this process started with that exact pair.
+            if (port.state() == ENABLED && port.mode() == CONNECTIVITY
+                    && same(liveSsid, ordinary.connectivitySsid) && same(liveKey, ordinary.connectivityKey)) return false;
+            liveSsid = null; liveKey = null;
+            boolean attempted = false;
+            try {
+                if (port.state() != DISABLED) {
+                    guard.check(); port.disable(); waitState(port, guard, DISABLED, 15000);
+                }
+                guard.check();
+                Profile latest = port.configuration();
+                if (latest == null || !same(latest.connectivitySsid, ordinary.connectivitySsid)
+                        || !same(latest.connectivityKey, ordinary.connectivityKey))
+                    throw new Exception("Connectivity settings changed");
+                attempted = true; port.enable(latest.aaActivation());
+                waitState(port, guard, ENABLED, 20000);
+                guard.check();
+                if (port.mode() != CONNECTIVITY) throw new ApRejectedException();
+                port.transitionDone(true);
+                liveSsid = latest.connectivitySsid; liveKey = latest.connectivityKey;
+            } catch (Exception failure) {
+                if (attempted) try { port.transitionDone(false); } catch (Exception ignored) { }
+                if (attempted) try {
+                    guard.check();
+                    if (port.mode() == CONNECTIVITY && port.state() != DISABLED) {
+                        port.disable(); waitState(port, guard, DISABLED, 15000);
+                    }
+                } catch (Exception ignored) { }
+                throw failure;
+            }
+            return true;
+        } finally { port.unlock(); }
+    }
     public synchronized void stop(Port port, Guard guard) throws Exception {
         port.lock(guard);
         try {
@@ -113,6 +170,8 @@ public final class ApProfiles {
             }
             liveSsid = null;
             liveKey = null;
+            // A completed, guarded stop is not an unfinished driver start.
+            guard.check(); port.transitionDone(false);
         } finally { port.unlock(); }
     }
     private static void waitState(Port port, Guard guard, int state, long timeout) throws Exception {

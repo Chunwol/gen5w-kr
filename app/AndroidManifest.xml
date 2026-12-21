@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="kr.gen5w.core" android:versionCode="18" android:versionName="0.3.62-rc.1">
+    package="kr.gen5w.core" android:versionCode="106" android:versionName="0.3.171">
     <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="19" />
     <permission android:name="kr.gen5w.permission.HUD_INPUT" android:protectionLevel="signatureOrSystem" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The car framework's activity controller calls getTasks() under the caller's identity when an activity finishes. -->
+    <uses-permission android:name="android.permission.GET_TASKS" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="kr.gen5w.permission.HUD_INPUT" />
     <application android:label="Gen5W KR" android:allowBackup="false">
         <uses-library android:name="com.tcc.iap2" android:required="true" />
@@ -19,6 +22,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="com.hkmc.intent.action.SYSTEM_POWERON" />
+            </intent-filter>
+        </receiver>
+        <!-- Star key shortcut: stays enabled in the portable build, where StartReceiver is disabled
+             so the core never starts itself at boot. It only opens the screen. -->
+        <receiver android:name=".StarReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="kr.gen5w.action.STAR_SHORTCUT" />
             </intent-filter>
         </receiver>
     </application>

@@ -21,6 +21,42 @@ public final class StatusModel {
     private final String swWireless, swTimer, swBluelink, swAdb; // on / off / unknown
     private final String removed; // "<number>:<working|done|failed|none>[:<package id>]"
     private final String saved; // "<number>:<usb|nousb|fail|working|none>"
+    private boolean portable, portableDisabled;
+    private String swDebug = UNKNOWN;
+    private String swCpConsent = UNKNOWN, swCpAutolaunch = UNKNOWN, swCpDisplay = UNKNOWN, swDrivelog = UNKNOWN, swStarKey = UNKNOWN;
+    private String ppResult = "0:none";
+    private String dongle = UNKNOWN;
+    private boolean twoGhzOnly;
+    public String switchDebug() { return swDebug; }
+    public String switchCpConsent() { return swCpConsent; }
+    public String switchCpAutolaunch() { return swCpAutolaunch; }
+    public String switchCpDisplay() { return swCpDisplay; }
+    public String switchDrivelog() { return swDrivelog; }
+    public String switchStarKey() { return swStarKey; }
+    public String projectionResult() { return ppResult; }
+    /** The dongle service's state this boot: ready, waiting, loading, failed, blocked, 2g or unknown. */
+    public String dongle() { return dongle; }
+    /** The Wi-Fi this install chose, as shown on the screen. */
+    public String wifiTypeText() {
+        if (backend.equals("builtin")) return "내장 Wi-Fi";
+        if (backend.equals("dongle")) return "USB 동글";
+        return backend.equals("none") ? "없음 (무선 사용 불가)" : "확인 못 함";
+    }
+    /** What the driver needs from the user right now, in the words the screen shows. */
+    public String dongleText() {
+        if (backend.equals("builtin")) return "해당 없음 (이 차는 내장 Wi-Fi)";
+        if (backend.equals("none")) return twoGhzOnly ? "2.4GHz 전용 동글. 5GHz 동글로 다시 설치하세요" : "지원 동글 없음. 5GHz 동글을 꽂고 다시 설치하세요";
+        if (!backend.equals("dongle")) return "확인 못 함";
+        if (dongle.equals("ready")) return "연결됨";
+        if (dongle.equals("waiting")) return "5GHz 지원 동글을 꽂아 주세요";
+        if (dongle.equals("loading")) return "드라이버 준비 중";
+        if (dongle.equals("failed")) return "드라이버 실패. 동글을 뽑았다 다시 꽂으세요";
+        if (dongle.equals("blocked")) return "재시작 보호로 멈춤. 동글을 뽑았다 다시 꽂으세요";
+        if (dongle.equals("2g")) return "2.4GHz 전용 동글. 5GHz 동글을 꽂아 주세요";
+        return "동글 방식으로 설치됨 (설치 때 정함)";
+    }
+    public boolean portable() { return portable; }
+    public boolean portableRemovalDone() { return portable && portableDisabled && removed.matches("[0-9]+:done"); }
     private RecoveryStatus recovery = RecoveryStatus.parse(null);
     public RecoveryStatus recovery() { return recovery; }
 
@@ -70,7 +106,20 @@ public final class StatusModel {
                 value(statusLines, "removed").length() == 0 ? "0:none" : value(statusLines, "removed"),
                 choice(value(statusLines, "wlan"), "present", "missing"), value(statusLines, "boot"),
                 value(statusLines, "adb_health"), value(statusLines, "adb_result"));
+        parsed.portableDisabled = "0".equals(value(statusLines, "portable_enabled"));
+        parsed.portable = "0".equals(value(statusLines, "portable_enabled")) || "1".equals(value(statusLines, "portable_enabled"));
         parsed.recovery = RecoveryStatus.parse(statusLines);
+        parsed.swDebug = choice(value(statusLines, "sw_debug"), "on", "off");
+        parsed.swCpConsent = choice(value(statusLines, "sw_cp_consent"), "on", "off");
+        parsed.swCpAutolaunch = choice(value(statusLines, "sw_cp_autolaunch"), "on", "off");
+        parsed.swCpDisplay = choice(value(statusLines, "sw_cp_display"), "on", "off");
+        parsed.swDrivelog = choice(value(statusLines, "sw_drivelog"), "on", "off");
+        parsed.swStarKey = choice(value(statusLines, "sw_star_key"), "on", "off");
+        String ppRes = value(statusLines, "pp_result");
+        parsed.ppResult = ppRes.length() == 0 ? "0:none" : ppRes;
+        String dongle = value(statusLines, "dongle");
+        parsed.dongle = dongle.matches("ready|waiting|loading|failed|blocked|2g") ? dongle : UNKNOWN;
+        parsed.twoGhzOnly = "2g-only".equals(value(statusLines, "wifi_why"));
         return parsed;
     }
 
@@ -140,7 +189,7 @@ public final class StatusModel {
     /** Last diagnosis save as the collector reported it, "<number>:<result>". */
     public String savedState() { return saved; }
     /** Last in-car removal, "<number>:<result>[:<package id>]". */
-    public String removedState() { return removed; }
+    public String removedState() { return portable && !portableDisabled && removed.matches("[0-9]+:done") ? "0:none" : removed; }
     public boolean apguardOff() { return apguardOff; }
     public boolean wiredOnly() { return wired; }
     public String why() { return why; }

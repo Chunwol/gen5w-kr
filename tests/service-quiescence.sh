@@ -1,7 +1,23 @@
 #!/bin/bash
+# The real /proc ambiguity guard must see only this fixture's processes.
+# Parallel suites can open unrelated WSL sessions while a stop proof is active.
+# Keep a waiting shell as namespace PID 1 so the fixture supervisor is PID 2.
+if [ "${SERVICE_QUIESCENCE_NAMESPACE:-}" != 1 ]; then
+    command -v unshare >/dev/null 2>&1 || {
+        echo 'FAIL service-quiescence requires unshare with user/PID/mount namespaces' >&2
+        exit 1
+    }
+    SERVICE_QUIESCENCE_NAMESPACE=1 unshare --user --map-root-user --mount --pid --fork --mount-proc \
+        bash -c 'bash "$1"; result=$?; exit "$result"' _ "$0"
+    result=$?
+    [ "$result" = 0 ] || echo 'FAIL isolated service-quiescence fixture (namespace setup or test failure)' >&2
+    exit "$result"
+fi
 cd "$(dirname "$0")/.." || exit 1
 . tests/lib.sh
 W=$(mktemp -d)
+# Persistent leftovers are refused after this wait; keep the suite fast.
+export IT_Q_DRAIN=2
 mkdir -p "$W/data/nemesis/pids" "$W/proc" "$W/apps" "$W/tx"
 echo "$$" > "$W/data/nemesis/svcmgr.pid"
 mkdir -p "$W/tx/lock"
@@ -10,7 +26,13 @@ cat > "$W/nemesis" <<'EOF'
 #!/bin/sh
 case "$1:$2" in
  version:) echo "${QV:-1.16.7}";;
- service:list) [ -z "$QEPOCH" ] || echo "$QEPOCH" > "$QT/data/nemesis/svcmgr.pid"; cat "$QT/inventory";;
+ service:list) [ -z "$QEPOCH" ] || echo "$QEPOCH" > "$QT/data/nemesis/svcmgr.pid"
+  if [ -n "$QFLIP" ]; then
+   n=$(cat "$QT/listcount" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$QT/listcount"
+   # Instance launcher ("am start" shell) ends after the first QFLIP listings.
+   [ "$n" -le "$QFLIP" ] || { [ -z "$QFLIPPID" ] || kill "$QFLIPPID" 2>/dev/null; sed -i 's/|running|[0-9]*/|stopped|0/' "$QT/inventory"; }
+  fi
+  cat "$QT/inventory";;
  service:stop)
   echo "$3" >> "$QT/stops"
   [ "$QSTOPFAIL" != 1 ] || exit 1
@@ -49,6 +71,32 @@ QNOMARK=1 run
 check 'stop API success without durable stop proof refuses' test $? != 0
 new_boot
 check 'stopped registered service is held by supported API' run
+# Repeated barriers without an install in between use the short re-check.
+cp "$W/runner" "$W/fast-runner"
+printf 'q_barrier || exit 1
+q_barrier || exit 1
+q_invalidate
+q_barrier || exit 1
+' >> "$W/fast-runner"
+new_boot; : > "$W/stops"
+QT="$W" mksh "$W/fast-runner" > "$W/out" 2>&1
+fast_rc=$?
+check 'repeated barrier passes' test "$fast_rc" = 0
+check 'repeated barrier without install uses the short re-check' test "$(grep -c 'unchanged since the last full proof' "$W/out")" = 2
+check 'after an install the full proof runs again' test "$(grep -c '^QUIESCENT: owned services stopped' "$W/out")" = 2
+echo 'gen5w.kr.core/uilog|restart|stopped|0' > "$W/inventory"
+cp "$W/runner" "$W/fast-runner2"
+sleep 30 & again_pid=$!
+printf 'q_barrier || exit 1
+echo "gen5w.kr.core/uilog|restart|running|%s" > "%s/inventory"
+q_barrier
+' "$again_pid" "$W" >> "$W/fast-runner2"
+new_boot
+QT="$W" mksh "$W/fast-runner2" > "$W/out" 2>&1
+kill "$again_pid" 2>/dev/null; wait "$again_pid" 2>/dev/null || true
+check 'a service running again is never passed by the short re-check' eval 'test "$(grep -c "unchanged since the last full proof" "$W/out")" = 1 && tail -n 3 "$W/out" | grep -q "^REFUSED"'
+echo 'gen5w.kr.core/uilog|restart|stopped|0' > "$W/inventory"
+new_boot
 sleep 30 & epoch_pid=$!
 QEPOCH="$epoch_pid" run
 check 'supervisor restart between identity and inventory refuses' test $? != 0
@@ -88,11 +136,45 @@ echo "gen5w.kr.core/uilog|restart|running|$session_root" > "$W/inventory"
 QREALROOT="$session_root" run
 orphan_rc=$?
 check 'already-reparented child in owned session cannot pass as baseline stock' test "$orphan_rc" != 0
+check 'refusal names the process left behind' grep -q 'still running after 2s wait:.*:sleep' "$W/out"
 orphan_pid=$(cat "$W/orphan-pid")
 [ "$orphan_rc" != 0 ] || { cat "$W/out"; cat "/proc/$orphan_pid/stat" 2>/dev/null; }
 kill "$session_root" "$orphan_pid" 2>/dev/null || true
 wait "$session_root" 2>/dev/null || true
 echo '00000000-0000-0000-0000-000000000000' > "$W/tx/service-uncertain"
+# Real car (v0.3.64 -> v0.3.65 update): a stopped service shell leaves an
+# orphaned "sleep" in its session for a few seconds. Waited for, not refused.
+sed -e "s#'sleep','300'#'sleep','3'#" -e 's#orphan-#short-#g' "$W/session-root" > "$W/short-root"
+QT="$W" /usr/bin/setsid /usr/bin/python3 "$W/short-root" & short_root=$!
+for attempt in {1..100}; do [ ! -f "$W/short-ready" ] || break; sleep 0.01; done
+echo "gen5w.kr.core/uilog|restart|running|$short_root" > "$W/inventory"
+QREALROOT="$short_root" IT_Q_DRAIN=10 run
+short_rc=$?
+check 'short-lived child left by a stopped service is waited for' test "$short_rc" = 0
+[ "$short_rc" = 0 ] || cat "$W/out"
+check 'waiting never signals the leftover child' eval '! grep -q "kill" "$W/out"'
+wait "$short_root" 2>/dev/null || true
+echo '00000000-0000-0000-0000-000000000000' > "$W/tx/service-uncertain"
+# Real car: the timer's "logcat -s ConsentScreen" reader outlives its stopped
+# shell until the next matching line. Only such a logcat in our session is stopped.
+printf '#!/usr/bin/python3
+import time
+time.sleep(300)
+' > "$W/logcat"; chmod +x "$W/logcat"
+sed -e "s#os.execl('/bin/sleep','sleep','300')#os.execl(os.environ['QT']+'/logcat','logcat','300')#" -e 's#orphan-#lc-#g' "$W/session-root" > "$W/lc-root"
+QT="$W" /usr/bin/setsid /usr/bin/python3 "$W/lc-root" & lc_root=$!
+for attempt in {1..100}; do [ ! -f "$W/lc-ready" ] || break; sleep 0.01; done
+echo "gen5w.kr.core/uilog|restart|running|$lc_root" > "$W/inventory"
+QREALROOT="$lc_root" IT_Q_DRAIN=10 run
+lc_rc=$?
+lc_pid=$(cat "$W/lc-pid")
+check 'leftover logcat of a stopped service is stopped and the proof passes' test "$lc_rc" = 0
+[ "$lc_rc" = 0 ] || cat "$W/out"
+check 'the leftover logcat is reported' grep -q "STOPPED leftover logcat $lc_pid" "$W/out"
+check 'the leftover logcat is gone' eval '! kill -0 "$lc_pid" 2>/dev/null || grep -q " Z " "/proc/$lc_pid/stat"'
+wait "$lc_root" 2>/dev/null || true
+echo '00000000-0000-0000-0000-000000000000' > "$W/tx/service-uncertain"
+echo "gen5w.kr.core/uilog|restart|running|$session_root" > "$W/inventory"
 QSTOPFAIL=1 run
 check 'stop failure refuses preparation' test $? != 0
 new_boot
@@ -176,6 +258,26 @@ QT="$W" mksh "$W/resume-runner" > "$W/out" 2>&1
 check 'unknown transaction state never resumes services' test ! -s "$W/starts"
 check 'unknown generation retains startup hold' test -f "$W/data/nemesis/gen5wkr.install-hold"
 rm "$W/tx/state"
+# NEMESIS lists an instance service as running only while its short "am start"
+# shell lives; package install starts it, so it can end during a capture.
+mkdir -p "$W/apps/gen5w.kr.core"
+printf '[service.0]
+name=core
+kind=instance
+path=kr.gen5w.core/.CoreService
+mode=background
+' > "$W/apps/gen5w.kr.core/NEMESIS.data"
+rm -f "$W/tx/service-uncertain" "$W/tx/service-tracked" "$W/listcount" "$W/data/nemesis/gen5wkr.install-hold"
+: > "$W/stops"
+/usr/bin/setsid /bin/sleep 60 & launcher=$!
+echo "gen5w.kr.core/core|background|running|$launcher" > "$W/inventory"
+QFLIP=2 QFLIPPID=$launcher run
+rc=$?; [ "$rc" = 0 ] || cat "$W/out"
+check 'instance launcher ending during capture is waited for, not refused' test "$rc" = 0
+check 'settled instance launcher needs no forced stop proof failure' eval '! grep -q "launcher changed" "$W/out"'
+kill "$launcher" 2>/dev/null; wait "$launcher" 2>/dev/null || true
+rm -f "$W/listcount" "$W/apps/gen5w.kr.core/NEMESIS.data" "$W/data/nemesis/gen5wkr.install-hold"
+: > "$W/inventory"
 # Legacy prerequisite failure is exercised through the actual install entrypoint.
 mkdir -p "$W/usb" "$W/sys"
 cp tools/integrated/*.sh "$W/usb/"

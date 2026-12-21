@@ -1,7 +1,7 @@
 #!/system/bin/sh
 HOLD_SCRIPT=${0%/*}/install-hold.sh
 . "$HOLD_SCRIPT"
-install_hold && exit 0
+install_hold_wait
 # Collects bounded, privacy-filtered copies of every gen5w package log for the in-car screen.
 # Runs as root next to the HUD service, separate from the wireless supervisor. The screen
 # only reads the two files written here. Every size is capped, and a failure only skips
@@ -344,6 +344,44 @@ deep_logs() {
         done
     done
 }
+# NEMESIS appends service output to logs/<package>/<service>.log with no size limit.
+# Keep each of ours under PKG_LOG_MAX: rewrite in place (same file, so the
+# NEMESIS O_APPEND writer goes on) with only the newest PKG_LOG_KEEP lines.
+PKG_LOG_MAX=${UILOG_TEST_PKG_LOG_MAX:-1048576}
+PKG_LOG_KEEP=2000
+trim_pkg_logs() {
+    typeset d file size tmp total skip line
+    for d in "$LOGS"/gen5w.kr.*; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        tmp=$d/.gen5w-trim.tmp
+        for file in "$d"/*.log; do
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            size=$(file_size "$file") || continue
+            [ "$size" -gt "$PKG_LOG_MAX" ] || continue
+            [ ! -L "$tmp" ] || return 0
+            total=0
+            while IFS= read -r line || [ -n "$line" ]; do total=$((total + 1)); done < "$file"
+            skip=$((total - PKG_LOG_KEEP))
+            {
+                print -r -- "gen5w: trimmed from $size bytes; newest $PKG_LOG_KEEP lines kept"
+                while IFS= read -r line || [ -n "$line" ]; do
+                    if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
+                    print -r -- "$line"
+                done < "$file"
+            } > "$tmp" 2>/dev/null && cat "$tmp" > "$file" 2>/dev/null
+            rm -f "$tmp"
+        done
+    done
+}
+# Saved Android log of logring/wirelog (50 MiB in all), oldest file first.
+# Copied whole and unfiltered. $1: file name (default logcat.txt).
+saved_logcat() {
+    typeset f d="$NEMDIR/gen5wkr.logs" b=${1:-logcat.txt}
+    [ -d "$d" ] && [ ! -L "$d" ] || return 0
+    for f in "$d/$b.4" "$d/$b.3" "$d/$b.2" "$d/$b.1" "$d/$b"; do
+        [ -f "$f" ] && [ ! -L "$f" ] && cat "$f" 2>/dev/null
+    done
+}
 deep_markers() {
     typeset f size
     for f in "$NEMDIR"/gen5wkr.*; do
@@ -388,7 +426,9 @@ collect_deep() {
         for f in wlan0 ap0 p2p0 bt-pan; do ifconfig "$f" 2>&1; done | deep_tail "ifconfig per interface" 40
         err_run core collect netcfg netcfg | deep_tail "netcfg" 20
         ls -ln /data/misc/wifi /data/misc/wifi/sockets /data/misc/dhcp 2>/dev/null | deep_tail "wifi data folders (names only, no contents)" 40
-        err_run core collect kernel dmesg | grep -a -i -E 'bcmdhd|dhd|wlan|wifi|wl_|hostapd|p2p|sdio|firmware|nvram|killed process|out of memory' | deep_tail "kernel messages about wifi" 100
+        # Whole and unfiltered: the kernel log is not saved anywhere else (Wi-Fi/BT driver, USB, OOM).
+        print -r -- "-- kernel log (dmesg, whole)"
+        err_run core collect kernel dmesg
         print -r -- "-- storage and mounts (why the USB drive log may refuse to write)"
         cat "$MOUNTS" 2>/dev/null | grep -a -E 'usb|media_rw|fuse|vold|sdcard|storage' | deep_tail "mount table (usb, fuse, storage)" 30
         ls -ln /mnt /mnt/media_rw /storage /dev/block/vold 2>&1 | deep_tail "storage folders" 40
@@ -404,6 +444,15 @@ collect_deep() {
         ls -ln "$BRIDGE/app" 2>/dev/null | deep_tail "bridge app folder" 30
         print -r -- "-- logcat"
         err_run core collect logcat-main "$LOGCAT" -d -v time | grep -a -v -E '\[TEST\]|ModeManagerService|BluetoothPhoneUtils|AudioPolicy|isDiPOActivated|onBTCMBusyStatusChanged|connectProfile is null|mDeletingStatus = 10|getTopPackageName' | grep -a -E 'FATAL|Gen5w|gen5w|wirelesshost|BridgeHost|hostapd|wpa_supplicant|WifiStateMachine|WifiService|SoftAp|[Tt]ether|[Cc]ar[Pp]lay|iAP2|Iap2|DiPO|PhoneProjection|BTCM|Bluetooth|HFP|A2DP|bt_|btif|WirelessPhoneProjection|[Hh]ot[Ss]pot|[Bb]lue[Ll]ink|[Tt]elematics|[Ss]ubscri|WifiManager|[Ww]ifi[Aa]p|[Tt]oast|ActivityManager.*(died|crash|ANR|Killing|Start proc.*gen5w)|StrictMode' | deep_tail "logcat: wireless, wifi, crashes" 450
+        print -r -- "-- saved Android log (logring): copied whole to logcat-<n>.txt next to this file"
+        print -r -- "-- saved log files on /data (sizes show how far back the ring reaches)"
+        ls -l "$NEMDIR/gen5wkr.logs" 2>&1
+        print -r -- "-- logcat writers (more than one per ring file means interleaved rotation)"
+        ps 2>/dev/null | grep -a logcat
+        print -r -- "-- AP broker stderr (whole)"
+        for f in "$NEMDIR/gen5wkr.errors/broker-stderr.log.1" "$NEMDIR/gen5wkr.errors/broker-stderr.log"; do
+            [ -f "$f" ] && [ ! -L "$f" ] && cat "$f" 2>/dev/null
+        done
         print -r -- '-- collection status and first failures'
         err_export
     } 2>/dev/null >> "$out"
@@ -444,12 +493,25 @@ do_save() {
         # stick that was prepared by someone else. Every path we write is checked right before use.
         if [ ! -L "$dest" ] && mkdir -p "$dest" 2>/dev/null && [ ! -L "$dest" ]             && [ ! -e "$dest/diag-$n.txt.tmp" ] && [ ! -L "$dest/diag-$n.txt" ]             && ( set -C; cat "$tmp" > "$dest/diag-$n.txt.tmp" ) 2>/dev/null             && [ ! -L "$dest/diag-$n.txt.tmp" ] && mv "$dest/diag-$n.txt.tmp" "$dest/diag-$n.txt" 2>/dev/null; then
             result=usb
+            # Full saved Android log next to it. Never fails the save above.
+            if [ ! -e "$dest/logcat-$n.txt" ] && [ ! -L "$dest/logcat-$n.txt" ]; then
+                ( set -C; saved_logcat > "$dest/logcat-$n.txt" ) 2>/dev/null
+                [ -L "$dest/logcat-$n.txt" ] || [ -s "$dest/logcat-$n.txt" ] || rm -f "$dest/logcat-$n.txt" 2>/dev/null
+            fi
+            if [ ! -e "$dest/wireless-$n.txt" ] && [ ! -L "$dest/wireless-$n.txt" ]; then
+                ( set -C; saved_logcat wireless.txt > "$dest/wireless-$n.txt" ) 2>/dev/null
+                [ -L "$dest/wireless-$n.txt" ] || [ -s "$dest/wireless-$n.txt" ] || rm -f "$dest/wireless-$n.txt" 2>/dev/null
+            fi
         else
             [ -L "$dest/diag-$n.txt.tmp" ] || rm -f "$dest/diag-$n.txt.tmp" 2>/dev/null
             result=fail
         fi
     fi
     rm -f "$tmp" "$UI_DIR/deep-save.tmp" "$UI_DIR/deep-in.tmp"
+    # FAT keeps written data in memory. Without this, "saved" appears while the
+    # data is not yet on the stick, and pulling it leaves an unreadable file
+    # (seen on the car: size recorded, first cluster invalid, logcat file 0 B).
+    sync
     set_saved "$n" "$result"
 }
 set_saved() {
@@ -662,6 +724,8 @@ do_remove() {
     for _m in wireless-disabled ap-match ap-hotspot-feature ui-wireless-off ui-timer-off ui-bluelink-off; do
         [ -L "$NEMDIR/gen5wkr.$_m" ] || rm -f "$NEMDIR/gen5wkr.$_m"
     done
+    # Saved Android log of the logring service (stopped with the package above).
+    [ -L "$NEMDIR/gen5wkr.logs" ] || rm -rf "$NEMDIR/gen5wkr.logs"
     set_removed "$n" done
     rm -f "$lock"
     rm -f "$tx/lock/pid"; rmdir "$tx/lock" 2>/dev/null
@@ -794,6 +858,7 @@ trap 'exit 0' HUP INT TERM
 clear_stale_removal
 while :; do
     apply_requests
+    trim_pkg_logs
     round
     apply_requests   # the first pass may come before the folder exists (needed by a save)
     [ -z "$UILOG_TEST_ONCE" ] || exit 0

@@ -1,0 +1,575 @@
+package kr.gen5w.map;
+
+import kr.gen5w.hud.AaNavigationParser;
+import kr.gen5w.hud.ClusterIcon;
+import kr.gen5w.hud.LaneFrame;
+import kr.gen5w.hud.Maneuver;
+import kr.gen5w.hud.StockIdleLaneMerger;
+import kr.gen5w.hud.StockTurn;
+
+import java.util.List;
+
+/**
+ * Combines 5 Hz DR/GPS pose with offline RoadGraphSource geometry to populate
+ * accurate 15-spoke junction side-street masks and highway turn:lanes 0xF1 frames
+ * when phone navigation omitted explicit geometry. Always fails closed cleanly.
+ */
+public final class HudMapMatcher {
+    public static final long MAX_POSE_AGE_MS = 3000L;
+    public static final double MAX_SNAP_DIST_M = 25.0;
+    public static final double MAX_SNAP_HEADING_DIFF_DEG = 40.0;
+    public static final long MAX_MATCH_DIST_M = 550L;
+    /** Edges looked at when the nearest one cannot be confirmed (see match). */
+    private static final int MAX_SNAP_CANDIDATES = 3;
+    /** An alternative edge may be at most this much farther from the pose than the nearest one. */
+    private static final double ALT_SNAP_EXTRA_XTE_M = 8.0;
+    /** An alternative edge is accepted only when its junction is this close to the phone distance. */
+    private static final double ALT_SNAP_MAX_DIST_ERR_M = 25.0;
+
+    public static final class MatchResult {
+        public final boolean confident;
+        public final int sideStreetMask;
+        public final int mainExitAngleDeg;
+        public final int directionType;
+        public final byte[] synthesizedLanes;
+        public final String diagnostic;
+        public final String snappedRoadName;
+        public final String exitRoadName;
+        public final String stockLabel;
+        public final boolean roundabout;
+        public final boolean exitTunnel;
+        public final int roadFeatureIcon;
+        public final RoadGraphSource.RouteStep routeStep;
+        /** Stock guide value the map stores for the confirmed (approach -> exit) pair, see RoadGraphSource#guideCode. */
+        public final int guideValue;
+        /** Stock cluster code for {@link #guideValue}, ClusterIcon.NONE when the map has none. */
+        public final int guideIcon;
+        /** |map walk - phone distance| in metres for a confident result, NaN otherwise. */
+        public final double distanceErrorM;
+
+        private MatchResult(
+                boolean confident,
+                int sideStreetMask,
+                int mainExitAngleDeg,
+                int directionType,
+                byte[] synthesizedLanes,
+                String diagnostic,
+                String snappedRoadName,
+                String exitRoadName,
+                String stockLabel,
+                boolean roundabout,
+                boolean exitTunnel,
+                int roadFeatureIcon,
+                double distanceErrorM,
+                RoadGraphSource.RouteStep routeStep,
+                int guideValue) {
+            this.confident = confident;
+            this.sideStreetMask = sideStreetMask;
+            this.mainExitAngleDeg = mainExitAngleDeg;
+            this.directionType = directionType;
+            this.synthesizedLanes = synthesizedLanes;
+            this.diagnostic = diagnostic;
+            this.snappedRoadName = snappedRoadName == null ? "" : snappedRoadName;
+            this.exitRoadName = exitRoadName == null ? "" : exitRoadName;
+            this.stockLabel = stockLabel;
+            this.roundabout = roundabout;
+            this.exitTunnel = exitTunnel;
+            this.roadFeatureIcon = roadFeatureIcon;
+            this.distanceErrorM = distanceErrorM;
+            this.routeStep = routeStep;
+            this.guideValue = guideValue;
+            this.guideIcon = HafGuideCodes.clusterIcon(guideValue);
+        }
+
+        static MatchResult fail(String diag) {
+            return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false,
+                    ClusterIcon.NONE, Double.NaN, null, HafGuideCodes.NO_DATA);
+        }
+    }
+
+    /** Looser angle error accepted when the phone angle has a single branch on its side. */
+    private static final double WIDE_UNIQUE_ERR_DEG = 60.0;
+
+    private final RoadGraphSource[] sources;
+
+    public HudMapMatcher(RoadGraphSource... sources) {
+        this.sources = sources == null ? new RoadGraphSource[0] : sources;
+    }
+
+    /** Returns the snapped offline road name at rawPose, or empty string if unavailable. */
+    public String snapRoadName(VehiclePose rawPose, long nowMs) {
+        if (rawPose == null || !rawPose.isValidCoordinate()) return "";
+        long ageMs = nowMs - rawPose.elapsedMs;
+        if (ageMs < 0L || ageMs > MAX_POSE_AGE_MS) return "";
+        RoadGraphSource active = activeSource();
+        if (active == null) return "";
+        VehiclePose pose = rawPose.extrapolate(nowMs);
+        RoadGraphSource.EdgeMatch snapped = active.snap(pose, 18.0, MAX_SNAP_HEADING_DIFF_DEG);
+        if (snapped == null || snapped.confidence < 0.50f || snapped.crossTrackErrorM > 18.0) return "";
+        return snapped.roadName != null ? snapped.roadName : "";
+    }
+
+    public MatchResult match(
+            VehiclePose rawPose,
+            Maneuver maneuver,
+            int effectiveIcon,
+            long distanceMeters,
+            long nowMs) {
+        if ((effectiveIcon <= 0 && !ClusterIcon.isRoundabout(maneuver))
+                || distanceMeters < 0 || distanceMeters > MAX_MATCH_DIST_M) {
+            return MatchResult.fail("out_of_range");
+        }
+        if (rawPose == null || !rawPose.isValidCoordinate()) {
+            return MatchResult.fail("no_pose");
+        }
+        if (!Float.isNaN(rawPose.accuracyM) && rawPose.accuracyM > 30.0f) {
+            return MatchResult.fail("poor_accuracy:" + Math.round(rawPose.accuracyM));
+        }
+        long ageMs = nowMs - rawPose.elapsedMs;
+        if (ageMs < 0L || ageMs > MAX_POSE_AGE_MS) {
+            return MatchResult.fail("stale_pose:" + ageMs);
+        }
+
+        RoadGraphSource active = activeSource();
+        if (active == null) {
+            return MatchResult.fail("no_map_source");
+        }
+
+        VehiclePose pose = rawPose.extrapolate(nowMs);
+        List<RoadGraphSource.EdgeMatch> hits = active.snapCandidates(
+                pose, MAX_SNAP_DIST_M, MAX_SNAP_HEADING_DIFF_DEG, MAX_SNAP_CANDIDATES);
+        RoadGraphSource.EdgeMatch snapped = hits == null || hits.isEmpty() ? null : hits.get(0);
+        if (snapped == null || snapped.confidence < 0.45f || snapped.crossTrackErrorM > MAX_SNAP_DIST_M) {
+            return MatchResult.fail("snap_miss");
+        }
+
+        MatchResult res = matchEdge(active, snapped, maneuver, effectiveIcon, distanceMeters, 0);
+        if (res.confident) return res;
+
+        // A frontage or service road a few metres from the main road can win the snap by a metre (car log
+        // 2026-12-10: a 1-lane unnamed road 4 m away beat the 4-lane main road 5 m away, and the Y fork the phone
+        // announced 344 m ahead sits 331 m ahead on the main road).  When the nearest edge cannot be confirmed,
+        // look at the next ones, but only accept an edge that is nearly as close as the first and whose junction
+        // agrees with the phone distance tightly.
+        MatchResult best = null;
+        for (int i = 1; hits != null && i < hits.size(); i++) {
+            RoadGraphSource.EdgeMatch alt = hits.get(i);
+            if (alt == null || alt.edgeId == snapped.edgeId || alt.confidence < 0.45f
+                    || alt.crossTrackErrorM > MAX_SNAP_DIST_M
+                    || alt.crossTrackErrorM > snapped.crossTrackErrorM + ALT_SNAP_EXTRA_XTE_M) {
+                continue;
+            }
+            MatchResult r = matchEdge(active, alt, maneuver, effectiveIcon, distanceMeters, i);
+            if (r.confident && r.distanceErrorM <= ALT_SNAP_MAX_DIST_ERR_M
+                    && (best == null || r.distanceErrorM < best.distanceErrorM)) {
+                best = r;
+            }
+        }
+        return best != null ? best : res;
+    }
+
+    private MatchResult matchEdge(
+            RoadGraphSource active,
+            RoadGraphSource.EdgeMatch snapped,
+            Maneuver maneuver,
+            int effectiveIcon,
+            long distanceMeters,
+            int altIndex) {
+        double targetDist = distanceMeters;
+        double tolerance = Math.max(45.0, targetDist * 0.25);
+        String afterRoad = maneuver != null ? usableRoadName(maneuver.afterRoad) : null;
+
+        RoadGraphSource.NodeSpokes spokes = active.walkToJunction(snapped, targetDist, tolerance, afterRoad);
+        if (spokes == null || spokes.outgoingBearingsDeg == null || spokes.outgoingBearingsDeg.length == 0) {
+            return MatchResult.fail("junction_miss:e=" + snapped.edgeId);
+        }
+
+        boolean phoneRotary = isRoundaboutManeuver(maneuver, effectiveIcon);
+        if (spokes.roundabout != phoneRotary) {
+            return MatchResult.fail("rotary_mismatch:map=" + (spokes.roundabout ? 1 : 0)
+                    + ",phone=" + (phoneRotary ? 1 : 0));
+        }
+
+        double maxDistErr = Math.max(55.0, targetDist * 0.30);
+        if (Math.abs(spokes.walkedDistanceM - targetDist) > maxDistErr) {
+            return MatchResult.fail("stale_dist_mismatch:walk=" + Math.round(spokes.walkedDistanceM)
+                    + ",target=" + Math.round(targetDist));
+        }
+
+        int n = spokes.outgoingBearingsDeg.length;
+        int expectedAngle = expectedTurnAngle(maneuver, effectiveIcon);
+        if (!spokes.roundabout && n < 2
+                && expectedAngle != Maneuver.UNKNOWN_ANGLE && Math.abs(expectedAngle) >= 25) {
+            return MatchResult.fail("stale_no_branch:n=" + n);
+        }
+
+        // The first branching node inside the window is not always the maneuver's node: a side street a block
+        // earlier, or a small connector or one-way inbound link with no spoke on the phone's turn side, can come
+        // first.  Look at up to two more branching nodes inside the distance error limit and keep the one whose
+        // exit fits the phone's turn and whose distance is closest to the phone's (a later node has to be at
+        // least 10 m closer to replace an earlier one, so equal-looking nodes do not flip).  Car log 2026-12-10:
+        // node 1515 (no right branch) sat 66 m before node 202 (the right turn, 11 m from the phone distance),
+        // and node 495 was accepted 55 m before the node 115 the phone meant.
+        RoadGraphSource.NodeSpokes pick = null;
+        int[] pickRel = null;
+        int chosenIdx = -1;
+        int roadFeature = ClusterIcon.NONE;
+        double pickErr = Double.MAX_VALUE;
+        RoadGraphSource.NodeSpokes nearest = spokes;
+        double nearestErr = Double.MAX_VALUE;
+        RoadGraphSource.NodeSpokes cur = spokes;
+        for (int cand = 0; cur != null && cand < 3; cand++) {
+            int[] rel = relativeAngles(cur);
+            int idx = pickExitSpoke(cur, rel, maneuver, effectiveIcon);
+            double err = Math.abs(cur.walkedDistanceM - targetDist);
+            if (err < nearestErr) {
+                nearest = cur;
+                nearestErr = err;
+            }
+            if (idx >= 0) {
+                int grade = pickGradeIcon(cur, effectiveIcon, idx, rel, err);
+                // A closer, verified grade transition is stronger evidence than
+                // the usual 10 m margin between two ordinary junctions.
+                boolean strongerGrade = grade != ClusterIcon.NONE && roadFeature == ClusterIcon.NONE
+                        && err < pickErr;
+                if (pick == null || strongerGrade || err + 10.0 < pickErr) {
+                    pick = cur;
+                    pickRel = rel;
+                    chosenIdx = idx;
+                    pickErr = err;
+                    roadFeature = grade;
+                }
+            }
+            if (cur.roundabout) break;
+            RoadGraphSource.NodeSpokes next = active.walkToNextJunction(
+                    snapped, cur.walkedDistanceM, targetDist + maxDistErr, afterRoad);
+            if (next == null || next.nodeId == cur.nodeId || next.roundabout
+                    || next.outgoingBearingsDeg == null || next.outgoingBearingsDeg.length < 2
+                    || next.walkedDistanceM <= cur.walkedDistanceM + 1.0
+                    || Math.abs(next.walkedDistanceM - targetDist) > maxDistErr) {
+                break;
+            }
+            cur = next;
+        }
+        if (chosenIdx < 0) {
+            return MatchResult.fail("exit_contradiction:n=" + nearest.nodeId);
+        }
+        spokes = pick;
+        int[] relAngles = pickRel;
+        n = spokes.outgoingBearingsDeg.length;
+
+        int mainRel = relAngles[chosenIdx];
+        int mask = StockTurn.maskFromAnglesAndMain(relAngles, mainRel);
+        int dirType = StockTurn.directionFromAngle(mainRel);
+
+        byte[] lanes = null;
+        RoadGraphSource.EdgeMatch approach = spokes.approachEdge != null ? spokes.approachEdge : snapped;
+        if (approach.laneCount >= 1 && approach.laneCount <= 8 && approach.laneAngles != null) {
+            lanes = buildMapLanes(approach, snapped, mainRel, effectiveIcon);
+        }
+
+        String snappedName = snapped.roadName != null && !snapped.roadName.isEmpty()
+                ? snapped.roadName
+                : (approach.roadName != null ? approach.roadName : "");
+        String exitName = (spokes.outgoingRoadNames != null && chosenIdx < spokes.outgoingRoadNames.length
+                && spokes.outgoingRoadNames[chosenIdx] != null)
+                ? spokes.outgoingRoadNames[chosenIdx] : "";
+        int exitEdge = spokes.outgoingEdgeIds != null && chosenIdx < spokes.outgoingEdgeIds.length
+                ? spokes.outgoingEdgeIds[chosenIdx] : -1;
+        int guideValue = exitEdge >= 0 ? active.guideCode(approach.edgeId, exitEdge) : HafGuideCodes.NO_DATA;
+        boolean exitTun = spokes.outgoingLinkAttrs != null
+                && chosenIdx < spokes.outgoingLinkAttrs.length
+                && (spokes.outgoingLinkAttrs[chosenIdx] & RoadGraphSource.ATTR_TUNNEL) != 0;
+        String diag = "node=" + spokes.nodeId
+                + ",walk=" + Math.round(spokes.walkedDistanceM)
+                + ",xte=" + Math.round(snapped.crossTrackErrorM)
+                + ",spokes=" + n
+                + ",mainRel=" + mainRel
+                + ",mask=0x" + Integer.toHexString(mask)
+                + (spokes.roundabout ? ",rot=1" : "")
+                + (exitTun ? ",tun=1" : "")
+                + (roadFeature != ClusterIcon.NONE ? ",roadIcon=0x" + Integer.toHexString(roadFeature) : "")
+                + (lanes != null ? ",mapLanes=" + approach.laneCount : "")
+                + (altIndex > 0 ? ",alt=" + altIndex : "")
+                + (guideValue >= 0 ? ",rg=0x" + Integer.toHexString(guideValue)
+                        : guideValue == HafGuideCodes.NO_RECORD ? ",rg=none" : "");
+        String exitLabel = exitName.trim();
+        String label = exitTun && exitLabel.length() > 2 && exitLabel.endsWith("터널")
+                ? exitLabel : approach.intersectionName;
+        return new MatchResult(true, mask, mainRel, dirType, lanes, diag, snappedName, exitName,
+                label, spokes.roundabout, exitTun, roadFeature, pickErr,
+                spokes.outgoingEdgeIds != null
+                        && chosenIdx < spokes.outgoingEdgeIds.length
+                        ? new RoadGraphSource.RouteStep(active, snapped, approach.edgeId,
+                                spokes.outgoingEdgeIds[chosenIdx], spokes.roundabout) : null,
+                guideValue);
+    }
+
+    private static int pickGradeIcon(RoadGraphSource.NodeSpokes spokes, int icon, int chosen,
+                                     int[] angles, double distanceError) {
+        int[] attrs = spokes.outgoingLinkAttrs;
+        if (spokes.roundabout || attrs == null || attrs.length != angles.length || spokes.approachEdge == null
+                || distanceError > 25.0 || spokes.approachEdge.crossTrackErrorM > 12.0) return ClusterIcon.NONE;
+        // Only generic straight/slight/fork guidance can acquire a map road feature.
+        int expected = expectedTurnAngle(null, icon);
+        if (!(ClusterIcon.tunnelEntranceIcon(icon) || icon == AaNavigationParser.FORK_LEFT
+                || icon == AaNavigationParser.FORK_RIGHT)
+                || expected == Maneuver.UNKNOWN_ANGLE) return ClusterIcon.NONE;
+        int main = angles[chosen];
+        double angleError = VehiclePose.angularDiffDeg(main, expected);
+        if (Math.abs(main) > 65 || angleError > 30.0
+                || (expected > 0 && main < 12) || (expected < 0 && main > -12)) return ClusterIcon.NONE;
+        for (int i = 0; i < angles.length; i++) {
+            if (i != chosen && VehiclePose.angularDiffDeg(angles[i], expected) < angleError + 12) {
+                return ClusterIcon.NONE;
+            }
+        }
+        final int gradeMask = RoadGraphSource.ATTR_OVERPASS | RoadGraphSource.ATTR_UNDERPASS;
+        final int featureMask = gradeMask | RoadGraphSource.ATTR_TUNNEL;
+        if ((spokes.approachEdge.linkAttrs & featureMask) != 0) return ClusterIcon.NONE;
+        int feature = attrs[chosen] & featureMask;
+        if (feature == RoadGraphSource.ATTR_UNDERPASS) {
+            return main >= 12 ? ClusterIcon.UNDERPASS_ENTRY_R : ClusterIcon.UNDERPASS_ENTRY_LC;
+        }
+        if (feature == RoadGraphSource.ATTR_OVERPASS) {
+            return main >= 12 ? ClusterIcon.OVERPASS_ENTRY_R : ClusterIcon.OVERPASS_ENTRY_LC;
+        }
+        if (feature != 0 || angles.length < 2) return ClusterIcon.NONE;
+        int gradeIdx = -1;
+        int gradeAttr = 0;
+        for (int i = 0; i < angles.length; i++) {
+            if (i == chosen) continue;
+            int attr = attrs[i] & featureMask;
+            if (attr != RoadGraphSource.ATTR_UNDERPASS && attr != RoadGraphSource.ATTR_OVERPASS) continue;
+            int sep = angles[i] - main;
+            if (Math.abs(angles[i]) > 65 || Math.abs(sep) < 12) continue;
+            if (gradeIdx >= 0) return ClusterIcon.NONE;
+            gradeIdx = i;
+            gradeAttr = attr;
+        }
+        if (gradeIdx < 0) return ClusterIcon.NONE;
+        int separation = angles[gradeIdx] - main;
+        if (gradeAttr == RoadGraphSource.ATTR_UNDERPASS) {
+            return separation > 0 ? ClusterIcon.UNDERPASS_SIDE_L : ClusterIcon.UNDERPASS_SIDE_R;
+        }
+        return separation > 0 ? ClusterIcon.OVERPASS_SIDE_L : ClusterIcon.OVERPASS_SIDE_R;
+    }
+
+    /** Name shown with a turn. The phone's own signpost text ("신천동, 광명", "OO 방면") is what the driver reads on the
+     * road, so it wins; the map's intersection name is only used when the phone gave nothing or only a bare
+     * maneuver word. With stock matching off the phone text is passed through unchanged. */
+    public static String displayLabel(String phoneLabel, String stockLabel, boolean stockEnabled) {
+        if (!stockEnabled) return phoneLabel == null ? "" : phoneLabel;
+        String phone = phoneLabel == null ? "" : phoneLabel.trim();
+        boolean bare = phone.isEmpty() || phone.equals("직진") || phone.equals("좌회전")
+                || phone.equals("우회전") || phone.equals("유턴");
+        if (!bare) return phoneLabel;
+        return stockLabel == null ? "" : stockLabel;
+    }
+
+    private static String usableRoadName(String text) {
+        if (text == null) return null;
+        String name = text.trim();
+        return name.endsWith("방면") || name.endsWith("방향") ? null : name;
+    }
+
+    private RoadGraphSource activeSource() {
+        for (int i = 0; i < sources.length; i++) {
+            if (sources[i] != null && sources[i].isAvailable()) return sources[i];
+        }
+        return null;
+    }
+
+    private static boolean isRoundaboutManeuver(Maneuver m, int icon) {
+        if ((icon >= 0x60 && icon <= 0x6b) || (icon >= 0xc0 && icon <= 0xcb)) return true;
+        return m != null && (m.junctionType == 1 || m.type == 6 || m.type == 7
+                || m.type == 18 || m.type == 19 || (m.type >= 28 && m.type <= 46));
+    }
+
+    private static boolean directionSignCompatible(int expectedAngle, int candidateRel) {
+        if (expectedAngle == Maneuver.UNKNOWN_ANGLE) return true;
+        if (Math.abs(expectedAngle) >= 160) return Math.abs(candidateRel) >= 130;
+        if (expectedAngle >= 25 && expectedAngle <= 155) return candidateRel > -10;
+        if (expectedAngle <= -25 && expectedAngle >= -155) return candidateRel < 10;
+        return true;
+    }
+
+    private static int[] relativeAngles(RoadGraphSource.NodeSpokes spokes) {
+        int[] rel = new int[spokes.outgoingBearingsDeg.length];
+        for (int i = 0; i < rel.length; i++) {
+            rel[i] = VehiclePose.signedRelativeDeg(spokes.outgoingBearingsDeg[i], spokes.incomingHeadingDeg);
+        }
+        return rel;
+    }
+
+    private int pickExitSpoke(
+            RoadGraphSource.NodeSpokes spokes,
+            int[] relAngles,
+            Maneuver maneuver,
+            int effectiveIcon) {
+        int n = relAngles.length;
+        int expectedAngle = expectedTurnAngle(maneuver, effectiveIcon);
+        String afterNorm = CompactMapPackReader.normalizeRoad(maneuver != null ? usableRoadName(maneuver.afterRoad) : null);
+
+        // First try afterRoad match within plausible angular window (<= 60 deg & compatible side).
+        if (!afterNorm.isEmpty()) {
+            int bestNameIdx = -1;
+            int bestNameAngleErr = 999;
+            boolean tiedName = false;
+            for (int i = 0; i < n; i++) {
+                String outNorm = CompactMapPackReader.normalizeRoad(
+                        spokes.outgoingRoadNames != null && i < spokes.outgoingRoadNames.length
+                                ? spokes.outgoingRoadNames[i] : "");
+                if (!outNorm.isEmpty() && (outNorm.equals(afterNorm) || outNorm.contains(afterNorm) || afterNorm.contains(outNorm))) {
+                    if (!directionSignCompatible(expectedAngle, relAngles[i])) continue;
+                    int err = expectedAngle == Maneuver.UNKNOWN_ANGLE ? 0
+                            : (int) VehiclePose.angularDiffDeg(relAngles[i], expectedAngle);
+                    if (err <= 60 && err < bestNameAngleErr) {
+                        bestNameAngleErr = err;
+                        bestNameIdx = i;
+                        tiedName = false;
+                    } else if (err <= 60 && err == bestNameAngleErr) {
+                        tiedName = true;
+                    }
+                }
+            }
+            if (bestNameIdx >= 0 && !tiedName) return bestNameIdx;
+        }
+
+        // Next, for roundabouts with explicit exit number, walk exits in rotary travel order.
+        if (spokes.roundabout && maneuver != null && maneuver.roundaboutExit >= 1 && maneuver.roundaboutExit <= n) {
+            boolean cw = maneuver.drivingSide == 1;
+            int[] order = new int[n];
+            int[] keys = new int[n];
+            for (int i = 0; i < n; i++) {
+                order[i] = i;
+                int a = ((relAngles[i] % 360) + 360) % 360;
+                int k = cw ? ((a - 180 + 360) % 360) : ((180 - a + 360) % 360);
+                keys[i] = k == 0 ? 360 : k;
+            }
+            for (int i = 1; i < n; i++) {
+                int oi = order[i];
+                int ki = keys[i];
+                int j = i - 1;
+                while (j >= 0 && keys[j] > ki) {
+                    order[j + 1] = order[j];
+                    keys[j + 1] = keys[j];
+                    j--;
+                }
+                order[j + 1] = oi;
+                keys[j + 1] = ki;
+            }
+            int cand = order[maneuver.roundaboutExit - 1];
+            if (expectedAngle == Maneuver.UNKNOWN_ANGLE
+                    || VehiclePose.angularDiffDeg(relAngles[cand], expectedAngle) <= 60.0) {
+                return cand;
+            }
+        }
+
+        if (expectedAngle == Maneuver.UNKNOWN_ANGLE) return n == 1 ? 0 : -1;
+
+        double maxErr = spokes.roundabout ? 55.0 : 45.0;
+        int bestIdx = -1;
+        double bestErr = 999.0;
+        for (int i = 0; i < n; i++) {
+            if (!directionSignCompatible(expectedAngle, relAngles[i])) continue;
+            double err = VehiclePose.angularDiffDeg(relAngles[i], expectedAngle);
+            if (err <= maxErr && err < bestErr) {
+                bestErr = err;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0 || spokes.roundabout) return bestIdx;
+
+        // Phone turn angles are coarse (a ramp often reports 90 degrees while the
+        // map geometry is 35).  When exactly one branch leaves on the turn side
+        // and it is within WIDE_UNIQUE_ERR_DEG of the phone angle, take it; two
+        // or more candidates stay unresolved.
+        int onlyIdx = -1;
+        int sideCount = 0;
+        for (int i = 0; i < n; i++) {
+            if (Math.abs(relAngles[i]) < 15 || !directionSignCompatible(expectedAngle, relAngles[i])) continue;
+            sideCount++;
+            if (VehiclePose.angularDiffDeg(relAngles[i], expectedAngle) <= WIDE_UNIQUE_ERR_DEG) onlyIdx = i;
+        }
+        return sideCount == 1 ? onlyIdx : -1;
+    }
+
+    private static int expectedTurnAngle(Maneuver m, int icon) {
+        if (m != null && m.exitAngle != Maneuver.UNKNOWN_ANGLE) {
+            int a = m.exitAngle;
+            if (a > 180 && a <= 360) a -= 360;
+            return a;
+        }
+        if ((icon >= 0x60 && icon <= 0x6b) || (icon >= 0xc0 && icon <= 0xcb)) {
+            if (icon == 0x60 || icon == 0xc1) return 0;
+            int d = StockTurn.directionForIcon(icon);
+            return d <= 24 ? (int) Math.round(d * 7.5) : (int) Math.round((d - 48) * 7.5);
+        }
+        switch (icon) {
+            case 0x41: case 0xac: case ClusterIcon.IC_ENTER_C: case ClusterIcon.IC_EXIT_C:
+            case ClusterIcon.OVERPASS_ENTRY_R: case ClusterIcon.OVERPASS_ENTRY_LC:
+            case ClusterIcon.UNDERPASS_ENTRY_R: case ClusterIcon.UNDERPASS_ENTRY_LC:
+            case ClusterIcon.OVERPASS_SIDE_L: case ClusterIcon.OVERPASS_SIDE_R:
+            case ClusterIcon.UNDERPASS_SIDE_L: case ClusterIcon.UNDERPASS_SIDE_R:
+                return 0;
+            case 0x42: case 0x90: case AaNavigationParser.FORK_RIGHT:
+            case ClusterIcon.IC_ENTER_R: case ClusterIcon.IC_EXIT_R:
+                return 45;
+            case 0x43:
+                return 90;
+            case 0x44:
+                return 135;
+            case 0x45:
+                return -135;
+            case 0x46: case ClusterIcon.UNPROTECTED_LEFT:
+                return -90;
+            case 0x47: case 0x91: case AaNavigationParser.FORK_LEFT:
+            case ClusterIcon.IC_ENTER_L: case ClusterIcon.IC_EXIT_L:
+                return -45;
+            case 0x48: case 0x49:
+                return 180;
+            default:
+                return Maneuver.UNKNOWN_ANGLE;
+        }
+    }
+
+    private static byte[] buildMapLanes(
+            RoadGraphSource.EdgeMatch edge,
+            RoadGraphSource.EdgeMatch snapped,
+            int mainRelDeg,
+            int icon) {
+        if (snapped == null || snapped.crossTrackErrorM > 20.0 || snapped.confidence < 0.50f) return null;
+        int count = edge.laneCount;
+        if (count < 1 || count > 8 || edge.laneAngles == null || edge.laneAngles.length < count) return null;
+        boolean[] rec = new boolean[count];
+        int populated = 0;
+        int matched = 0;
+        boolean needTurnArrow = Math.abs(mainRelDeg) >= 30;
+        boolean sawCompatibleTurn = false;
+        for (int i = 0; i < count; i++) {
+            int[] angles = edge.laneAngles[i];
+            if (angles == null || angles.length == 0) continue;
+            populated++;
+            for (int a : angles) {
+                if (VehiclePose.angularDiffDeg(a, mainRelDeg) <= 35.0) {
+                    rec[i] = true;
+                    matched++;
+                    if (needTurnArrow) {
+                        if (Math.abs(mainRelDeg) >= 150) {
+                            if (Math.abs(a) >= 135) sawCompatibleTurn = true;
+                        } else if ((mainRelDeg > 0 && a >= 25) || (mainRelDeg < 0 && a <= -25)) {
+                            sawCompatibleTurn = true;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        if (populated == 0 || matched == 0 || (needTurnArrow && !sawCompatibleTurn)) return null;
+        byte[] frame = StockIdleLaneMerger.encodeMulti(count, edge.laneAngles, rec, icon, mainRelDeg);
+        byte[] clr = LaneFrame.clear();
+        if (frame.length == clr.length && java.util.Arrays.equals(frame, clr)) return null;
+        return frame;
+    }
+}

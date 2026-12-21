@@ -5,7 +5,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 check() { local name=$1; shift; if "$@"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $name"; fi; }
-W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+W=$(mktemp -d); trap 'rc=$?; rm -rf "$W"; exit $rc' EXIT
 PKG=$W/pkg; mkdir -p "$PKG/bin" "$W/sys/priv-app"
 cp -r "$ROOT/packages/consent-timer/scripts" "$ROOT/packages/consent-timer/NEMESIS.data" "$PKG/"
 printf '#!/bin/sh\n[ "$1" = verify ] && grep -qx stock "$2" && [ "$3" = 97e7e258df34d76ed61a714f83de4bf0fbc3d6b6188055c941ad2689f72595af ]\n' > "$PKG/bin/sha256-check"
@@ -44,6 +44,9 @@ check 'passing stock check closes after the short delay' closed
 check 'timer logs startup and accepted state' eval 'grep -q "timer: started" "$W/timer.log" && grep -q "timer: state accepted" "$W/timer.log"'
 check 'timer logs close request' grep -q 'timer: sending delayed close request' "$W/timer.log"
 check 'timer records close broadcast command completion' grep -q 'timer: close broadcast command completed' "$W/timer.log"
+# Car 2026-11-21: on the background queue the close waited 31 s behind the
+# ordered BOOT_COMPLETED dispatch. FLAG_RECEIVER_FOREGROUND (0x10000000).
+check 'close request uses the foreground broadcast queue' grep -qx 'broadcast -f 268435456 -a com.hkmc.intent.action.CLOSE_CONSENTSCREEN_FORCE' "$W/am.log"
 touch "$W/data/nemesis/gen5wkr.ui-timer-off"
 feed "$OK|2"; run
 check 'screen switch off: stock check does not close' eval '! closed'
@@ -115,5 +118,23 @@ echo 1 > "$W/booted"
 echo 0 > "$W/booted"; feed "$OK|5"; ( sleep 2; echo 1 > "$W/booted" ) & TEST_OLD_BOOT_WAIT=1 TEST_BOOT_WAIT= run; wait
 check 'slow boot is not abandoned at the old 30-second limit' closed
 echo 1 > "$W/booted"
+# Exercise the actual production startup branch, not TIMER_TEST_GETPROP.
+mkdir -p "$W/startup-bin"
+cp "$W/getprop" "$W/startup-bin/getprop"
+cat > "$W/startup-bin/sleep" <<'S'
+#!/bin/sh
+echo "$1" >> "$TIMER_STARTUP_POLLS"
+echo 1 > "$TIMER_STARTUP_BOOT"
+S
+chmod 755 "$W/startup-bin/sleep" "$W/startup-bin/getprop"
+printf '#!/bin/sh\necho %s\n' "\"$OK\"" > "$W/logcat"
+chmod 755 "$W/logcat"
+echo 0 > "$W/booted"; rm -rf "$PKG/run"; : > "$W/am.log"; : > "$W/startup-polls"
+env -u TIMER_TEST_GETPROP PATH="$W/startup-bin:$PATH" TIMER_STARTUP_POLLS="$W/startup-polls" TIMER_STARTUP_BOOT="$W/booted" \
+ TIMER_TEST_SYS="$W/sys" TIMER_TEST_LOGCAT="$W/logcat" TIMER_TEST_AM="$W/am" TIMER_TEST_ONCE=1 TIMER_AM_LOG="$W/am.log" \
+ mksh "$PKG/scripts/timer.sh" > "$W/startup.log" 2>&1
+check 'production boot completion is sampled at one second, not five' grep -qx 1 "$W/startup-polls"
+check 'production startup still closes through the stock request' closed
+
 echo "== timer: $pass passed, $fail failed"
 [ "$fail" = 0 ]
