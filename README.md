@@ -17,8 +17,24 @@
 
 </div>
 
-> [!CAUTION]
-> **헤드유닛을 잃을 수 있는 실험입니다.** 설치는 시스템 파일과 설정을 바꿉니다. 개발 중 다른 설치본으로 V039 헤드유닛이 부팅하지 못해 **메인보드를 교체한 사례**가 있었습니다(원인은 확정하지 못했습니다). [설치 전 복구 준비 체크리스트](docs/pre-install-recovery-checklist.md)를 마치고, 위험을 감수할 수 있을 때만 설치하세요.
+## 🔧 차에서 무엇을 바꾸나요?
+
+설치기는 차에 있는 순정 파일을 검사해 **아래 목록 안의 파일만** 바꿉니다. 바꾸기 전에 순정 원본을 차 안에 그대로 보관하고, 제거할 때 그 원본으로 되돌립니다. 순정 파일이 예상한 모양이 아니면 그 기능만 건너뛰거나 설치를 멈춥니다.
+
+| 바꾸는 파일 (`/system`) | 이유 |
+|---|---|
+| `app/Iap2ServerApp.odex`, `lib/libiap2session.so` | CarPlay 블루투스 시작, 차선 안내 수신 |
+| `app/HKMC_DiPO.odex`, `app/HKMC_GPM.odex`, `lib/libautoreceiver_infobank.so` | 무선 CarPlay·Android Auto 연결, 길안내 전달 |
+| `app/HKMC_WifiSettings.odex` | 무선 연결용 Wi-Fi(AP) 제어 |
+| `lib/libCarPlayAudio.so` | CarPlay 오디오 형식 |
+| `etc/permissions/*.xml` (무선 CarPlay·AA·핫스팟·Wi-Fi 기능 선언), `featurexml.cfg` | 순정 무선 기능 켜기 |
+| `build.prop` | 순정 앱 4개(DiPO, Google 프로젝션, 내비, 폰 프로젝션)를 우리 시작 스크립트를 거쳐 실행하는 `wrap.*` 줄. 스크립트가 없으면 순정 그대로 실행 |
+| `etc/qb_runtime.sh` | 부팅 중 순정 스크립트에 **한 줄** 추가: 이상 부팅을 감지해 자동 적용을 멈추는 감시기를 백그라운드로 띄움. 부팅은 이 줄을 기다리지 않고, 감시기 파일이 없으면 아무것도 하지 않음 |
+| `wifi/bcmdhd.ko` | **USB Wi-Fi 동글을 쓸 때만.** 내장 Wi-Fi 모듈 자리에 동글 연결 모듈 |
+
+그 밖에 NEMESIS 앱 폴더(`/data/nemesis/apps/gen5w.kr.portable`)와 상태 폴더(`/data/local/gen5w-portable`)에 앱과 기록을 둡니다.
+
+**건드리지 않는 것:** 부트로더, 커널, boot·recovery 파티션, `app_process`(zygote) 실행 파일, MICOM·CAN, 공식 업데이트 경로. 블록 장치에 직접 쓰지 않습니다. 시스템 파일을 바꾸는 일이라 위험이 없지는 않으니, [설치 전 복구 준비](docs/pre-install-recovery-checklist.md)를 한 번 읽어 두세요.
 
 ## 📌 지금 상태 (v0.3.171, 2026-12-21)
 
