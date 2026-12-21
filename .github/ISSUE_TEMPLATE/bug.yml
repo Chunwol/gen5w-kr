@@ -22,24 +22,24 @@ body:
     id: nemesis
     attributes:
       label: NEMESIS 버전
-      description: "예: 1.16.3. CHECK.md나 ISSUE.md의 'NEMESIS 버전' 줄에 나옵니다."
+      description: "예: 1.16.7. GEN5W-PORTABLE-REPORT/LOG.txt에도 나옵니다."
   - type: dropdown
     id: edition
     attributes:
       label: 사용한 버전
-      description: 공식 배포판은 기본형(내장 Wi-Fi)과 동글형(USB Wi-Fi)입니다.
+      description: 공식 배포판은 범용판(gen5w-kr-usb.zip)입니다.
       options:
-        - 기본형 (내장 Wi-Fi)
-        - 동글형 (USB Wi-Fi)
+        - 범용판 · 내장 Wi-Fi
+        - 범용판 · USB Wi-Fi 동글
         - 기타 (로컬 테스트 버전 등)
     validations:
       required: true
   - type: textarea
     id: report
     attributes:
-      label: GEN5W-REPORT 로그 첨부
+      label: 설치 보고서·주행 로그 첨부
       description: |
-        USB의 GEN5W-REPORT 폴더 파일을 끌어다 놓거나 붙여 넣어 주세요: ISSUE.md, EXEC_LOG.txt, STARTUP.txt (설치·제거 때), CHECK.md, CHECK.txt (점검 때). 개인 식별 정보는 기록하지 않지만 올리기 전에 확인해 주세요.
+        USB의 GEN5W-PORTABLE-REPORT 폴더(RESULT.txt, LOG.txt)를 끌어다 놓거나 붙여 넣어 주세요. 연결·HUD 문제는 GEN5W-DRIVELOG 폴더의 해당 시각 부분도 도움이 됩니다. 길 이름·기기 정보가 들어갈 수 있으니 올리기 전에 확인하고 가려 주세요.
         logcat·dmesg 같은 원시 시스템 로그나 /data 파일은 개인정보가 섞일 수 있으니 첨부하지 마세요.
   - type: textarea
     id: behavior

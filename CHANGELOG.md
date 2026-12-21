@@ -4,6 +4,8 @@
 
 ## 0.3.171
 
+- 실차 확인(2026-12-21, 2020 코나 하이브리드 V039): iPhone 무선 CarPlay, 네이버 지도·카카오내비·티맵 길안내의 계기판·HUD 표시. 무선 Android Auto는 아래 수정의 실차 확인 전입니다.
+- 문서를 범용판 기준으로 갱신했습니다(README, 설치 가이드, 사용 안내, 지원 차량, 빌드·릴리스). 배포는 USB 묶음 `gen5w-kr-usb.zip` 하나이며, 예전 점검·기본형·동글형 ZIP과 이전 릴리스는 정리했습니다. 릴리스 스크립트 `tools/release/publish-portable.sh`와 PR 양식을 추가했습니다.
 - 무선 Android Auto 첫 연결이 확인 창에서 멈추던 문제: 12/20 16:33:35 차·폰 블루투스 재등록 뒤 S23이 처음으로 차의 AA RFCOMM에 들어왔고 `WifiVersionResponse STATUS_SUCCESS`까지 갔습니다. 순정은 새 AA 기기 행을 `Auto[false]`로 만든 채 첫 사용 확인 창을 띄우는데, 앱은 이를 "사용자가 자동 연결을 끔"으로 보고 16:33:36.5에 AA 와이파이를 껐습니다. 16:33:40에 '사용'을 눌렀지만 순정은 그 순간 AP가 모드 2로 켜져 있어야만 연결을 시작해서(`wireless/service/h`, `f.b(ctx,"CONNECTIVITY")` = `isWifiApEnabled` && 모드 2) 아무 일도 없었습니다.
   - AA는 기기 사용 스위치(OnOff)가 꺼졌을 때만 멈춥니다. 자동 연결 꺼짐만으로는 멈추지 않습니다. 순정도 방금 블루투스로 붙은 폰이면 `AUTO_CONNECTION = false`여도 진행합니다(`connectivityConnectPP`). CarPlay 판단은 그대로입니다.
   - 확인 창에서 '사용'을 받으면 AA 와이파이가 꺼져 있으면 다시 켜고, 켜질 때까지(최대 15초) 기다린 뒤 순정 연결 요청을 보냅니다. 로그 `aa-ap result=rearm reason=first-connected`.

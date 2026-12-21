@@ -1,5 +1,7 @@
 # HUD 길안내
 
+> **실차 확인 (2026-12-21, v0.3.171):** 기준 차량(2020 코나 하이브리드, V039)에서 CarPlay 네이버 지도·카카오내비·티맵 길안내가 계기판과 HUD에 표시되는 것을 확인했습니다. Android Auto 경로는 무선 연결 시험이 끝난 뒤 확인합니다.
+
 `core`는 CarPlay RouteGuidance의 회전·거리·차선 정보를 순정 `NavigationCluster`에 전달합니다. Android Auto는 순정 `HKMC_GPM`의 Google NavigationStatus 경로를 사용합니다. 자체 CAN 전송은 하지 않습니다.
 
 ## CarPlay 입력과 상태
