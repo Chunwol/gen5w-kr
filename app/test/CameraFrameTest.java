@@ -11,8 +11,10 @@ public final class CameraFrameTest {
         check("type 3 shown inside 100 m", o != null);
         eq("type3 spd", 5, o.speedInfoType); eq("type3 without confirmed Safety context", 3, o.cameraSafetyAlert);
         eq("type3 limit", 50, o.speedLimit); eq("not over", 0, o.overSpeedAlarm);
-        check("type 3 not shown at 300 m (stock started at ~77-114 m)", CameraFrame.of(0, 3, 0, 50, 300.0, 40) == null);
-        check("type 3 not shown at 100 m (strict <)", CameraFrame.of(0, 3, 0, 50, 100.0, 40) == null);
+        // Car 2026-12-22 08:33: stock started a type 3 limit 60 camera at ~413 m (limit table 420 m).
+        check("type 3 limit 50 shown at 340 m", CameraFrame.of(0, 3, 0, 50, 340.0, 40) != null);
+        check("type 3 limit 50 not shown at 350 m (strict <)", CameraFrame.of(0, 3, 0, 50, 350.0, 40) == null);
+        check("type 3 limit 60 shown at 413 m", CameraFrame.of(0, 3, 0, 60, 413.0, 40) != null);
         eq("over strict >", 0, CameraFrame.of(0, 3, 0, 50, 50.0, 50).overSpeedAlarm);
         eq("over", 1, CameraFrame.of(0, 3, 0, 50, 50.0, 51).overSpeedAlarm);
         eq("speed unknown no alarm", 0, CameraFrame.of(0, 3, 0, 50, 50.0, -1).overSpeedAlarm);
@@ -30,7 +32,8 @@ public final class CameraFrameTest {
         eq("start 31", 280, CameraFrame.startDistanceM(31));
         eq("start 100", 690, CameraFrame.startDistanceM(100));
         eq("start 111", 830, CameraFrame.startDistanceM(111));
-        eq("start type 3 ignores limit", 100, CameraFrame.startDistanceM(3, 110));
+        eq("start type 3 uses the limit table", 760, CameraFrame.startDistanceM(3, 110));
+        eq("start type 3 limit 60", 420, CameraFrame.startDistanceM(3, 60));
         // Proven from V039 libExSLNavi.so (GetAipKind -> MakeIconId -> SpdInfo -> CameraSafetyAlert):
         // type 1/sub 1: the car's stock engine sends spd 1 / alert 1 (52 frames, 3 cameras); 3/2 drew a blue sign
         CameraFrame.Out s1 = CameraFrame.of(0, 1, 1, 60, 100, 0);

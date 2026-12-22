@@ -39,8 +39,6 @@ public final class CameraFrame {
         }
     }
 
-    /** Start distance (m) of TP type 3 cameras. Car logs: the stock engine showed it at about 77-114 m (limit 50) and 65-125 m (limit 30). */
-    public static final int TYPE3_START_M = 100;
     /** Standard spdInfo-5 table entry. V039 changes 3 to 6 only when a
      * separate priority Safety item has icon 0x76/0x7f in country 1. A TP
      * camera record alone does not establish that condition. */
@@ -74,9 +72,12 @@ public final class CameraFrame {
         return 830;
     }
 
-    /** Start distance for a given TP record. */
+    /** Start distance for a given TP record. TP type 3 (AIP kind 19) goes through the same stock distance test as the
+     * other kinds (CAlertCamera::IsDisplayOnMap; only kind 0x19 differs). Car log 2026-12-22 08:33: the stock engine started
+     * a type 3 limit 60 camera at about 413 m (table: 420). The earlier 100 m start came from 77-125 m observations that
+     * were not matched to a stock frame start. */
     public static int startDistanceM(int type, int limitKmh) {
-        return type == 3 ? TYPE3_START_M : startDistanceM(limitKmh);
+        return startDistanceM(limitKmh);
     }
 
     /** Largest start distance of any limit: the search range. */

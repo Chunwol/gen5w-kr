@@ -23,6 +23,7 @@ import com.tcc.iap2.Iap2ListenerInfo;
 import com.tcc.iap2.Iap2NotiMsg;
 import java.util.List;
 import kr.gen5w.hud.CameraFrame;
+import kr.gen5w.hud.StockCameraSetting;
 import kr.gen5w.hud.ClusterIcon;
 import kr.gen5w.hud.AaRouteCache;
 import kr.gen5w.hud.GuidanceParser;
@@ -131,10 +132,15 @@ public final class CoreService extends Service {
     private long roadLimitLogMs = -1L;
     /** HUD display items and start distances chosen on the in-car screen (HudOptions); io thread reads. */
     private volatile HudOptions hudOpts = HudOptions.defaults();
+    /** Stock navigation camera alert distance settings (navigation process, STOCK_CAMERA_SETTING). */
+    private static final String ACTION_STOCK_CAMERA_SETTING = "kr.gen5w.action.STOCK_CAMERA_SETTING";
+    private volatile StockCameraSetting stockCameraSetting = StockCameraSetting.UNKNOWN;
+    /** Camera start override of the current tick (in-car option, else the stock setting; 0 = limit table). */
+    private volatile int cameraStartM;
     private final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
         public boolean accepts(HafAipCameraReader.Camera camera, double distanceM) {
             return CameraFrame.of(camera.grp, camera.type, camera.sub, camera.speedKmh,
-                    Double.isNaN(distanceM) ? 0.0 : distanceM, -1, hudOpts.cameraM) != null;
+                    Double.isNaN(distanceM) ? 0.0 : distanceM, -1, cameraStartM) != null;
         }
     };
     private int cameraShadowId = Integer.MIN_VALUE;
@@ -422,6 +428,7 @@ public final class CoreService extends Service {
 
         IntentFilter sysFilter = new IntentFilter();
         sysFilter.addAction(AaRouteCache.GPM_FINISH);
+        sysFilter.addAction(ACTION_STOCK_CAMERA_SETTING);
         registerReceiver(systemReceiver, sysFilter);
 
         startAaSocketServer();
@@ -1444,6 +1451,13 @@ public final class CoreService extends Service {
             String action = intent.getAction();
             if (AaRouteCache.endsGuidance(action)) {
                 renderAaTbt(0, 0, -1, null);
+            } else if (ACTION_STOCK_CAMERA_SETTING.equals(action)) {
+                StockCameraSetting s = intent.getBooleanExtra("found", false)
+                        ? StockCameraSetting.parse(intent.getStringExtra("depend"), intent.getStringExtra("general"),
+                                intent.getStringExtra("highway"))
+                        : StockCameraSetting.UNKNOWN;
+                if (!s.equals(stockCameraSetting)) writeDebugLog("CAMERA_SETTING: stock " + s.describe());
+                stockCameraSetting = s;
             }
         }
     };
@@ -1860,6 +1874,19 @@ public final class CoreService extends Service {
         }
     }
 
+    /** Whether the car is on an expressway link (stock "highway" camera distance); false when unknown. */
+    private boolean onExpressway(VehiclePose pose) {
+        if (stockCameraSetting.linkedToSpeed == null || stockCameraSetting.linkedToSpeed) return false;
+        HafMapReader roads = hafMapReader;
+        if (roads == null || !roads.isAvailable()) return false;
+        try {
+            RoadGraphSource.EdgeMatch here = roads.snap(pose, 20.0, 30.0);
+            return here != null && here.confidence >= 0.5f && here.highwayClass == RoadGraphSource.HWY_EXPRESSWAY;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private void cameraShadow() {
         HafAipCameraReader cam = cameraReader;
         if (poseTracker == null) return;
@@ -1884,7 +1911,7 @@ public final class CoreService extends Service {
             HafAipCameraReader.Camera stand = fresh && hudOpts.camera && shownCamera != null
                     && !(sectionSpeed.active() && shownCamera.id == sectionSpeed.endId()) ? shownCamera : null;
             CameraFrame.Out standOut = stand == null ? null : CameraFrame.of(stand.grp, stand.type, stand.sub,
-                    stand.speedKmh, shownCameraDistM, 0, hudOpts.cameraM);
+                    stand.speedKmh, shownCameraDistM, 0, cameraStartM);
             if (standOut == null) {
                 if (shownCamera != null && cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
                 shownCamera = null;
@@ -1920,15 +1947,19 @@ public final class CoreService extends Service {
         RoadGraphSource.RouteStep route = cam == null && !zones && !tunnels ? null : cameraRouteStep(pose, t);
         positionTunnel(pose, true, t, route);
         positionToll(pose, true, t, route);
+        // In-car option, else the stock navigation's own setting (linked to speed: limit table; otherwise the general
+        // or highway distance, highway = expressway link under the car).
+        int startM = cam == null ? cameraStartM : stockCameraSetting.startOverrideM(opts.cameraM, onExpressway(pose));
+        cameraStartM = startM;
         HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
-                Math.max(CameraFrame.MAX_START_DISTANCE_M, opts.cameraM), hafMapReader, HUD_CAMERA_FILTER, route,
+                Math.max(CameraFrame.MAX_START_DISTANCE_M, startM), hafMapReader, HUD_CAMERA_FILTER, route,
                 mapMatchEnabled ? cameraPassThroughM : 0.0);
         // A rear-photographing camera stays 50 m past its pole like the stock engine (RearCameraHold).
         a = rearCameraHold.apply(a, pose.extrapolate(t), t);
         int speedKmh = Math.round(pose.speedMps * 3.6f);
         // A camera switched off on the in-car screen is still tracked (section detection, CAMERA_SHADOW log).
         CameraFrame.Out out = a == null || !opts.camera ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
-                a.camera.speedKmh, a.distM, speedKmh, opts.cameraM);
+                a.camera.speedKmh, a.distM, speedKmh, startM);
         shownCamera = out != null ? a.camera : null;
         shownCameraDistM = out != null ? a.distM : Double.NaN;
         double movedM = sectionTickMs < 0 || t <= sectionTickMs ? 0.0 : pose.speedMps * Math.min(5000L, t - sectionTickMs) / 1000.0;

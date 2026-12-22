@@ -21,7 +21,7 @@ public final class HudOptions {
             BUMP = "bump", TUNNEL = "tunnel", TOLL = "toll", ARRIVAL = "arrival";
     /** Phone (CarPlay/AA) guidance takes the HUD even while a stock navigation route is still set. */
     public static final String PHONE_FIRST = "phone_first";
-    /** Start distances in metres. Camera 0 = stock table by speed limit (CameraFrame.startDistanceM). */
+    /** Start distances in metres. Camera 0 = the stock navigation setting (StockCameraSetting; linked to speed = CameraFrame.startDistanceM). */
     public static final String CAMERA_M = "camera_m", SCHOOL_M = "school_m", BUMP_M = "bump_m",
             TUNNEL_M = "tunnel_m", TOLL_M = "toll_m";
 
