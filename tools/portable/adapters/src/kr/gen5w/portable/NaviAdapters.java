@@ -534,7 +534,8 @@ public final class NaviAdapters {
               }
             }, cameraAndPhoneFilter(), PERM_HUD_INPUT, null);
             registered = true;
-            StockCameraSettingProbe.start(context);
+            // Not started in 0.3.176 (A/B for #15): StockCameraSettingProbe is the only navigation-process
+            // code added since 0.3.171, the last build with CarPlay sound. The app falls back to the limit table.
           } catch (Throwable ignored) {
           } finally {
             synchronized (NaviAdapters.class) {

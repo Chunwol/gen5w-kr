@@ -2,6 +2,12 @@
 
 ## 미출시 (개발 중)
 
+## 0.3.176
+
+- 비교 시험(#15): 0.3.171 이후 순정 내비 프로세스에 추가된 유일한 코드인 `StockCameraSettingProbe`를 시작하지 않습니다. 카메라 거리 "순정"은 제한 속도 표로 돌아갑니다.
+- 진단(#15): CarPlay 세션 동안 `TccCarPlayAudioFeatures`(verbose)와 `AirPlayReceiverServerHTTP`(info)를 올려 연결 종류(`inTransportType`), 아이폰에 알리는 소리 형식, 요청 시작 줄을 남깁니다. 세션이 끝나면 순정 기본값으로 되돌립니다.
+- 실차 미확인입니다(진단 시험판).
+
 ## 0.3.175
 
 - 진단(#15): CarPlay 세션 동안 순정 AirPlay 수신기의 `AirPlayReceiverCore` 로그 범주만 verbose로 올려, SETUP 요청의 스트림 목록(`Setting up session ...`)을 운전 로그에 남깁니다. 세션이 끝나면 순정 기본값(notice)으로 되돌립니다. 화면 프레임·지터·HTTP 범주는 건드리지 않습니다.

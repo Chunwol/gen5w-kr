@@ -291,7 +291,7 @@ while :; do
                                     _dl_pin_last=$_dl_pin_vals
                                     dl_ring_write pin "${_dl_line:0:$DL_WIRE_LINE}" || exit 4
                                 fi;;
-                            *'/Gen5wDisplay('*|*'Gen5wTrace code=cp.'*|*'/Gen5wWireless('*|*'/CarPlayService('*|*'/AAProjection('*|*'/Gen5wPortable('*|*'/Gen5wCore('*|*'/HfDeviceBTCMSppApi('*|*'/TccCarPlay('*'Setting up session'*|*'/TccCarPlay('*'audio setting up'*|*'/TccCarPlay('*'_SetUpStreams'*)
+                            *'/Gen5wDisplay('*|*'Gen5wTrace code=cp.'*|*'/Gen5wWireless('*|*'/CarPlayService('*|*'/AAProjection('*|*'/Gen5wPortable('*|*'/Gen5wCore('*|*'/HfDeviceBTCMSppApi('*|*'/TccCarPlay('*'Setting up session'*|*'/TccCarPlay('*'audio setting up'*|*'/TccCarPlay('*'_SetUpStreams'*|*'/TccCarPlay('*'[TccCarPlayAudioFeatures]'*)
                                 # TccCarPlay: SETUP stream evidence (CarPlaySetupLog raises it per session).
                                 dl_ring_write pin "${_dl_line:0:$DL_WIRE_LINE}" || exit 4;;
                         esac
