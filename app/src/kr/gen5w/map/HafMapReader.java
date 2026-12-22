@@ -642,7 +642,21 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     public synchronized double distanceOnApproach(EdgeMatch start, EdgeMatch target, double limitM,
             RouteStep route, double passThroughM) {
         if (target == null || target.edgeId <= 0) return Double.NaN;
-        return walkApproach(start, target, limitM, route, passThroughM, 0);
+        return walkApproach(start, target, limitM, route, passThroughM, 0, null);
+    }
+
+    /**
+     * As {@link #distanceOnApproach(EdgeMatch, EdgeMatch, double, RouteStep, double)}, but at the first pass-through
+     * junction with two or three near-straight branches (each under 45 degrees) that no rule resolves, every such
+     * branch is walked (no further forks). On success {@code fork} receives {parcel key, node, branch, branches}.
+     * A camera found this way is only on one of the roads; the caller must not warn unless the same warning waits
+     * on every branch (HafAipCameraReader.nearestOnApproach).
+     */
+    public synchronized double distanceOnApproachFork(EdgeMatch start, EdgeMatch target, double limitM,
+            RouteStep route, double passThroughM, long[] fork) {
+        if (target == null || target.edgeId <= 0 || fork == null || fork.length < 4) return Double.NaN;
+        fork[0] = 0L; fork[1] = -1L; fork[2] = -1L; fork[3] = 0L;
+        return walkApproach(start, target, limitM, route, passThroughM, 0, fork);
     }
 
     /**
@@ -653,7 +667,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
      */
     public synchronized double tunnelOnApproach(EdgeMatch start, double limitM, RouteStep route, double passThroughM) {
         if (start != null && (start.linkAttrs & ATTR_TUNNEL) != 0) return 0.0;
-        return walkApproach(start, null, limitM, route, passThroughM, 0);
+        return walkApproach(start, null, limitM, route, passThroughM, 0, null);
     }
 
     /**
@@ -662,24 +676,28 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
      * NaN when none lies within {@code limitM} on the same confirmed walk as {@link #tunnelOnApproach}.
      */
     public synchronized double tollOnApproach(EdgeMatch start, double limitM, RouteStep route, double passThroughM) {
-        return walkApproach(start, null, limitM, route, passThroughM, ClusterIcon.TOLL);
+        return walkApproach(start, null, limitM, route, passThroughM, ClusterIcon.TOLL, null);
     }
 
     /** target == null: find the first tunnel link (guideIcon 0) or the first node whose guide record gives
      * {@code guideIcon} instead of a target link. */
     private double walkApproach(EdgeMatch start, EdgeMatch target, double limitM,
-            RouteStep route, double passThroughM, int guideIcon) {
+            RouteStep route, double passThroughM, int guideIcon, long[] fork) {
         if (!available || start == null || !(limitM > 0) || limitM > 2000
                 || start.edgeId <= 0) return Double.NaN;
         DecodedParcel parcel = parcelBySeq((start.edgeId >>> 17) & 0x3fff);
         int sub = (start.edgeId >>> 1) & 0xffff;
         boolean rev = (start.edgeId & 1) != 0;
         if (parcel == null || sub >= parcel.subCount) return Double.NaN;
-        double endDistance = start.distanceToNodeToM;
-        boolean routeUsed = false;
+        return walkFrom(parcel, sub, rev, start.distanceToNodeToM, false, new HashSet<Long>(), 0,
+                target, limitM, route, passThroughM, guideIcon, fork);
+    }
+
+    private double walkFrom(DecodedParcel parcel, int sub, boolean rev, double endDistance, boolean routeUsed,
+            Set<Long> seen, int firstHop, EdgeMatch target, double limitM, RouteStep route, double passThroughM,
+            int guideIcon, long[] fork) {
         boolean inRotary = false;
-        Set<Long> seen = new HashSet<Long>();
-        for (int hop = 0; hop < MAX_WALK_HOPS; hop++) {
+        for (int hop = firstHop; hop < MAX_WALK_HOPS; hop++) {
             long key = (edgeKey(parcel, sub) << 1) | (rev ? 1 : 0);
             if (!seen.add(key)) return Double.NaN;
             if (target != null && encodeEdgeId(parcel.seq, sub, rev) == target.edgeId) {
@@ -717,7 +735,11 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 next = out.spokes.get(0);
             } else if (passThroughM > 0 && endDistance < passThroughM) {
                 float inHeading = rev ? parcel.bwdEndBrg[sub] : parcel.fwdEndBrg[sub];
-                next = straightThrough(out.spokes, inHeading);
+                next = straightThrough(out.spokes, inHeading, parcel.roadNames[sub]);
+                if (next == null && target != null && fork != null && fork[3] == 0L) {
+                    return walkFork(out.spokes, inHeading, parcel.key, node, endDistance, routeUsed, seen, hop + 1,
+                            target, limitM, route, passThroughM, guideIcon, fork);
+                }
             }
             if (next == null) return Double.NaN;
             if ((next.linkAttrs & ATTR_ROTARY) != 0 && !inRotary) return Double.NaN;
@@ -735,19 +757,71 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return Double.NaN;
     }
 
-    private static SpokeCand straightThrough(List<SpokeCand> spokes, float inHeading) {
-        SpokeCand best = null;
+    /** Walks each near-straight branch of an unresolved pass-through junction once (see distanceOnApproachFork). */
+    private double walkFork(List<SpokeCand> spokes, float inHeading, long parcelKey, int node, double endDistance,
+            boolean routeUsed, Set<Long> seen, int hop, EdgeMatch target, double limitM, RouteStep route,
+            double passThroughM, int guideIcon, long[] fork) {
+        List<SpokeCand> near = new ArrayList<SpokeCand>();
         for (SpokeCand candidate : spokes) {
-            if ((candidate.linkAttrs & ATTR_ROTARY) != 0) return null;
+            if ((candidate.linkAttrs & ATTR_ROTARY) != 0) return Double.NaN;
             double turn = Math.abs(VehiclePose.signedRelativeDeg(candidate.outBearingDeg, inHeading));
+            if (turn < PASS_OTHER_MIN_DEG) near.add(candidate);
+        }
+        if (near.size() < 2 || near.size() > 3) return Double.NaN;
+        for (int i = 0; i < near.size(); i++) {
+            SpokeCand next = near.get(i);
+            fork[0] = parcelKey; fork[1] = node; fork[2] = i; fork[3] = near.size();
+            double d = walkFrom(next.parcel, next.subIdx, next.rev, endDistance + next.parcel.lengthM[next.subIdx],
+                    routeUsed, new HashSet<Long>(seen), hop, target, limitM, route, passThroughM, guideIcon, fork);
+            if (!Double.isNaN(d)) return d;
+        }
+        fork[0] = 0L; fork[1] = -1L; fork[2] = -1L; fork[3] = 0L;
+        return Double.NaN;
+    }
+
+    private static SpokeCand straightThrough(List<SpokeCand> spokes, float inHeading, String inRoad) {
+        float[] bearings = new float[spokes.size()];
+        String[] names = new String[spokes.size()];
+        boolean[] rotary = new boolean[spokes.size()];
+        for (int i = 0; i < bearings.length; i++) {
+            SpokeCand c = spokes.get(i);
+            bearings[i] = c.outBearingDeg; names[i] = c.roadName; rotary[i] = (c.linkAttrs & ATTR_ROTARY) != 0;
+        }
+        int i = passStraightIndex(inHeading, inRoad, bearings, names, rotary);
+        return i < 0 ? null : spokes.get(i);
+    }
+
+    /**
+     * The branch a route without a maneuver here takes, or -1. Either the only branch within 25 degrees of straight
+     * when every other branch turns 45 degrees or more, or else the only branch within 25 degrees that keeps the
+     * incoming road's name when no other branch under 45 degrees has it. Car 2026-12-22: on Suin-ro the next camera
+     * waited 0 degrees ahead on Suin-ro while a 27-degree ramp left for an expressway, and the walk stopped there,
+     * so the camera came up 145 m before it instead of about 490 m.
+     */
+    public static int passStraightIndex(float inHeading, String inRoad, float[] bearings, String[] names,
+            boolean[] rotary) {
+        int best = -1;
+        boolean clear = true;
+        for (int i = 0; i < bearings.length; i++) {
+            if (rotary != null && rotary[i]) return -1;
+            double turn = Math.abs(VehiclePose.signedRelativeDeg(bearings[i], inHeading));
             if (turn <= PASS_STRAIGHT_MAX_DEG) {
-                if (best != null) return null;
-                best = candidate;
+                if (best >= 0) clear = false;
+                else best = i;
             } else if (turn < PASS_OTHER_MIN_DEG) {
-                return null;
+                clear = false;
             }
         }
-        return best;
+        if (best >= 0 && clear) return best;
+        if (inRoad == null || inRoad.length() == 0) return -1;
+        int same = -1;
+        for (int i = 0; i < bearings.length; i++) {
+            double turn = Math.abs(VehiclePose.signedRelativeDeg(bearings[i], inHeading));
+            if (turn >= PASS_OTHER_MIN_DEG || names == null || !inRoad.equals(names[i])) continue;
+            if (same >= 0 || turn > PASS_STRAIGHT_MAX_DEG) return -1;
+            same = i;
+        }
+        return same;
     }
 
     @Override

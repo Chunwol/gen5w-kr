@@ -138,6 +138,9 @@ public final class CoreService extends Service {
         }
     };
     private int cameraShadowId = Integer.MIN_VALUE;
+    /** Camera shown on the last moving tick and its distance then; kept while the car stands (cameraShadow). */
+    private HafAipCameraReader.Camera shownCamera;
+    private double shownCameraDistM = Double.NaN;
     private final SectionSpeed sectionSpeed = new SectionSpeed();
     private long sectionTickMs = -1L;
     private boolean sectionLogged;
@@ -1872,11 +1875,24 @@ public final class CoreService extends Service {
                 positionTunnel(pose, false, t, null);
                 positionToll(pose, false, t, null);
             }
-            cameraShadowId = Integer.MIN_VALUE;
             // Standing still (red light) keeps the road's limit: the heading is unreliable, the road is not.
             if (!fresh) { roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0; }
             CameraFrame.Out hold = roadLimitShown > 0 && lastPhoneGuidingSent ? CameraFrame.road(roadLimitShown, 0) : null;
             int holdId = hold != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE;
+            // Standing before a camera keeps it: the camera is still ahead and the stock engine keeps its item
+            // (car 2026-12-22 08:33: stock kept a 60 km/h camera through a 47 s stop 65 m before it; we dropped it).
+            HafAipCameraReader.Camera stand = fresh && hudOpts.camera && shownCamera != null
+                    && !(sectionSpeed.active() && shownCamera.id == sectionSpeed.endId()) ? shownCamera : null;
+            CameraFrame.Out standOut = stand == null ? null : CameraFrame.of(stand.grp, stand.type, stand.sub,
+                    stand.speedKmh, shownCameraDistM, 0, hudOpts.cameraM);
+            if (standOut == null) {
+                if (shownCamera != null && cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
+                shownCamera = null;
+                cameraShadowId = Integer.MIN_VALUE;
+            } else if (cameraShadowLogMs < 0 || t - cameraShadowLogMs >= 10000L) {
+                cameraShadowLogMs = t;
+                writeDebugLog("CAMERA_SHADOW: stand id=" + stand.id + " dist=" + (int) shownCameraDistM);
+            }
             // A stop inside an enforcement section (traffic) keeps the section item, as the section is still open.
             sectionClock(t);
             if (fresh && sectionSpeed.active() && hudOpts.section) {
@@ -1890,6 +1906,8 @@ public final class CoreService extends Service {
             }
             if (!fresh || !lastPhoneGuidingSent) zoneWarning.reset();
             sectionTickMs = -1L;
+            // A spot camera ahead has priority over the section and zone items, as while moving.
+            if (standOut != null) { hold = standOut; holdId = stand.id; }
             sendCameraFrame(hold, holdId);
             return;
         }
@@ -1911,6 +1929,8 @@ public final class CoreService extends Service {
         // A camera switched off on the in-car screen is still tracked (section detection, CAMERA_SHADOW log).
         CameraFrame.Out out = a == null || !opts.camera ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
                 a.camera.speedKmh, a.distM, speedKmh, opts.cameraM);
+        shownCamera = out != null ? a.camera : null;
+        shownCameraDistM = out != null ? a.distM : Double.NaN;
         double movedM = sectionTickMs < 0 || t <= sectionTickMs ? 0.0 : pose.speedMps * Math.min(5000L, t - sectionTickMs) / 1000.0;
         sectionTickMs = t;
         sectionClock(t);
