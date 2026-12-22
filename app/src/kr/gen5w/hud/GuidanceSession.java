@@ -183,7 +183,8 @@ public final class GuidanceSession {
             if (current.length == 0 || update.current.length == 0) {
                 distance = -1;
                 previousTurnDistance = -1; turnHoldSinceMs = -1L;
-            } else if (current[0] != update.current[0]) {
+            } else if (current[0] != update.current[0]
+                    && !sameTurn(maneuvers.get(key(component, current[0])), maneuvers.get(key(component, update.current[0])))) {
                 // CarPlay can select the next turn while still repeating the
                 // previous turn's distance, including in distance-only updates.
                 if (distance >= 0) previousTurnDistance = distance;
@@ -525,6 +526,19 @@ public final class GuidanceSession {
     public void rerender() {
         invalidateOutput();
         render();
+    }
+    /**
+     * Naver re-sends its maneuver list every few minutes and gives the selected turn a new index with the same
+     * definition (car 2026-12-22: 11 times in 43 min, e.g. 87 -> 90, both type 2 to the same road). That is the same
+     * turn, not the next one: its distance stays valid. Treating it as a new turn withheld the repeated distance
+     * of a car standing 32 m before the turn for 76 s.
+     */
+    public static boolean sameTurn(Maneuver a, Maneuver b) {
+        if (a == null || b == null || a == b) return false;
+        return a.type == b.type && a.drivingSide == b.drivingSide && a.exitAngle == b.exitAngle
+                && a.junctionType == b.junctionType && a.roundaboutExit == b.roundaboutExit
+                && a.afterRoad != null && a.afterRoad.length() > 0 && a.afterRoad.equals(b.afterRoad)
+                && (a.desc == null ? b.desc == null : a.desc.equals(b.desc));
     }
     private static long key(int component, int index) { return ((long)component << 32) | (index & 0xffffffffL); }
 }

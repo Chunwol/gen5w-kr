@@ -41,9 +41,37 @@ public final class GuidanceSessionTest {
         s.source = source; s.hasSource = source != null;
         s.current = indices; s.hasCurrent = true; return s;
     }
+    static Maneuver withRoad(Maneuver m, String road) { m.afterRoad = road; return m; }
     static boolean blank(Sink sink) { return sink.turns != null && sink.turns.length == 2 && sink.turns[0] == (byte)0xf2 && sink.turns[1] == 0; }
     static Item n(int id, int... values) { Item it = new Item(); it.id = id; it.ints = values; return it; }
     public static void main(String[] args) throws Exception {
+        {
+            // Car 2026-12-22 08:40: Naver re-sent its list while the car stood 32 m before a right turn and
+            // renumbered that turn 87 -> 90; the repeated 32 m was withheld for 76 s.
+            Sink output = new Sink();
+            final long[] now = {1000L};
+            GuidanceSession guidance = new GuidanceSession(output, new GuidanceSession.Clock() { public long nowMs() { return now[0]; } });
+            Maneuver first = m(87, 2); first.afterRoad = "서부간선로"; first.desc = "서부간선로";
+            guidance.maneuver(first);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,32), n(13,87)));
+            check("renumbered setup shows the turn at 32 m", output.tbtIcon == 0x43 && output.tbtDistance == 32);
+            Maneuver again = m(90, 2); again.afterRoad = "서부간선로"; again.desc = "서부간선로";
+            guidance.maneuver(again);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(13,90)));
+            now[0] += GuidanceSession.TURN_HOLD_MS + 1000L;
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(10,32)));
+            guidance.expireTurnHold(now[0]);
+            check("a renumbered identical turn keeps its repeated distance", output.tbtIcon == 0x43 && output.tbtDistance == 32);
+            Maneuver next = m(91, 2); next.afterRoad = "성산대교"; next.desc = "237m";
+            guidance.maneuver(next);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(13,91)));
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(10,32)));
+            now[0] += GuidanceSession.TURN_HOLD_MS + 1L;
+            guidance.expireTurnHold(now[0]);
+            check("a different next turn still withholds the old distance", output.tbtDistance == -1);
+            check("sameTurn needs a road name", GuidanceSession.sameTurn(m(1, 3), m(2, 3))
+                    && !GuidanceSession.sameTurn(withRoad(m(1, 3), null), withRoad(m(2, 3), null)));
+        }
         {
             Sink output = new Sink();
             final long[] now = {1000L};
