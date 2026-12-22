@@ -59,6 +59,8 @@ public final class Hook {
         // Retain replacement and original metadata: a suspended caller can still finish its frame.
     }
     private static native void uninstallNative(int handle);
+    /** Diagnostic: one stock CarPlay LogControl rule; 0 = applied, negative = not available. */
+    public static native int logControlNative(String rule);
     private static native Object originalNative(int handle, Class<?>[] parameters, Class<?> returns,
                                                 Object receiver, Object[] args) throws InvocationTargetException;
 }

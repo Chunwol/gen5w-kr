@@ -497,6 +497,36 @@ JNIEXPORT void JNICALL Java_kr_gen5w_portable_Hook_uninstallNative(JNIEnv *env, 
     resume_all(2);
 }
 
+/* Diagnostic only: forward one rule to the stock CarPlay CoreUtils LogControl
+ * (libCarPlayCoreUtils.so, int LogControl(const char *), 0 = ok). The library must
+ * already be in this process (a CarPlay session exists); it is never loaded here. */
+JNIEXPORT jint JNICALL Java_kr_gen5w_portable_Hook_logControlNative(JNIEnv *env, jclass cls, jstring rule) {
+    (void)cls;
+    static int (*control)(const char *);
+    if (!rule) return -1;
+    if (!control) {
+        /* Old bionic has no RTLD_NOLOAD: require the library in our own maps first,
+         * so dlopen only takes another reference and never runs its constructors. */
+        FILE *maps = fopen("/proc/self/maps", "r");
+        char line[512];
+        int mapped = 0;
+        if (!maps) return -5;
+        while (!mapped && fgets(line, sizeof(line), maps))
+            mapped = strstr(line, "/libCarPlayCoreUtils.so") != 0;
+        fclose(maps);
+        if (!mapped) return -6;
+        void *lib = dlopen("libCarPlayCoreUtils.so", RTLD_NOW);
+        if (!lib) return -2;
+        *(void **)(&control) = dlsym(lib, "LogControl");
+        if (!control) return -3;
+    }
+    const char *utf = (*env)->GetStringUTFChars(env, rule, 0);
+    if (!utf) return -4;
+    int rc = control(utf);
+    (*env)->ReleaseStringUTFChars(env, rule, utf);
+    return rc;
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)reserved;
     JNIEnv *env = 0;

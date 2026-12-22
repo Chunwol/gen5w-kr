@@ -601,6 +601,7 @@ public final class DipoAdapters {
   public static void sessionCreated(Object receiver, int handle)
       throws Throwable {
     kr.gen5w.diag.DebugTrace.event("cp.session.created");
+    CarPlaySetupLog.sessionCreated();
     RelayBridge.sessionCreated((CarPlayService)receiver);
     Hook.original(handle, receiver, NONE);
   }
@@ -614,6 +615,7 @@ public final class DipoAdapters {
   public static void sessionFinalized(Object receiver, int reason, int handle)
       throws Throwable {
     kr.gen5w.diag.DebugTrace.event("cp.session.finalized", reason);
+    CarPlaySetupLog.sessionFinalized();
     DipoAutoLaunch.finalized(receiver);
     long[] finalizeTicket = new long[1];
     Object dipoOwner = RelayBridge.finalizeWirelessSession((CarPlayService)receiver, finalizeTicket);
