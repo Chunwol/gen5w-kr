@@ -50,7 +50,7 @@ public final class HafAipCameraReader implements Closeable {
             this(lonU, latU, headingDeg, speedKmh, type, sub, grp, id, false);
         }
 
-        Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id, boolean rear) {
+        public Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id, boolean rear) {
             this.lonU = lonU; this.latU = latU; this.headingDeg = headingDeg; this.speedKmh = speedKmh;
             this.type = type; this.sub = sub; this.grp = grp; this.id = id; this.rear = rear;
         }
@@ -233,6 +233,7 @@ public final class HafAipCameraReader implements Closeable {
                 ? route.start : roads.snap(pose, 20.0, 30.0);
         if (start == null || start.confidence < 0.5f) return null;
         Ahead best = null;
+        List<Forked> forked = null;
         for (Camera c : camerasNear(pose.lonDeg, pose.latDeg, rangeM)) {
             if (!c.isReportable()) continue;
             // NaN distance = record-kind check only; dense layers skip the snap for unwanted kinds.
@@ -242,12 +243,69 @@ public final class HafAipCameraReader implements Closeable {
             RoadGraphSource.EdgeMatch target = roads.snap(cameraPose, 20.0, 30.0);
             if (target == null || target.confidence < 0.5f) continue;
             double distance = roads.distanceOnApproach(start, target, rangeM, route, passThroughM);
+            if (Double.isNaN(distance) && passThroughM > 0) {
+                long[] fork = new long[4];
+                double d = roads.distanceOnApproachFork(start, target, rangeM, route, passThroughM, fork);
+                if (!Double.isNaN(d) && (filter == null || filter.accepts(c, d))) {
+                    if (forked == null) forked = new ArrayList<Forked>();
+                    forked.add(new Forked(c, d, fork, angleDiff(target.headingDeg, pose.bearingDeg)));
+                }
+                continue;
+            }
             if (!Double.isNaN(distance) && (filter == null || filter.accepts(c, distance))
                     && (best == null || distance < best.distM)) {
                 best = new Ahead(c, distance, angleDiff(target.headingDeg, pose.bearingDeg));
             }
         }
+        Forked f = forked == null ? null : sameOnEveryBranch(forked);
+        if (f != null && (best == null || f.distM < best.distM)) best = new Ahead(f.camera, f.distM, f.offsetDeg);
         return best;
+    }
+
+    /** Along-road distance (m) within which the cameras of the branches of one fork count as the same warning. */
+    public static final double FORK_SAME_WARNING_M = 40.0;
+
+    /** A camera reached on one branch of an unresolved fork (HafMapReader.distanceOnApproachFork). */
+    public static final class Forked {
+        public final Camera camera;
+        public final double distM;
+        public final long parcelKey, node;
+        public final int branch, branches;
+        final double offsetDeg;
+        public Forked(Camera camera, double distM, long[] fork, double offsetDeg) {
+            this.camera = camera; this.distM = distM;
+            this.parcelKey = fork[0]; this.node = fork[1]; this.branch = (int) fork[2]; this.branches = (int) fork[3];
+            this.offsetDeg = offsetDeg;
+        }
+    }
+
+    /**
+     * The nearest forked camera whose warning waits on every branch of its fork: a camera of the same kind and limit
+     * on each branch, all within FORK_SAME_WARNING_M of each other. Then the warning is right whichever branch the
+     * car takes. Car 2026-12-22 08:28: a ramp met its main road at a -5/+9 degree split with one 60 km/h camera on
+     * each branch 11 m apart; the walk stopped at the split and the warning came 42 m before the camera.
+     */
+    public static Forked sameOnEveryBranch(List<Forked> forked) {
+        Forked best = null;
+        for (Forked f : forked) {
+            if (f.branches < 2 || f.branch < 0) continue;
+            boolean all = true;
+            for (int b = 0; b < f.branches && all; b++) {
+                if (b == f.branch) continue;
+                boolean found = false;
+                for (Forked g : forked) {
+                    if (g.parcelKey == f.parcelKey && g.node == f.node && g.branch == b && sameWarning(f.camera, g.camera)
+                            && Math.abs(g.distM - f.distM) <= FORK_SAME_WARNING_M) { found = true; break; }
+                }
+                all = found;
+            }
+            if (all && (best == null || f.distM < best.distM)) best = f;
+        }
+        return best;
+    }
+
+    static boolean sameWarning(Camera a, Camera b) {
+        return a.grp == b.grp && a.type == b.type && a.sub == b.sub && a.speedKmh == b.speedKmh && a.rear == b.rear;
     }
 
     /** All cameras within radiusM of the point (no direction filter). */

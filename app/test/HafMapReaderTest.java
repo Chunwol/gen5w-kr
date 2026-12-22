@@ -353,6 +353,20 @@ public class HafMapReaderTest {
 
     public static void main(String[] args) throws Exception {
         intersectionLabel();
+        // Pass-through branch choice (car 2026-12-22, 수인로: 0 deg 수인로 / 27 deg expressway ramp).
+        String[] suin = {"수인로", "과천봉담도시고속화도로"};
+        check(HafMapReader.passStraightIndex(280.3f, "수인로", new float[]{280.19f, 307.26f}, suin, null) == 0,
+                "the branch that keeps the road name is followed past a 27-degree ramp");
+        check(HafMapReader.passStraightIndex(280.3f, "", new float[]{280.19f, 307.26f}, suin, null) == -1,
+                "an unnamed road keeps a 27-degree split unresolved");
+        check(HafMapReader.passStraightIndex(280.3f, "수인로", new float[]{280.19f, 307.26f},
+                new String[]{"수인로", "수인로"}, null) == -1, "two branches with the road name stay unresolved");
+        check(HafMapReader.passStraightIndex(280.3f, "수인로", new float[]{310f, 250f},
+                new String[]{"수인로", "다른로"}, null) == -1, "a same-name branch turning 30 degrees is not straight");
+        check(HafMapReader.passStraightIndex(0f, null, new float[]{2f, 90f, 270f}, new String[3], null) == 0,
+                "an unmistakable straight road is still followed without names");
+        check(HafMapReader.passStraightIndex(0f, "A", new float[]{2f, 30f}, new String[]{"A", "B"},
+                new boolean[]{false, true}) == -1, "a rotary branch keeps the junction unresolved");
         File tmp = File.createTempFile("hafv4test", "");
         tmp.delete();
         tmp.mkdirs();

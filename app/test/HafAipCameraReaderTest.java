@@ -91,6 +91,32 @@ public final class HafAipCameraReaderTest {
     static double latDeg(int u) { return u / 360000.0; }
 
     public static void main(String[] args) throws Exception {
+        {
+            // Car 2026-12-22 08:28: one 60 km/h camera on each branch of a -5/+9 degree split, 11 m apart.
+            HafAipCameraReader.Camera left = new HafAipCameraReader.Camera(0, 0, 324, 60, 20, 0, 0, 23400, false);
+            HafAipCameraReader.Camera right = new HafAipCameraReader.Camera(0, 0, 344, 60, 20, 0, 0, 23401, false);
+            HafAipCameraReader.Camera other = new HafAipCameraReader.Camera(0, 0, 344, 50, 20, 0, 0, 9, false);
+            java.util.List<HafAipCameraReader.Forked> both = new java.util.ArrayList<HafAipCameraReader.Forked>();
+            both.add(new HafAipCameraReader.Forked(left, 391, new long[]{7, 1912, 0, 2}, 0));
+            both.add(new HafAipCameraReader.Forked(right, 380, new long[]{7, 1912, 1, 2}, 0));
+            HafAipCameraReader.Forked f = HafAipCameraReader.sameOnEveryBranch(both);
+            check("the same warning on both branches of a fork is shown", f != null && f.camera.id == 23401 && f.distM == 380);
+            java.util.List<HafAipCameraReader.Forked> one = new java.util.ArrayList<HafAipCameraReader.Forked>();
+            one.add(new HafAipCameraReader.Forked(right, 380, new long[]{7, 1912, 1, 2}, 0));
+            check("a camera on only one branch is not shown", HafAipCameraReader.sameOnEveryBranch(one) == null);
+            java.util.List<HafAipCameraReader.Forked> diff = new java.util.ArrayList<HafAipCameraReader.Forked>();
+            diff.add(new HafAipCameraReader.Forked(right, 380, new long[]{7, 1912, 1, 2}, 0));
+            diff.add(new HafAipCameraReader.Forked(other, 385, new long[]{7, 1912, 0, 2}, 0));
+            check("a different limit on the other branch is not the same warning", HafAipCameraReader.sameOnEveryBranch(diff) == null);
+            java.util.List<HafAipCameraReader.Forked> far = new java.util.ArrayList<HafAipCameraReader.Forked>();
+            far.add(new HafAipCameraReader.Forked(right, 380, new long[]{7, 1912, 1, 2}, 0));
+            far.add(new HafAipCameraReader.Forked(left, 380 + HafAipCameraReader.FORK_SAME_WARNING_M + 1, new long[]{7, 1912, 0, 2}, 0));
+            check("cameras too far apart along the branches are not one warning", HafAipCameraReader.sameOnEveryBranch(far) == null);
+            java.util.List<HafAipCameraReader.Forked> nodes = new java.util.ArrayList<HafAipCameraReader.Forked>();
+            nodes.add(new HafAipCameraReader.Forked(right, 380, new long[]{7, 1912, 1, 2}, 0));
+            nodes.add(new HafAipCameraReader.Forked(left, 391, new long[]{7, 1155, 0, 2}, 0));
+            check("branches of different forks do not pair", HafAipCameraReader.sameOnEveryBranch(nodes) == null);
+        }
         byte[] camA = record(1, 0, 0, 4000, 4000, 90, 111, 80);            // fixed camera heading east, 80 km/h
         byte[] junc = record(0, 0, 0, 4100, 4100, 90, 222, 0);             // type 0 junction cluster, never reported
         byte[] camB = record(3, 0, 0, 100, 100, 270, 333, 50, 0xc2); // rear camera flag              // heading west, other parcel
