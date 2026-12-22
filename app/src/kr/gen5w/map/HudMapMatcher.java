@@ -168,6 +168,15 @@ public final class HudMapMatcher {
         return best != null ? best : res;
     }
 
+    /** Largest |junction walk - phone distance| for which a map guide code may replace the phone icon
+     * (CoreService.acceptedGuideIcon). Car logs 12-17..12-22: seven correct applications 2-23 m apart, one
+     * underpass code of a junction 103 m short of the phone's fork. */
+    public static final double GUIDE_MAX_DIST_ERR_M = 60.0;
+
+    public static boolean guideAligned(double distanceErrorM) {
+        return distanceErrorM >= 0.0 && distanceErrorM <= GUIDE_MAX_DIST_ERR_M;
+    }
+
     private MatchResult matchEdge(
             RoadGraphSource active,
             RoadGraphSource.EdgeMatch snapped,

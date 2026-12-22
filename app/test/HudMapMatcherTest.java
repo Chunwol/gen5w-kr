@@ -14,6 +14,9 @@ public class HudMapMatcherTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // Car 2026-12-22 08:26: a guide code 103 m off the phone distance drew an underpass the car never entered.
+        check(HudMapMatcher.guideAligned(23.0) && HudMapMatcher.guideAligned(60.0), "guide code within 60 m is used");
+        check(!HudMapMatcher.guideAligned(103.0) && !HudMapMatcher.guideAligned(Double.NaN), "guide code 103 m off (or unknown) is refused");
         // 4-way intersection + Y-fork + expressway highway ramp
         // Nodes:
         // 0->1: Expressway Northbound with 4 turn:lanes [straight, straight, straight|slightR, right]

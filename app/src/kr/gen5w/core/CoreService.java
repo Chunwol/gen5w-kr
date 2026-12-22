@@ -1677,14 +1677,19 @@ public final class CoreService extends Service {
         int phoneSide = ClusterIcon.turnSide(displayIcon), mapSide = ClusterIcon.turnSide(guide);
         String key = tag + "|" + displayIcon + "|" + res.guideValue;
         boolean conflict = phoneSide != 0 && mapSide != 0 && phoneSide != mapSide;
+        // The code replaces the whole icon, so the junction must be the phone's. Car log 2026-12-22 08:26: the
+        // underpass code of a junction 447 m ahead was drawn for a fork the phone put at 550 m (103 m apart; the
+        // car never entered the underpass), and 400 m later the matcher rejected that node. The seven correct
+        // applications logged so far (12-17..12-22) were 2-23 m apart.
+        boolean offset = !HudMapMatcher.guideAligned(res.distanceErrorM);
         if (!key.equals(lastGuideLogKey)) {
             lastGuideLogKey = key;
-            writeDebugLog("MAPGUIDE[" + tag + "]: " + (conflict ? "conflict" : "apply")
+            writeDebugLog("MAPGUIDE[" + tag + "]: " + (conflict ? "conflict" : offset ? "offset" : "apply")
                     + " rg=0x" + Integer.toHexString(res.guideValue)
                     + " map=0x" + Integer.toHexString(guide)
                     + " phone=0x" + Integer.toHexString(displayIcon) + " " + res.diagnostic);
         }
-        return conflict ? ClusterIcon.NONE : guide;
+        return conflict || offset ? ClusterIcon.NONE : guide;
     }
 
     /** Frame for a map guide code: stock near geometry for that code, with the map's side streets and arrow on a
