@@ -561,7 +561,7 @@ public final class MainActivity extends Activity {
         hudOptionRow(page, "폰 안내 우선", "순정 내비 목적지가 남아 있어도 CarPlay·Android Auto 안내가 시작되면 HUD에 폰 안내를 표시합니다. 폰 안내가 끝나면 순정 안내로 돌아갑니다.", hudLock, HudOptions.PHONE_FIRST);
         section(page, "HUD 경고 시작 거리");
         note(page, "버튼을 누를 때마다 다음 값으로 바뀝니다. 그 거리 안에 들어오면 경고를 시작합니다.");
-        hudDistanceRow(page, "단속 카메라", "순정: 순정 내비 설정의 카메라 안내 거리를 따릅니다(속도 연동이면 제한 속도에 따라 210~830 m).", hudLock, HudOptions.CAMERA_M);
+        hudDistanceRow(page, "단속 카메라", "제한 속도와 관계없이 고른 거리부터 표시합니다.", hudLock, HudOptions.CAMERA_M);
         hudDistanceRow(page, "어린이 보호구역", "순정 내비는 150 m 앞에서 시작합니다.", hudLock, HudOptions.SCHOOL_M);
         hudDistanceRow(page, "과속방지턱", "순정 내비는 100 m 앞에서 시작합니다.", hudLock, HudOptions.BUMP_M);
         hudDistanceRow(page, "터널", "계기판 터널 거리는 1000 m까지 표시됩니다.", hudLock, HudOptions.TUNNEL_M);
@@ -614,7 +614,7 @@ public final class MainActivity extends Activity {
     private void hudDistanceRow(LinearLayout page, String name, String help, String locked, final String key) {
         final File dir = new File(getApplicationInfo().dataDir);
         int meters = HudOptions.read(dir).distance(key);
-        buttonRow(page, name, locked != null ? locked : help, meters == 0 ? I18n.t("순정") : meters + " m",
+        buttonRow(page, name, locked != null ? locked : help, meters + " m",
                 locked == null, 2, new View.OnClickListener() {
             public void onClick(View v) {
                 if (!HudOptions.write(dir, HudOptions.read(dir).next(key))) return;
