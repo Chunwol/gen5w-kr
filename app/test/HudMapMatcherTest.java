@@ -13,7 +13,105 @@ public class HudMapMatcherTest {
         if (!ok) throw new AssertionError(msg);
     }
 
+    /** Roads as a table: every edge has its junctions in driving order; the exits lead to other edges. */
+    private static final class Roads implements RoadGraphSource {
+        final java.util.List<EdgeMatch> hits = new java.util.ArrayList<EdgeMatch>();
+        final java.util.Map<Integer, String> names = new java.util.HashMap<Integer, String>();
+        final java.util.Map<Integer, java.util.List<Object[]>> nodes = new java.util.HashMap<Integer, java.util.List<Object[]>>();
+        final java.util.Set<Integer> rightCode = new java.util.HashSet<Integer>();
+
+        Roads hit(int edge, String name, double xte) {
+            names.put(edge, name);
+            hits.add(new EdgeMatch(edge, 1, 2, name, 0f, 10.0, xte, 2, null, HWY_ARTERIAL, 0.9f));
+            return this;
+        }
+        /** exits: edge, relative angle, road name, ... */
+        Roads node(int edge, int id, double walk, boolean ring, Object... exits) {
+            if (!nodes.containsKey(edge)) nodes.put(edge, new java.util.ArrayList<Object[]>());
+            nodes.get(edge).add(new Object[]{id, walk, ring, exits});
+            for (int i = 0; i < exits.length; i += 3) names.put((Integer) exits[i], (String) exits[i + 2]);
+            return this;
+        }
+        public boolean isAvailable() { return true; }
+        public int guideCode(int a, int e) { return rightCode.contains(e) ? 0x3420 : kr.gen5w.map.HafGuideCodes.NO_DATA; }
+        public EdgeMatch edgeStart(int e) {
+            return names.containsKey(e) ? new EdgeMatch(e, 1, 2, names.get(e), 0f, 10.0, 0.0, 2, null, HWY_ARTERIAL, 1f) : null;
+        }
+        public EdgeMatch snap(VehiclePose p, double maxD, double maxH) { return hits.get(0); }
+        public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) { return hits; }
+        public NodeSpokes walkToJunction(EdgeMatch start, double dist, double tol, String road) {
+            NodeSpokes n = walkToNextJunction(start, dist - tol - 1.0, dist + tol, road);
+            return n;
+        }
+        public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String road) {
+            java.util.List<Object[]> list = nodes.get(start.edgeId);
+            for (int k = 0; list != null && k < list.size(); k++) {
+                Object[] n = list.get(k);
+                double walk = (Double) n[1];
+                if (walk <= after + 1.0) continue;
+                if (walk > max) return null;
+                Object[] x = (Object[]) n[3];
+                float[] out = new float[x.length / 3];
+                String[] on = new String[out.length];
+                int[] ids = new int[out.length];
+                for (int i = 0; i < out.length; i++) {
+                    ids[i] = (Integer) x[i * 3];
+                    out[i] = ((Integer) x[i * 3 + 1] + 360) % 360;
+                    on[i] = (String) x[i * 3 + 2];
+                }
+                return new NodeSpokes((Integer) n[0], 0f, out, on, ids, (Boolean) n[2], walk, start, new int[out.length]);
+            }
+            return null;
+        }
+    }
+
+    /** Turns of the 12-11..12-23 drives that were in the map and still refused ("phone icon only" on the HUD). */
+    private static void refusedTurns() {
+        VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        Maneuver right = new Maneuver(); right.type = 2; right.drivingSide = 0; right.junctionType = 0;
+        Maneuver left = new Maneuver(); left.type = 1; left.drivingSide = 0; left.junctionType = 0;
+
+        Roads gentle = new Roads().hit(1, "Main", 2).node(1, 560, 150.0, false, 10, 16, "Ramp", 11, -10, "Main");
+        gentle.rightCode.add(10);
+        HudMapMatcher.MatchResult r = new HudMapMatcher(gentle).match(pose, right, 0x43, 149L, 1000L);
+        check(r.confident && r.diagnostic.startsWith("node=560") && r.routeStep.exitEdgeId == 10,
+                "a right turn that leaves gently is found: " + r.diagnostic);
+
+        // Gyeongin-ro at Gocheok bridge: onto a 16 m link of another road, left, and on along the first road.
+        Roads bend = new Roads().hit(1, "Gyeongin", 2)
+                .node(1, 253, 100.0, false, 20, 1, "Seobu", 21, 74, "Gyeongin")
+                .node(1, 1889, 116.0, false, 22, -96, "Gyeongin", 23, 0, "Seobu")
+                .node(22, 1892, 253.0, false, 30, 92, "Side", 31, 0, "Gyeongin")
+                .node(21, 2845, 339.0, false, 32, 90, "Other", 33, 0, "Gyeongin");
+        r = new HudMapMatcher(bend).match(pose, right, 0x43, 346L, 1000L);
+        check(r.confident && r.diagnostic.startsWith("node=1892,walk=369") && r.routeStep.exitEdgeId == 30,
+                "the road is followed through a bend: " + r.diagnostic);
+
+        Roads parallel = new Roads().hit(1, "", 3).hit(2, "Main", 7)
+                .node(2, 760, 129.0, false, 40, -67, "Bridge", 41, 0, "Main");
+        r = new HudMapMatcher(parallel).match(pose, left, 0x46, 100L, 1000L);
+        check(r.confident && r.diagnostic.startsWith("node=760"), "the road beside the nearest one is tried: " + r.diagnostic);
+
+        // Two junctions fit: a guess would draw the junction before the real one (node 563 for 562).
+        Roads two = new Roads().hit(1, "Main", 3)
+                .node(1, 563, 150.0, false, 50, 16, "A", 51, -5, "Main")
+                .node(1, 562, 180.0, false, 52, 14, "B", 53, 0, "Main");
+        two.rightCode.add(50);
+        two.rightCode.add(52);
+        r = new HudMapMatcher(two).match(pose, right, 0x43, 165L, 1000L);
+        check(!r.confident, "two fitting junctions are not guessed: " + r.diagnostic);
+
+        Roads ring = new Roads().hit(1, "Yeondong", 4).node(1, 1229, 40.0, true, 60, 80, "A", 61, -34, "Yeondong", 62, -165, "Yeondong");
+        Maneuver nine = new Maneuver(); nine.type = 30; nine.junctionType = 1; nine.drivingSide = 0; nine.exitAngle = -90;
+        r = new HudMapMatcher(ring).match(pose, nine, 0x69, 63L, 1000L);
+        check(r.confident && r.routeStep.exitEdgeId == 61 && r.mainExitAngleDeg == -90,
+                "the only exit on the phone's side of a small ring is taken and drawn as the phone says: " + r.diagnostic);
+        Roads twoLeft = new Roads().hit(1, "Yeondong", 4).node(1, 1229, 40.0, true, 60, -30, "A", 61, -34, "Yeondong", 62, 80, "B");
+        check(!new HudMapMatcher(twoLeft).match(pose, nine, 0x69, 63L, 1000L).confident, "two exits on that side stay open");
+    }
+
     public static void main(String[] args) throws Exception {
+        refusedTurns();
         // Car 2026-12-22 08:26: a guide code 103 m off the phone distance drew an underpass the car never entered.
         check(HudMapMatcher.guideAligned(23.0) && HudMapMatcher.guideAligned(60.0), "guide code within 60 m is used");
         check(!HudMapMatcher.guideAligned(103.0) && !HudMapMatcher.guideAligned(Double.NaN), "guide code 103 m off (or unknown) is refused");

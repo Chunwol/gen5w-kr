@@ -1173,6 +1173,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return true;
     }
 
+    /**
+     * A road without a branch goes on however sharply it bends (Yeondong-ro, 58 degrees, car log 2026-12-17 18:15:
+     * the walk ended there and the turn 150 m further on was not found). Turning back is not going on.
+     */
+    public static boolean onlyWayOn(float inHeadingDeg, float outBearingDeg) {
+        return VehiclePose.angularDiffDeg(outBearingDeg, inHeadingDeg) <= 150.0;
+    }
+
     private SpokeCand pickContinuation(List<SpokeCand> outgoing, String curRoadName, float inHeading) {
         String curNorm = CompactMapPackReader.normalizeRoad(curRoadName);
         SpokeCand best = null;
@@ -1187,6 +1195,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 bestScore = score;
                 best = c;
             }
+        }
+        if (best == null && outgoing.size() == 1 && onlyWayOn(inHeading, outgoing.get(0).outBearingDeg)) {
+            best = outgoing.get(0);
         }
         return best;
     }

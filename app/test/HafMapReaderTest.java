@@ -367,6 +367,9 @@ public class HafMapReaderTest {
                 "an unmistakable straight road is still followed without names");
         check(HafMapReader.passStraightIndex(0f, "A", new float[]{2f, 30f}, new String[]{"A", "B"},
                 new boolean[]{false, true}) == -1, "a rotary branch keeps the junction unresolved");
+        check(HafMapReader.onlyWayOn(167f, 225f) && HafMapReader.onlyWayOn(350f, 100f),
+                "a road without a branch is followed around a sharp bend");
+        check(!HafMapReader.onlyWayOn(167f, 340f), "turning back is not the way on");
         File tmp = File.createTempFile("hafv4test", "");
         tmp.delete();
         tmp.mkdirs();

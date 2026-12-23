@@ -172,7 +172,120 @@ public final class HudMapMatcher {
                 best = r;
             }
         }
-        return best != null ? best : res;
+        if (best != null) return best;
+        MatchResult wide = matchWide(active, hits, maneuver, effectiveIcon, distanceMeters);
+        return wide != null ? wide : res;
+    }
+
+    // --- Search used only when the rules above found nothing -----------------------------------------------------
+    // Replay of the 12-04..12-23 drives: most refused turns were in the map. The straight walk left the road the
+    // route follows where that road bends (Gyeongin-ro at Gocheok bridge, 74 degrees), a right turn that leaves at
+    // 16 degrees failed the angle limit although the map stores the phone's own right-turn code for it (node 560,
+    // 1 m from the phone distance), or the parallel road was a few metres closer (node 760).
+    private static final double WIDE_CODE_ERR_M = 60.0, WIDE_ANGLE_ERR_M = 45.0;
+    /** A rival this much more expensive (15 m = 1) may exist; at 2 and 3 the junction before the real one won (node 563). */
+    private static final double WIDE_MIN_MARGIN = 4.0;
+    private static final double WIDE_ANGLE_DEG = 45.0, WIDE_BEND_MAX_DEG = 110.0;
+    private static final int WIDE_MAX_BENDS = 2, WIDE_LINK_M = 40, WIDE_MAX_PATHS = 12;
+
+    private static final class WidePath {
+        final RoadGraphSource.EdgeMatch start, hit;
+        final double base;
+        final int bends, alt;
+        WidePath(RoadGraphSource.EdgeMatch start, RoadGraphSource.EdgeMatch hit, double base, int bends, int alt) {
+            this.start = start; this.hit = hit; this.base = base; this.bends = bends; this.alt = alt;
+        }
+    }
+
+    /** The exit keeps the road, or returns to it after a short link of another name inside one junction. */
+    private static boolean sameRoad(String exit, String road, String before) {
+        String name = CompactMapPackReader.normalizeRoad(exit);
+        return !name.isEmpty() && (name.equals(road) || name.equals(before));
+    }
+
+    /**
+     * The map stores the first metres of an exit. Where they are far off the turn the phone names (a right turn that
+     * leaves at 16 degrees, a 9 o'clock ring exit that leaves at -34 and then turns south), draw the phone's turn.
+     */
+    private static int[] drawnAngles(int[] rel, int chosen, int expected) {
+        if (expected == Maneuver.UNKNOWN_ANGLE
+                || VehiclePose.angularDiffDeg(rel[chosen], expected) <= WIDE_ANGLE_DEG) return rel;
+        int[] drawn = rel.clone();
+        drawn[chosen] = expected;
+        return drawn;
+    }
+
+    private static MatchResult matchWide(RoadGraphSource active, List<RoadGraphSource.EdgeMatch> hits, Maneuver maneuver,
+                                         int icon, long distanceMeters) {
+        int expected = expectedTurnAngle(maneuver, icon);
+        if (expected == Maneuver.UNKNOWN_ANGLE || expected == 0 || isRoundaboutManeuver(maneuver, icon)) return null;
+        double target = distanceMeters, nearestXte = hits.get(0).crossTrackErrorM;
+        java.util.ArrayList<WidePath> paths = new java.util.ArrayList<WidePath>();
+        java.util.HashSet<Integer> started = new java.util.HashSet<Integer>();
+        for (int h = 0; h < hits.size(); h++) {
+            RoadGraphSource.EdgeMatch hit = hits.get(h);
+            if (hit != null && hit.confidence >= 0.45f && hit.crossTrackErrorM <= MAX_SNAP_DIST_M
+                    && hit.crossTrackErrorM <= nearestXte + ALT_SNAP_EXTRA_XTE_M) paths.add(new WidePath(hit, hit, 0.0, 0, h));
+        }
+        double bestCost = Double.MAX_VALUE, otherCost = Double.MAX_VALUE, bestWalk = 0.0;
+        int bestExit = -1, bestIdx = -1;
+        int[] bestRel = null;
+        RoadGraphSource.NodeSpokes bestNode = null;
+        WidePath bestPath = null;
+        for (int p = 0; p < paths.size(); p++) {
+            WidePath path = paths.get(p);
+            double after = -2.0, end = target + WIDE_CODE_ERR_M - path.base, lastAt = -1.0e9;
+            String last = CompactMapPackReader.normalizeRoad(path.start.roadName), before = "";
+            for (int k = 0; k < NEXT_MAX_NODES * 2; k++) {
+                RoadGraphSource.NodeSpokes node = active.walkToNextJunction(path.start, after, end, null);
+                if (node == null || node.roundabout || node.outgoingBearingsDeg == null || node.outgoingEdgeIds == null
+                        || node.walkedDistanceM > end || node.walkedDistanceM <= after + 1.0) break;
+                after = node.walkedDistanceM;
+                String at = CompactMapPackReader.normalizeRoad(node.approachEdge != null ? node.approachEdge.roadName : "");
+                if (!at.equals(last)) { before = last; last = at; lastAt = after; }
+                if (node.outgoingBearingsDeg.length < 2) continue;
+                double walk = path.base + node.walkedDistanceM, err = Math.abs(walk - target);
+                int[] rel = relativeAngles(node);
+                int[] guides = guideIcons(active, node, path.start);
+                for (int i = 0; i < rel.length && i < node.outgoingEdgeIds.length; i++) {
+                    int exit = node.outgoingEdgeIds[i];
+                    boolean code = guides[i] == icon;
+                    double angle = VehiclePose.angularDiffDeg(rel[i], expected);
+                    if (code ? err <= WIDE_CODE_ERR_M : err <= WIDE_ANGLE_ERR_M && angle <= WIDE_ANGLE_DEG
+                            && directionSignCompatible(expected, rel[i])
+                            && (guides[i] == ClusterIcon.NONE || ClusterIcon.guideCompatible(icon, guides[i]))) {
+                        double cost = err / 15.0 + (code ? 0.0 : 1.0 + angle / 30.0) + path.bends
+                                + (path.hit.crossTrackErrorM - nearestXte) / 4.0;
+                        if (cost < bestCost) {
+                            if (exit != bestExit) otherCost = bestCost;
+                            bestCost = cost;
+                            bestExit = exit;
+                            bestIdx = i;
+                            bestRel = rel;
+                            bestNode = node;
+                            bestPath = path;
+                            bestWalk = walk;
+                        } else if (exit != bestExit && cost < otherCost) {
+                            otherCost = cost;
+                        }
+                    }
+                    if (path.bends >= WIDE_MAX_BENDS || paths.size() >= WIDE_MAX_PATHS || walk >= target
+                            || Math.abs(rel[i]) > WIDE_BEND_MAX_DEG || node.outgoingRoadNames == null
+                            || !sameRoad(node.outgoingRoadNames[i], at, after - lastAt <= WIDE_LINK_M ? before : "")
+                            || !started.add(exit)) continue;
+                    RoadGraphSource.EdgeMatch next = active.edgeStart(exit);
+                    if (next != null) {
+                        paths.add(new WidePath(next, path.hit, walk, path.bends + (Math.abs(rel[i]) > 55 ? 1 : 0), path.alt));
+                    }
+                }
+            }
+        }
+        if (bestNode == null || otherCost - bestCost < WIDE_MIN_MARGIN) return null;
+        RoadGraphSource.NodeSpokes found = new RoadGraphSource.NodeSpokes(bestNode.nodeId, bestNode.incomingHeadingDeg,
+                bestNode.outgoingBearingsDeg, bestNode.outgoingRoadNames, bestNode.outgoingEdgeIds, false, bestWalk,
+                bestNode.approachEdge, bestNode.outgoingLinkAttrs);
+        return confirmed(active, bestPath.hit, found, drawnAngles(bestRel, bestIdx, expected), bestIdx, ClusterIcon.NONE, Math.abs(bestWalk - target),
+                icon, bestPath.alt, false);
     }
 
     // --- Matching with the phone's next maneuver ---------------------------------------------------------------
@@ -398,6 +511,7 @@ public final class HudMapMatcher {
         if (chosenIdx < 0) {
             return MatchResult.fail("exit_contradiction:n=" + nearest.nodeId);
         }
+        if (pick.roundabout) pickRel = drawnAngles(pickRel, chosenIdx, expectedAngle);
         return confirmed(active, snapped, pick, pickRel, chosenIdx, roadFeature, pickErr, effectiveIcon, altIndex, false);
     }
 
@@ -673,7 +787,19 @@ public final class HudMapMatcher {
                 bestIdx = i;
             }
         }
-        if (bestIdx >= 0 || spokes.roundabout) return bestIdx;
+        if (bestIdx >= 0) return bestIdx;
+        if (spokes.roundabout) {
+            // Small rings: the phone's 9 o'clock exit left at -34 degrees in the map (car log 2026-12-17 18:14, node
+            // 1229: 80, -34, -165). The only exit on that side, apart from turning back, is the one.
+            int only = -1;
+            for (int i = 0; i < n && Math.abs(expectedAngle) >= 25 && Math.abs(expectedAngle) <= 155; i++) {
+                if (skip[i] || Math.abs(relAngles[i]) < 20 || Math.abs(relAngles[i]) > 155
+                        || (relAngles[i] > 0) != (expectedAngle > 0)) continue;
+                if (only >= 0) return -1;
+                only = i;
+            }
+            return only;
+        }
 
         // Phone turn angles are coarse (a ramp often reports 90 degrees while the
         // map geometry is 35).  When exactly one branch leaves on the turn side
