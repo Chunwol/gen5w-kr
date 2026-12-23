@@ -497,7 +497,7 @@ capture_failure() {
     set -A reasons
     local n=0 i
     while IFS= read -r line; do
-        reasons[n % 20]=$line; n=$((n + 1))
+        reasons[n%20]=$line; n=$((n + 1))
     done <<EOF_REASONS
 $(grep -E 'INSTALL_FAILED_|Failure \[|[Ii]nsufficient|[Nn]o space|[Ll]ow storage|DexOpt.*(fail|error)|installd.*(fail|error)|PackageManager.*(fail|Fail|error)' \
         "$LOCAL_REPORT/nemesis-logcat.txt" 2>/dev/null)

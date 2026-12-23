@@ -202,7 +202,14 @@ fi
 rm -rf "$D" "$W/toasts" "$W/data/nemesis/gen5wkr.noreboot" "$W/data/nemesis/gen5wkr.install-hold"
 printf '/dev/block/vold/8:1 %s vfat ro,relatime 0 0\n' "$USB" > "$MOUNTS"
 chmod 555 "$USB"
+# root (CI) ignores mode bits: make the directory read-only for real.
+_ro=0
+if [ "$(id -u)" = 0 ]; then
+    mount --bind "$USB" "$USB" && mount -o remount,ro,bind "$USB" || fail 'root cannot make the test USB read-only'
+    _ro=1
+fi
 run timeout 5 mksh "$PKG/service.sh" > "$W/service.log" 2>&1 || true
+[ "$_ro" = 0 ] || umount "$USB" || fail 'cannot unmount the read-only test USB'
 chmod 755 "$USB"
 ! grep -q "can't create\|Permission denied" "$W/service.log" || fail "raw shell error leaked on RO USB: $(cat "$W/service.log")"
 ! grep -q "USB에 쓸 수 없음" "${W}/toasts" 2>/dev/null || fail "RO USB triggered spurious write-error toast"

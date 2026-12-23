@@ -45,9 +45,9 @@ public class BootstrapTransactionTest {
   field("ownerPackage",c.pkg);field("adapterJar",new File(c.root,"adapter.jar").getAbsolutePath());
   if(mode.endsWith("existing"))ProjectionAdapters.install(c);
   if(mode.equals("transaction")){
-   Object attempt=begin(c);check(Hook.live.size()==25,"provisional group installed");call(attempt,"rollback");check(Hook.live.isEmpty(),"rollback all provisional hooks");
-   attempt=begin(c);check(Hook.live.size()==25,"retry installs complete group");call(attempt,"commit");call(attempt,"rollback");check(Hook.live.size()==25,"committed group preserved");
-   Object existing=begin(c);call(existing,"rollback");check(Hook.live.size()==25,"preexisting group preserved");return;
+   Object attempt=begin(c);check(Hook.live.size()==27,"provisional group installed");call(attempt,"rollback");check(Hook.live.isEmpty(),"rollback all provisional hooks");
+   attempt=begin(c);check(Hook.live.size()==27,"retry installs complete group");call(attempt,"commit");call(attempt,"rollback");check(Hook.live.size()==27,"committed group preserved");
+   Object existing=begin(c);call(existing,"rollback");check(Hook.live.size()==27,"preexisting group preserved");return;
   }
   if(mode.equals("partial-rollback-failure")){
    Hook.fail=5;Hook.failRemove=3;
@@ -63,9 +63,9 @@ public class BootstrapTransactionTest {
   }else if(!mode.equals("success")){check(temporary.mkdir(),"create actual marker-open failure");}
   if(mode.endsWith("rollback-failure")){Hook.failRemove=3;if(mode.startsWith("partial-bootstrap"))Hook.fail=5;}
   boolean threw=false;try{Bootstrap.attach(null,c,-1);}catch(Throwable failure){threw=true;check(mode.endsWith("rollback-failure"),"unexpected attach failure: "+failure);}
-  int count=mode.startsWith("gpm")?1:25;
+  int count=mode.startsWith("gpm")?1:27;
   check(android.view.HardwareRenderer.software==!mode.startsWith("gpm"),"process-local software UI scope");
-  if(mode.equals("success")){check(ready.isFile(),"ready marker published");check(Hook.live.size()==25,"successful group retained");Bootstrap.attach(null,c,-1);check(Hook.targets.size()==25,"successful attach cannot duplicate install");return;}
+  if(mode.equals("success")){check(ready.isFile(),"ready marker published");check(Hook.live.size()==27,"successful group retained");Bootstrap.attach(null,c,-1);check(Hook.targets.size()==27,"successful attach cannot duplicate install");return;}
   if(mode.endsWith("rollback-failure")){check(threw,"rollback failure cannot be reported as unavailable/stock");check(Hook.live.size()==1,"remaining hook accounted for");int installed=Hook.targets.size();try{Bootstrap.attach(null,c,-1);throw new AssertionError("retry hid unresolved hooks");}catch(IllegalStateException expected){}check(Hook.targets.size()==installed,"unresolved rollback cannot install duplicate hooks");return;}
   if(mode.endsWith("existing")){check(Hook.live.size()==count,"readiness failure preserves preexisting group");return;}
   check(Hook.live.isEmpty(),"readiness failure must roll back this attempt's hooks");
