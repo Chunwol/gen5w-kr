@@ -447,8 +447,10 @@ grep -q '^bt|' "$t/root/data/local/gen5w-portable/boot/boot-manifest"
 if grep -q '^audio|' "$t/root/data/local/gen5w-portable/boot/boot-manifest"; then echo 'FAIL retained optional drift'; exit 1; fi
 # The controller appends startup-healthy right after the attempt marker.
 for unused in $(seq 1 1500); do grep -q startup-healthy "$t/root/data/local/gen5w-portable/boot/timeline" && break; sleep .01; done
-rm "$t/root/data/local/gen5w-portable/boot/timeline"
-ln -s /dev/full "$t/root/data/local/gen5w-portable/boot/timeline"
+# The controller still runs and may append again: swap the link in with one rename,
+# or a write between rm and ln recreates the file (CI run 51227497550).
+ln -s /dev/full "$t/timeline-link"
+mv -T "$t/timeline-link" "$t/root/data/local/gen5w-portable/boot/timeline"
 boot disable
 [ "$(cat "$t/root/data/local/gen5w-portable/boot/enabled")" = 0 ]
 rm "$t/root/data/local/gen5w-portable/boot/timeline"
