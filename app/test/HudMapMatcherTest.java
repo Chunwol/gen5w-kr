@@ -130,6 +130,53 @@ public class HudMapMatcherTest {
         check(!gradeMatcher.match(pose, null, 0x42, 50L, 1100L).diagnostic.contains("roadIcon="),
                 "tunnel overlap does not synthesize a grade icon");
 
+        // Car 2026-12-23 11:56:50 / 11:57:24, junctions 752, 1739 and 760 of the real map.
+        final boolean[] left = {false};
+        RoadGraphSource guided = new RoadGraphSource() {
+            public boolean isAvailable() { return true; }
+            public int guideCode(int a, int e) {
+                switch (e) {
+                    case 10: return 0x480;  // underpass entry
+                    case 11: return 0xcc0;  // right side road of the underpass
+                    case 20: return 0x3c20; // U-turn lane before the junction
+                    case 30: return 0x2420; // left turn
+                    default: return kr.gen5w.map.HafGuideCodes.NO_RECORD;
+                }
+            }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
+                return new EdgeMatch(1, 1, 2, "Main", 0f, 50.0, 2.0, 2, null, HWY_LOCAL, 1.0f);
+            }
+            public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) {
+                return java.util.Collections.singletonList(snap(p, maxD, maxH));
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double dist, double tol, String road) {
+                return left[0]
+                        ? new NodeSpokes(1739, 0f, new float[]{292f, 0f}, new String[]{"", ""},
+                                new int[]{20, 21}, false, 203.0, start, new int[]{0, 0})
+                        : new NodeSpokes(752, 0f, new float[]{359f, 19f}, new String[]{"", ""},
+                                new int[]{10, 11}, false, 203.0, start, new int[]{0, 0});
+            }
+            public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String road) {
+                return left[0] && after == 203.0
+                        ? new NodeSpokes(760, 0f, new float[]{293f, 0f, 90f}, new String[]{"", "", ""},
+                                new int[]{30, 31, 32}, false, 229.0, start, new int[]{0, 0, 0}) : null;
+            }
+        };
+        HudMapMatcher guidedMatcher = new HudMapMatcher(guided);
+        Maneuver beside = new Maneuver();
+        beside.type = 14;
+        beside.afterRoad = "지하차도 오른쪽 옆길";
+        HudMapMatcher.MatchResult besideRes = guidedMatcher.match(pose, beside, ClusterIcon.UNDERPASS_SIDE_R, 210L, 1200L);
+        check(besideRes.confident && besideRes.mainExitAngleDeg == 19 && besideRes.guideIcon == ClusterIcon.UNDERPASS_SIDE_R,
+                "side road of the underpass is the exit, not its entry: " + besideRes.diagnostic);
+        left[0] = true;
+        Maneuver phoneLeft = new Maneuver();
+        phoneLeft.type = 1;
+        phoneLeft.afterRoad = "철산교, 서울";
+        HudMapMatcher.MatchResult leftRes = guidedMatcher.match(pose, phoneLeft, 0x46, 210L, 1200L);
+        check(leftRes.confident && leftRes.guideIcon == 0x46 && leftRes.diagnostic.startsWith("node=760"),
+                "a U-turn lane before the junction is not the left turn: " + leftRes.diagnostic);
+
         // Roundabout exit ordering + icon expectedTurnAngle + snappedRoadName / exitRoadName
         RoadGraphSource rotaryMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }

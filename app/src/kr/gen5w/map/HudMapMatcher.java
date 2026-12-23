@@ -229,7 +229,9 @@ public final class HudMapMatcher {
         RoadGraphSource.NodeSpokes cur = spokes;
         for (int cand = 0; cur != null && cand < 3; cand++) {
             int[] rel = relativeAngles(cur);
-            int idx = pickExitSpoke(cur, rel, maneuver, effectiveIcon);
+            int[] guides = guideIcons(active, cur, snapped);
+            int idx = phoneGuideSpoke(guides, effectiveIcon);
+            if (idx < 0) idx = pickExitSpoke(cur, rel, maneuver, effectiveIcon, uturnSpokes(guides, maneuver, effectiveIcon));
             double err = Math.abs(cur.walkedDistanceM - targetDist);
             if (err < nearestErr) {
                 nearest = cur;
@@ -411,11 +413,47 @@ public final class HudMapMatcher {
         return rel;
     }
 
+    /** Stock cluster code the map stores for each exit of this junction, ClusterIcon.NONE where it has none. */
+    private static int[] guideIcons(RoadGraphSource active, RoadGraphSource.NodeSpokes spokes,
+                                    RoadGraphSource.EdgeMatch snapped) {
+        int[] icons = new int[spokes.outgoingBearingsDeg.length];
+        java.util.Arrays.fill(icons, ClusterIcon.NONE);
+        if (spokes.outgoingEdgeIds == null || spokes.roundabout) return icons;
+        int approach = (spokes.approachEdge != null ? spokes.approachEdge : snapped).edgeId;
+        for (int i = 0; i < icons.length && i < spokes.outgoingEdgeIds.length; i++) {
+            icons[i] = HafGuideCodes.clusterIcon(active.guideCode(approach, spokes.outgoingEdgeIds[i]));
+        }
+        return icons;
+    }
+
+    /** The only exit whose map code is exactly the over/underpass icon the phone named, or -1. The entry and the side
+     * road leave the node almost straight, so the angle cannot tell them apart (car log 2026-12-23 11:56:50). */
+    private static int phoneGuideSpoke(int[] guides, int icon) {
+        if (icon < ClusterIcon.OVERPASS_SIDE_R || icon > ClusterIcon.UNDERPASS_ENTRY_LC) return -1;
+        int found = -1;
+        for (int i = 0; i < guides.length; i++) {
+            if (guides[i] != icon) continue;
+            if (found >= 0) return -1;
+            found = i;
+        }
+        return found;
+    }
+
+    /** Exits the map marks as a U-turn (a U-turn lane leaving before the junction can sit at -68 degrees). They
+     * are not the exit of a phone turn that is not a U-turn (car log 2026-12-23 11:57:24). */
+    private static boolean[] uturnSpokes(int[] guides, Maneuver maneuver, int icon) {
+        boolean[] skip = new boolean[guides.length];
+        if (ClusterIcon.isUturn(icon) || (maneuver != null && maneuver.type == 4)) return skip;
+        for (int i = 0; i < guides.length; i++) skip[i] = ClusterIcon.isUturn(guides[i]);
+        return skip;
+    }
+
     private int pickExitSpoke(
             RoadGraphSource.NodeSpokes spokes,
             int[] relAngles,
             Maneuver maneuver,
-            int effectiveIcon) {
+            int effectiveIcon,
+            boolean[] skip) {
         int n = relAngles.length;
         int expectedAngle = expectedTurnAngle(maneuver, effectiveIcon);
         String afterNorm = CompactMapPackReader.normalizeRoad(maneuver != null ? usableRoadName(maneuver.afterRoad) : null);
@@ -426,6 +464,7 @@ public final class HudMapMatcher {
             int bestNameAngleErr = 999;
             boolean tiedName = false;
             for (int i = 0; i < n; i++) {
+                if (skip[i]) continue;
                 String outNorm = CompactMapPackReader.normalizeRoad(
                         spokes.outgoingRoadNames != null && i < spokes.outgoingRoadNames.length
                                 ? spokes.outgoingRoadNames[i] : "");
@@ -475,13 +514,13 @@ public final class HudMapMatcher {
             }
         }
 
-        if (expectedAngle == Maneuver.UNKNOWN_ANGLE) return n == 1 ? 0 : -1;
+        if (expectedAngle == Maneuver.UNKNOWN_ANGLE) return n == 1 && !skip[0] ? 0 : -1;
 
         double maxErr = spokes.roundabout ? 55.0 : 45.0;
         int bestIdx = -1;
         double bestErr = 999.0;
         for (int i = 0; i < n; i++) {
-            if (!directionSignCompatible(expectedAngle, relAngles[i])) continue;
+            if (skip[i] || !directionSignCompatible(expectedAngle, relAngles[i])) continue;
             double err = VehiclePose.angularDiffDeg(relAngles[i], expectedAngle);
             if (err <= maxErr && err < bestErr) {
                 bestErr = err;
@@ -497,7 +536,7 @@ public final class HudMapMatcher {
         int onlyIdx = -1;
         int sideCount = 0;
         for (int i = 0; i < n; i++) {
-            if (Math.abs(relAngles[i]) < 15 || !directionSignCompatible(expectedAngle, relAngles[i])) continue;
+            if (skip[i] || Math.abs(relAngles[i]) < 15 || !directionSignCompatible(expectedAngle, relAngles[i])) continue;
             sideCount++;
             if (VehiclePose.angularDiffDeg(relAngles[i], expectedAngle) <= WIDE_UNIQUE_ERR_DEG) onlyIdx = i;
         }
