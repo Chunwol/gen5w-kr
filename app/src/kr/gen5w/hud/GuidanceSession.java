@@ -507,6 +507,8 @@ public final class GuidanceSession {
         Maneuver out = m.copy();
         Maneuver after = maneuvers.get(key(component, m.index + 1));
         out.next = after == null ? null : after.copy();
+        after = maneuvers.get(key(component, m.index + 2));
+        if (out.next != null && after != null) out.next.next = after.copy();
         return out;
     }
     public long cameraDistance() { return phoneRoute && isDisplayActive() ? distance : -1L; }

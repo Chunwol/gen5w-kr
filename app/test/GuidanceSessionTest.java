@@ -74,6 +74,11 @@ public final class GuidanceSessionTest {
             guidance.maneuver(after);
             check("the following maneuver travels with the current one", guidance.cameraManeuver().next != null
                     && guidance.cameraManeuver().next.index == 92 && guidance.cameraManeuver().next.distanceMeters == 237);
+            check("no third maneuver listed", guidance.cameraManeuver().next.next == null);
+            Maneuver third = m(93, 2); third.distanceMeters = 428;
+            guidance.maneuver(third);
+            check("the third one travels along", guidance.cameraManeuver().next.next != null
+                    && guidance.cameraManeuver().next.next.index == 93 && guidance.cameraManeuver().next.next.next == null);
             check("sameTurn needs a road name", GuidanceSession.sameTurn(m(1, 3), m(2, 3))
                     && !GuidanceSession.sameTurn(withRoad(m(1, 3), null), withRoad(m(2, 3), null)));
         }

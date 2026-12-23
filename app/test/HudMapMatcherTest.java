@@ -211,6 +211,50 @@ public class HudMapMatcherTest {
         check(r.confident && r.routeStep != null, "one guide record over two nodes is one junction: " + r.diagnostic);
     }
 
+    /** Car log 2026-12-23 21:35: right at node 558 with a signed 39-degree exit and an unsigned side street at 111. */
+    private static void signedExitBesideStreet() {
+        VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        Roads r = new Roads().hit(1, "Oriro", 2)
+                .node(1, 558, 395.0, false, 70, 111, "Side", 71, 39, "Seohaean", 72, -2, "Oriro");
+        r.rightCode.add(70);
+        r.signs.put(70, "오리로11길");
+        r.signs.put(71, "항동지구");
+        HudMapMatcher.MatchResult x = new HudMapMatcher(r).match(pose, turn(2, "항동지구", -1), 0x43, 406L, 1000L);
+        check(x.confident && x.routeStep.exitEdgeId == 71, "the signed exit beats the street beside it: " + x.diagnostic);
+        x = new HudMapMatcher(r).match(pose, turn(2, "오리로11길", -1), 0x43, 406L, 1000L);
+        check(x.confident && x.routeStep.exitEdgeId == 70, "and the street when the phone names it: " + x.diagnostic);
+        x = new HudMapMatcher(r).match(pose, turn(2, "없는이름", -1), 0x43, 406L, 1000L);
+        check(!x.confident || x.routeStep.exitEdgeId == 70, "an unknown name does not pick the sign: " + x.diagnostic);
+    }
+
+    /** Straight on at 550 m is not the side street 443 m ahead (node 1562, drives of 12-10, 12-14 and 12-23). */
+    private static void straightFarOff() {
+        VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        Roads r = new Roads().hit(1, "Main", 2).node(1, 1562, 443.0, false, 80, 106, "Side", 81, -2, "Main");
+        HudMapMatcher.MatchResult x = new HudMapMatcher(r).match(pose, turn(3, "시흥IC", -1), 0x41, 550L, 1000L);
+        check(!x.confident && x.diagnostic.startsWith("straight_far"), "107 m off is another junction: " + x.diagnostic);
+        x = new HudMapMatcher(r).match(pose, turn(3, "시흥IC", -1), 0x41, 470L, 1000L);
+        check(x.confident, "a near one is drawn: " + x.diagnostic);
+    }
+
+    /** The third maneuver of the phone's list tells two streets apart that look alike up to the second one. */
+    private static void thirdManeuver() {
+        VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        for (int gap : new int[]{200, 320}) {
+            Roads r = twins().node(50, 3, 100.0, false, 90, -90, "", 91, 0, "").node(52, 4, 100.0, false, 92, -90, "", 93, 0, "")
+                    .node(90, 5, 200.0, false, 94, 90, "", 95, 0, "").node(92, 6, 320.0, false, 96, 90, "", 97, 0, "");
+            long away = gap == 200 ? 145L : 166L;
+            Maneuver m = turn(2, "우회전", -1);
+            m.next = turn(1, "좌회전", 100);
+            HudMapMatcher.MatchResult x = new HudMapMatcher(r).match(pose, m, 0x43, away, 1000L);
+            check(!x.confident || x.routeStep == null, "two maneuvers fit both streets: " + x.diagnostic);
+            m.next.next = turn(2, "우회전", gap);
+            x = new HudMapMatcher(r).match(pose, m, 0x43, away, 1000L);
+            check(x.confident && x.routeStep != null && x.routeStep.exitEdgeId == (gap == 200 ? 50 : 52),
+                    "the third at " + gap + " m settles it: " + x.diagnostic);
+        }
+    }
+
     /** The gap the phone named before the last turn settles the next junction when nothing else does. */
     private static void gapFromLastTurn() {
         VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
@@ -237,6 +281,9 @@ public class HudMapMatcherTest {
     public static void main(String[] args) throws Exception {
         refusedTurns();
         signNames();
+        signedExitBesideStreet();
+        straightFarOff();
+        thirdManeuver();
         gapFromLastTurn();
         // Car 2026-12-22 08:26: a guide code 103 m off the phone distance drew an underpass the car never entered.
         check(HudMapMatcher.guideAligned(23.0) && HudMapMatcher.guideAligned(60.0), "guide code within 60 m is used");
