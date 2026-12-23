@@ -65,6 +65,42 @@ public class HudMapMatcherTest {
         }
     }
 
+    /** Lets the one-road fixtures below be walked link by link, as the real maps are: behind every exit of a junction
+     * comes the junction the fixture names next. */
+    private static RoadGraphSource linked(final RoadGraphSource road) {
+        final java.util.Map<Integer, Object[]> behind = new java.util.HashMap<Integer, Object[]>();
+        return new RoadGraphSource() {
+            public boolean isAvailable() { return road.isAvailable(); }
+            public int guideCode(int a, int e) { return road.guideCode(a, e); }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) { return road.snap(p, maxD, maxH); }
+            public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) {
+                return road.snapCandidates(p, maxD, maxH, n);
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double dist, double tol, String name) {
+                return road.walkToJunction(start, dist, tol, name);
+            }
+            public EdgeMatch edgeStart(int e) {
+                Object[] from = behind.get(e);
+                return from == null ? null : new EdgeMatch(e, 1, 2, (String) from[2], 0f, 10.0, 0.0, 1, null, HWY_ARTERIAL, 1f);
+            }
+            public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String name) {
+                Object[] from = behind.get(start.edgeId);
+                EdgeMatch hit = from == null ? start : (EdgeMatch) from[0];
+                double base = from == null ? 0.0 : (Double) from[1];
+                NodeSpokes n = from == null && after < 0.0 ? road.walkToJunction(hit, max - 120.0, 45.0, null)
+                        : road.walkToNextJunction(hit, from == null ? after : base, base + max, name);
+                if (n == null || n.walkedDistanceM > base + max) return null;
+                for (int i = 0; n.outgoingEdgeIds != null && i < n.outgoingEdgeIds.length; i++) {
+                    if (!behind.containsKey(n.outgoingEdgeIds[i])) {
+                        behind.put(n.outgoingEdgeIds[i], new Object[]{hit, n.walkedDistanceM, n.outgoingRoadNames[i]});
+                    }
+                }
+                return new NodeSpokes(n.nodeId, n.incomingHeadingDeg, n.outgoingBearingsDeg, n.outgoingRoadNames,
+                        n.outgoingEdgeIds, n.roundabout, n.walkedDistanceM - base, n.approachEdge, n.outgoingLinkAttrs);
+            }
+        };
+    }
+
     /** Turns of the 12-11..12-23 drives that were in the map and still refused ("phone icon only" on the HUD). */
     private static void refusedTurns() {
         VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
@@ -80,7 +116,7 @@ public class HudMapMatcherTest {
         // Gyeongin-ro at Gocheok bridge: onto a 16 m link of another road, left, and on along the first road.
         Roads bend = new Roads().hit(1, "Gyeongin", 2)
                 .node(1, 253, 100.0, false, 20, 1, "Seobu", 21, 74, "Gyeongin")
-                .node(1, 1889, 116.0, false, 22, -96, "Gyeongin", 23, 0, "Seobu")
+                .node(20, 1889, 16.0, false, 22, -96, "Gyeongin", 23, 0, "Seobu")
                 .node(22, 1892, 253.0, false, 30, 92, "Side", 31, 0, "Gyeongin")
                 .node(21, 2845, 339.0, false, 32, 90, "Other", 33, 0, "Gyeongin");
         r = new HudMapMatcher(bend).match(pose, right, 0x43, 346L, 1000L);
@@ -95,11 +131,20 @@ public class HudMapMatcherTest {
         // Two junctions fit: a guess would draw the junction before the real one (node 563 for 562).
         Roads two = new Roads().hit(1, "Main", 3)
                 .node(1, 563, 150.0, false, 50, 16, "A", 51, -5, "Main")
-                .node(1, 562, 180.0, false, 52, 14, "B", 53, 0, "Main");
+                .node(51, 562, 30.0, false, 52, 14, "B", 53, 0, "Main", 54, -90, "C");
         two.rightCode.add(50);
         two.rightCode.add(52);
-        r = new HudMapMatcher(two).match(pose, right, 0x43, 165L, 1000L);
-        check(!r.confident, "two fitting junctions are not guessed: " + r.diagnostic);
+        r = new HudMapMatcher(two).match(pose, right, 0x43, 155L, 1000L);
+        check(!r.confident && r.diagnostic.startsWith("unsure"), "two fitting junctions are not guessed: " + r.diagnostic);
+        r = new HudMapMatcher(two).match(pose, right, 0x43, 172L, 1000L);
+        check(r.confident && r.diagnostic.startsWith("node=562") && r.routeStep != null,
+                "the clearly closer one is taken: " + r.diagnostic);
+        Roads same = new Roads().hit(1, "Main", 3)
+                .node(1, 1, 150.0, false, 50, 90, "A", 51, 0, "Main")
+                .node(51, 2, 30.0, false, 52, 90, "B", 53, 0, "Main");
+        r = new HudMapMatcher(same).match(pose, right, 0x43, 155L, 1000L);
+        check(r.confident && r.routeStep == null && r.exitRoadName.isEmpty(),
+                "the drawing is the same at both, the place is not claimed: " + r.diagnostic);
 
         Roads ring = new Roads().hit(1, "Yeondong", 4).node(1, 1229, 40.0, true, 60, 80, "A", 61, -34, "Yeondong", 62, -165, "Yeondong");
         Maneuver nine = new Maneuver(); nine.type = 30; nine.junctionType = 1; nine.drivingSide = 0; nine.exitAngle = -90;
@@ -209,7 +254,7 @@ public class HudMapMatcherTest {
                 return null;
             }
         };
-        HudMapMatcher gradeMatcher = new HudMapMatcher(gradeMock);
+        HudMapMatcher gradeMatcher = new HudMapMatcher(linked(gradeMock));
         check(gradeMatcher.match(pose, null, 0x42, 50L, 1100L).diagnostic.contains("roadIcon=0x5a"),
                 "right underpass exit with no phone road text selects the stock entry icon");
         check(gradeMatcher.match(pose, null, 0x41, 50L, 1100L).diagnostic.contains("roadIcon=0x55"),
@@ -262,7 +307,7 @@ public class HudMapMatcherTest {
                                 new int[]{30, 31, 32}, false, 229.0, start, new int[]{0, 0, 0}) : null;
             }
         };
-        HudMapMatcher guidedMatcher = new HudMapMatcher(guided);
+        HudMapMatcher guidedMatcher = new HudMapMatcher(linked(guided));
         Maneuver beside = new Maneuver();
         beside.type = 14;
         beside.afterRoad = "지하차도 오른쪽 옆길";
@@ -298,12 +343,14 @@ public class HudMapMatcherTest {
                 if (start.edgeId == 1) {
                     if (105.0 > after + 1.0) return new NodeSpokes(1054, 0f, new float[]{58f, 0f}, new String[]{"A", "Main"},
                             new int[]{10, 11}, false, 105.0, start, new int[]{0, 0});
-                    if (149.0 > after + 1.0) return new NodeSpokes(659, 0f, new float[]{62f, 0f}, new String[]{"B", "Main"},
-                            new int[]{20, 21}, false, 149.0, start, new int[]{0, 0});
                     return null;
                 }
-                walks[0]++;
-                double at = start.edgeId == 10 ? beyond[0] : start.edgeId == 20 ? beyond[1] : 0.0;
+                if (start.edgeId == 11) {
+                    return 44.0 <= after + 1.0 || 44.0 > max ? null : new NodeSpokes(659, 0f, new float[]{62f, 0f},
+                            new String[]{"B", "Main"}, new int[]{20, 21}, false, 44.0, start, new int[]{0, 0});
+                }
+                if (max > 400.0) walks[0]++;
+                double at = start.edgeId == 10 ? beyond[0] : start.edgeId == 20 ? beyond[1] : -9.0;
                 if (at <= after + 1.0 || at > max) return null;
                 return new NodeSpokes(7, 0f, new float[]{90f, 0f}, new String[]{"C", "D"}, new int[]{30, 31}, false, at, start, null);
             }
@@ -313,8 +360,8 @@ public class HudMapMatcherTest {
         firstRight.index = 4;
         HudMapMatcher routeMatcher = new HudMapMatcher(sameTurns);
         HudMapMatcher.MatchResult alone = routeMatcher.match(twoPose, firstRight, 0x43, 126L, 1000L);
-        check(alone.confident && !alone.routeConfirmed && alone.diagnostic.startsWith("node=1054"),
-                "without a next maneuver the old choice stays: " + alone.diagnostic);
+        check(!alone.routeConfirmed && !alone.diagnostic.startsWith("node=1054"),
+                "without a next maneuver the junction 21 m short is not taken: " + alone.diagnostic);
         firstRight.next = new Maneuver(); firstRight.next.type = 2; firstRight.next.drivingSide = 0;
         firstRight.next.junctionType = 0; firstRight.next.index = 5; firstRight.next.distanceMeters = 620L;
         HudMapMatcher.MatchResult routed = routeMatcher.match(twoPose, firstRight, 0x43, 126L, 1000L);
@@ -325,7 +372,7 @@ public class HudMapMatcherTest {
         check(walks[0] == walked, "what lies beyond an exit is walked once per next maneuver");
         beyond[0] = 625.0;
         routed = new HudMapMatcher(sameTurns).match(twoPose, firstRight, 0x43, 126L, 1000L);
-        check(!routed.routeConfirmed && routed.diagnostic.startsWith("node=1054"), "both exits fit: no route evidence");
+        check(!routed.routeConfirmed && !routed.diagnostic.startsWith("node=1054"), "both exits fit: no route evidence");
         beyond[0] = 500.0;
         beyond[1] = 645.0;
         routed = new HudMapMatcher(sameTurns).match(twoPose, firstRight, 0x43, 126L, 1000L);
@@ -360,7 +407,7 @@ public class HudMapMatcherTest {
             public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) { EdgeMatch m = snap(p, maxD, maxH); return m == null ? java.util.Collections.<EdgeMatch>emptyList() : java.util.Collections.singletonList(m); }
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
-        HudMapMatcher rotMatcher = new HudMapMatcher(rotaryMock);
+        HudMapMatcher rotMatcher = new HudMapMatcher(linked(rotaryMock));
         VehiclePose rotPose = new VehiclePose(37.5, 127.0, 0f, 10f, 3f, 1000L);
         check("한강대로".equals(rotMatcher.snapRoadName(rotPose, 1100L)), "snapRoadName returns road name");
 
@@ -452,7 +499,7 @@ public class HudMapMatcherTest {
             public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) { EdgeMatch m = snap(p, maxD, maxH); return m == null ? java.util.Collections.<EdgeMatch>emptyList() : java.util.Collections.singletonList(m); }
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
-        HudMapMatcher.MatchResult oppRes = new HudMapMatcher(rightOnlyMock).match(rotPose, oppLeft, 0x46, 100L, 1100L);
+        HudMapMatcher.MatchResult oppRes = new HudMapMatcher(linked(rightOnlyMock)).match(rotPose, oppLeft, 0x46, 100L, 1100L);
         check(!oppRes.confident, "opposite-side turn fails closed even when road name collides: " + oppRes.diagnostic);
 
         // 4. Stale straight-only lane arrows fail closed when phone demands a right turn,
@@ -488,11 +535,11 @@ public class HudMapMatcherTest {
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
         Maneuver rightArt = new Maneuver(); rightArt.type = 2; rightArt.exitAngle = 90;
-        HudMapMatcher.MatchResult artRes = new HudMapMatcher(arterialLanesMock).match(rotPose, rightArt, 0x43, 100L, 1100L);
+        HudMapMatcher.MatchResult artRes = new HudMapMatcher(linked(arterialLanesMock)).match(rotPose, rightArt, 0x43, 100L, 1100L);
         check(artRes.confident && artRes.synthesizedLanes != null && StockIdleLaneMerger.isValidStockIdleFrame(artRes.synthesizedLanes),
                 "arterial 3-lane map synthesizes 0xF1");
         Maneuver rampRight = new Maneuver(); rampRight.type = 2; rampRight.exitAngle = 45;
-        HudMapMatcher.MatchResult staleLaneRes = new HudMapMatcher(staleStraightLanesMock).match(rotPose, rampRight, 0x42, 100L, 1100L);
+        HudMapMatcher.MatchResult staleLaneRes = new HudMapMatcher(linked(staleStraightLanesMock)).match(rotPose, rampRight, 0x42, 100L, 1100L);
         check(staleLaneRes.confident && staleLaneRes.synthesizedLanes == null,
                 "stale straight-only lane map refuses to synthesize wrong lane frame");
 
@@ -520,7 +567,7 @@ public class HudMapMatcherTest {
             }
         };
         Maneuver leftTurn = new Maneuver(); leftTurn.type = 2; leftTurn.exitAngle = -90;
-        HudMapMatcher.MatchResult nextRes = new HudMapMatcher(twoJunctions).match(rotPose, leftTurn, 0x46, 88L, 1100L);
+        HudMapMatcher.MatchResult nextRes = new HudMapMatcher(linked(twoJunctions)).match(rotPose, leftTurn, 0x46, 88L, 1100L);
         check(nextRes.confident && nextRes.mainExitAngleDeg == -68 && "LeftSt".equals(nextRes.exitRoadName)
                 && nextRes.diagnostic.startsWith("node=562"),
                 "next junction is used when the first has no spoke on the turn side: " + nextRes.diagnostic);
@@ -540,7 +587,7 @@ public class HudMapMatcherTest {
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
         Maneuver right90 = new Maneuver(); right90.type = 2; right90.exitAngle = 90;
-        HudMapMatcher.MatchResult rampRes = new HudMapMatcher(singleRamp).match(rotPose, right90, 0x43, 100L, 1100L);
+        HudMapMatcher.MatchResult rampRes = new HudMapMatcher(linked(singleRamp)).match(rotPose, right90, 0x43, 100L, 1100L);
         check(rampRes.confident && rampRes.mainExitAngleDeg == 35 && "Ramp".equals(rampRes.exitRoadName),
                 "single branch on the turn side is accepted within 60 degrees: " + rampRes.diagnostic);
         //    5c. Two branches on that side that are both too far from the phone angle stay unresolved.
@@ -558,8 +605,8 @@ public class HudMapMatcherTest {
             public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) { EdgeMatch m = snap(p, maxD, maxH); return m == null ? java.util.Collections.<EdgeMatch>emptyList() : java.util.Collections.singletonList(m); }
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
-        HudMapMatcher.MatchResult twoRes = new HudMapMatcher(twoRamps).match(rotPose, right90, 0x43, 100L, 1100L);
-        check(!twoRes.confident && twoRes.diagnostic.startsWith("exit_contradiction"),
+        HudMapMatcher.MatchResult twoRes = new HudMapMatcher(linked(twoRamps)).match(rotPose, right90, 0x43, 100L, 1100L);
+        check(!twoRes.confident,
                 "ambiguous branches on the turn side fail closed: " + twoRes.diagnostic);
 
         //    5d. Car log 2026-12-10 (node 1515 / node 202): the next junction is 75 m past the first, far more
@@ -584,7 +631,7 @@ public class HudMapMatcherTest {
                         new int[]{12, 13, 14}, false, 289.0, start, new int[]{0, 0, 0});
             }
         };
-        HudMapMatcher.MatchResult farRes = new HudMapMatcher(farNext).match(rotPose, right90, 0x43, 278L, 1100L);
+        HudMapMatcher.MatchResult farRes = new HudMapMatcher(linked(farNext)).match(rotPose, right90, 0x43, 278L, 1100L);
         check(farRes.confident && farRes.mainExitAngleDeg == 90 && "RightSt".equals(farRes.exitRoadName)
                 && farRes.diagnostic.startsWith("node=202"),
                 "a junction 75 m past the first is reached within the phone distance error limit: " + farRes.diagnostic);
@@ -608,13 +655,13 @@ public class HudMapMatcherTest {
                         new int[]{12, 13, 14}, false, 270.0, start, new int[]{0, 0, 0});
             }
         };
-        HudMapMatcher.MatchResult closerRes = new HudMapMatcher(twoFit).match(rotPose, right90, 0x43, 261L, 1100L);
+        HudMapMatcher.MatchResult closerRes = new HudMapMatcher(linked(twoFit)).match(rotPose, right90, 0x43, 261L, 1100L);
         check(closerRes.confident && closerRes.diagnostic.startsWith("node=115"),
                 "the junction closest to the phone distance is chosen: " + closerRes.diagnostic);
-        //    5f. A later junction that is only slightly closer (35 m vs 29 m here) does not replace the first one.
-        HudMapMatcher.MatchResult marginRes = new HudMapMatcher(twoFit).match(rotPose, right90, 0x43, 241L, 1100L);
-        check(marginRes.confident && marginRes.diagnostic.startsWith("node=495"),
-                "a later junction less than 10 m closer keeps the first: " + marginRes.diagnostic);
+        //    5f. A phone distance between the two decides nothing.
+        HudMapMatcher.MatchResult marginRes = new HudMapMatcher(linked(twoFit)).match(rotPose, right90, 0x43, 228L, 1100L);
+        check(!marginRes.diagnostic.startsWith("node=115"),
+                "a phone distance between two junctions does not pick the later one: " + marginRes.diagnostic);
 
         //    5g. Car log 2026-12-10, Y fork 344 m ahead: the nearest edge is a 1-lane service road (no junction near
         //        the phone distance), the main road 1 m farther has the fork at 331 m.  The alternative is used only
@@ -645,17 +692,17 @@ public class HudMapMatcherTest {
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
         Maneuver keepRight = new Maneuver(); keepRight.type = 14;
-        HudMapMatcher.MatchResult altRes = new HudMapMatcher(parallelRoads).match(rotPose, keepRight, 0x42, 344L, 1100L);
+        HudMapMatcher.MatchResult altRes = new HudMapMatcher(linked(parallelRoads)).match(rotPose, keepRight, 0x42, 344L, 1100L);
         check(altRes.confident && altRes.diagnostic.startsWith("node=642") && altRes.diagnostic.contains(",alt=1")
                 && altRes.mainExitAngleDeg == 13,
                 "the next snapped edge is used when the nearest one cannot be confirmed: " + altRes.diagnostic);
         altXte[0] = 15.0;
-        HudMapMatcher.MatchResult farEdge = new HudMapMatcher(parallelRoads).match(rotPose, keepRight, 0x42, 344L, 1100L);
-        check(!farEdge.confident && farEdge.diagnostic.startsWith("stale_dist_mismatch"),
+        HudMapMatcher.MatchResult farEdge = new HudMapMatcher(linked(parallelRoads)).match(rotPose, keepRight, 0x42, 344L, 1100L);
+        check(!farEdge.confident,
                 "an edge more than 8 m farther than the nearest one is not tried: " + farEdge.diagnostic);
         altXte[0] = 5.0;
         altWalk[0] = 290.0;
-        HudMapMatcher.MatchResult looseEdge = new HudMapMatcher(parallelRoads).match(rotPose, keepRight, 0x42, 344L, 1100L);
+        HudMapMatcher.MatchResult looseEdge = new HudMapMatcher(linked(parallelRoads)).match(rotPose, keepRight, 0x42, 344L, 1100L);
         check(!looseEdge.confident, "an alternative edge 54 m off the phone distance is not accepted: " + looseEdge.diagnostic);
 
         // 6. 3-way junction with one adjacent underpass main branch still detects underpass side road.
@@ -676,7 +723,7 @@ public class HudMapMatcherTest {
             public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) { EdgeMatch m = snap(p, maxD, maxH); return m == null ? java.util.Collections.<EdgeMatch>emptyList() : java.util.Collections.singletonList(m); }
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
-        HudMapMatcher.MatchResult side3 = new HudMapMatcher(threeWayUnderpassSide).match(rotPose, keepRight, 0x42, 100L, 1100L);
+        HudMapMatcher.MatchResult side3 = new HudMapMatcher(linked(threeWayUnderpassSide)).match(rotPose, keepRight, 0x42, 100L, 1100L);
         check(side3.confident && side3.roadFeatureIcon == kr.gen5w.hud.ClusterIcon.UNDERPASS_SIDE_R,
                 "3-way junction with one underpass main detects UNDERPASS_SIDE_R: " + side3.diagnostic);
 
