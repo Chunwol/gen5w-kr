@@ -7,7 +7,12 @@ if [ "${SERVICE_QUIESCENCE_NAMESPACE:-}" != 1 ]; then
         echo 'FAIL service-quiescence requires unshare with user/PID/mount namespaces' >&2
         exit 1
     }
-    SERVICE_QUIESCENCE_NAMESPACE=1 unshare --user --map-root-user --mount --pid --fork --mount-proc \
+    # Real root (CI) needs no user namespace, and inside one it could not read a
+    # checkout owned by another user: /home/runner is 0750, services.sh was
+    # "missing" and the fixture waited until the job was cancelled.
+    user='--user --map-root-user'
+    [ "$(id -u)" != 0 ] || user=
+    SERVICE_QUIESCENCE_NAMESPACE=1 unshare $user --mount --pid --fork --mount-proc \
         bash -c 'bash "$1"; result=$?; exit "$result"' _ "$0"
     result=$?
     [ "$result" = 0 ] || echo 'FAIL isolated service-quiescence fixture (namespace setup or test failure)' >&2
