@@ -64,12 +64,31 @@ def check_audio_helper(helper, suffix=''):
     (stream 102), and the iPhone kept all CarPlay sound (#15). The helper embeds
     the digests it was built for: require the current recipe's.
     """
+    check_audio_bytes(helper.read_bytes(), helper.name, suffix)
+
+
+def check_audio_bytes(data, name, suffix=''):
     recipe = json.loads((ROOT / 'tools/audio' / ('recipe' + suffix + '.json')).read_text(encoding='utf-8'))
-    data = helper.read_bytes()
     for key in ('original_sha256', 'patched_sha256'):
         if recipe[key].encode() not in data:
-            raise ValueError(f'stale audio helper {helper.name}: {key} differs from recipe {recipe["id"]}; '
+            raise ValueError(f'stale audio helper {name}: {key} differs from recipe {recipe["id"]}; '
                              'run tools/audio/build.py')
+
+
+def check_tracked(sources, inputs: Path) -> None:
+    """Checkout files must be the committed ones.
+
+    A git-ignored build result does not show in `git status`, so one left over
+    from an old build ships unnoticed. Compiled inputs belong in `inputs`, where
+    source digests cover them; the audio helpers have check_audio_helper.
+    """
+    tracked = set(git_output('-c', 'core.quotepath=off', 'ls-files').splitlines())
+    for source in sources:
+        path = source.absolute()
+        if inputs in path.parents or path.name in ('audio-patch', 'audio-patch-v035'):
+            continue
+        if path.relative_to(ROOT).as_posix() not in tracked:
+            raise ValueError('not a committed file, refusing to package it: ' + str(path))
 
 
 def check_apps_inputs(directory: Path) -> None:
@@ -158,6 +177,8 @@ def assemble(output: Path, inputs: Path, runtime: bool = False) -> None:
                 # timer/common.sh verifies SystemUI.odex with $PKG/bin/sha256-check.
                 files['bin/sha256-check'] = helper
             files['audio/recipe' + suffix + '.sh'] = ROOT / 'packages/audio-format/scripts' / ('recipe' + suffix + '.sh')
+        elif runtime:
+            raise FileNotFoundError(f'{helper} is missing; run tools/audio/build.py')
     regional_audio = inputs / 'audio/audio-region-patch'
     if regional_audio.is_file():
         if (inputs / 'audio/BUILD-FAILED').exists():
@@ -167,6 +188,7 @@ def assemble(output: Path, inputs: Path, runtime: bool = False) -> None:
         no_symlink(source.absolute())
         if not source.is_file():
             raise FileNotFoundError(source)
+    check_tracked(files.values(), inputs)
     if runtime:
         check_dalvik_inputs(inputs / 'dalvik')
         check_apps_inputs(inputs / 'apps')

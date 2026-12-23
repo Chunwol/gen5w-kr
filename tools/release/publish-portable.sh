@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 # Publish a portable release from main.
-#   tools/release/publish-portable.sh BUILT_ZIP GPL_TARBALL [--draft]
-# BUILT_ZIP   gen5w.kr.portable-<ver>.zip from the local portable build
+#   tools/release/publish-portable.sh GPL_TARBALL [--draft] [--accept MEMBER]...
+# The package is always built here from a fresh checkout (build-portable.sh; needs
+# JAVA_HOME and GEN5W_STOCK_SYSTEM) and compared with the previous release.
+# --accept    compiled member that changed without a source change, reviewed by hand
 # GPL_TARBALL gen5w-kr-dongle-gpl-source.tar.xz (pinned in tools/usb-wifi/gpl-source.sha256)
 # Run from a clean main checkout whose HEAD is the merged release commit.
 set -euo pipefail
-zip=${1:?built portable zip}; gpl=${2:?gpl source tarball}; draft=${3:-}
+gpl=${1:?gpl source tarball}; shift
+gpl=$(cd "$(dirname "$gpl")" && pwd)/$(basename "$gpl")
+draft=; accept=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --draft) draft=--draft; shift ;;
+    --accept) accept+=(--accept "${2:?member}"); shift 2 ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
+  esac
+done
 root=$(git rev-parse --show-toplevel); cd "$root"
 [ "$(git branch --show-current)" = main ] || { echo 'run on main' >&2; exit 1; }
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo 'tracked changes present' >&2; exit 1; }
@@ -14,15 +25,22 @@ git fetch -q origin main
 ver=$(sed -n 's/^package-version=//p' tools/portable/NEMESIS.data | tr -d '\r')
 manifest=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -1)
 [ "$ver" = "$manifest" ] || { echo "version mismatch NEMESIS.data=$ver manifest=$manifest" >&2; exit 1; }
-inner=$(unzip -p "$zip" NEMESIS.data | sed -n 's/^package-version=//p' | tr -d '\r')
-[ "$inner" = "$ver" ] || { echo "zip is $inner, tree is $ver" >&2; exit 1; }
 grep -q "^## $ver\b\|^## $ver " CHANGELOG.md || { echo "CHANGELOG has no $ver section" >&2; exit 1; }
 want=$(awk '{print $1}' tools/usb-wifi/gpl-source.sha256)
 [ "$(sha256sum "$gpl" | awk '{print $1}')" = "$want" ] || { echo 'GPL tarball hash differs from pin' >&2; exit 1; }
 tag=v$ver
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "tag $tag exists" >&2; exit 1; }
 
-out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+out=$(mktemp -d)
+cleanup() { rc=$?; trap - EXIT; rm -rf "$out"; exit "$rc"; }
+trap cleanup EXIT
+build=.build/release-$ver
+bash tools/release/build-portable.sh "$build"
+zip=$build/gen5w.kr.portable-$ver.zip
+previous=$(gh release view --json tagName --jq .tagName)
+gh release download "$previous" -p gen5w.kr.portable.zip -O "$out/previous.zip"
+echo "comparing with $previous"
+"${PYTHON:-python}" tools/release/check_package.py "$zip" --previous "$out/previous.zip" ${accept[@]+"${accept[@]}"}
 mkdir "$out/usb"
 cp "$zip" "$out/usb/gen5w.kr.portable.zip"
 ( cd "$out/usb" && md5sum gen5w.kr.portable.zip | awk '{print $1" *gen5w.kr.portable.zip"}' > gen5w.kr.portable.zip.md5 )

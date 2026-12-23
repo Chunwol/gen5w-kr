@@ -183,6 +183,14 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'stale audio helper'):
                 module.check_audio_helper(helper)
 
+    def test_uncommitted_checkout_file_is_refused(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as temp:
+            inputs = Path(temp).absolute()
+            module.check_tracked([ROOT / 'LICENSE', inputs / 'dex-patch'], inputs)
+            with self.assertRaisesRegex(ValueError, 'not a committed file'):
+                module.check_tracked([ROOT / 'packages/wireless-bridge/bin/lpatch'], inputs)
+
     def test_regional_audio_helper_is_staged_without_legacy_recipe_gate(self):
         module = self.module()
         with tempfile.TemporaryDirectory() as temp:
