@@ -182,13 +182,13 @@ public final class HudMapMatcher {
     }
 
     // --- Scored search: every junction the route can reach, each with its evidence -------------------------------
-    private static final double SURE = 0.80;
+    private static final double SURE = 0.90;
     /** The phone counts to the junction's edge, the map to its middle: 10 m fits 153 guidances of
      * 12-04..12-23 best (mean deviation 14 m). */
     private static final double DIST_BIAS_M = 10.0, DIST_SCALE_M = 12.0;
     private static final double SHORT_M = 70.0, LONG_M = 110.0, SAME_PLACE_M = 20.0, SAME_PLACE_DEG = 25.0;
     private static final double BEND_MAX_DEG = 110.0;
-    private static final double OTHER_COST = 7.0, NEXT_WEIGHT = 0.7, NEXT_MAX_COST = 3.5, FORK_COST = 2.5;
+    private static final double OTHER_COST = 7.0, NEXT_WEIGHT = 0.7, NEXT_MAX_COST = 3.5, NEXT_BONUS = 1.0, FORK_COST = 2.5;
     private static final int LINK_M = 40, MAX_PATHS = 60, MAX_NEXT = 8;
 
     private static final class Path {
@@ -249,6 +249,25 @@ public final class HudMapMatcher {
         return StockTurn.maskFromAnglesAndMain(rel, rel[c.idx]) << 8 | StockTurn.directionFromAngle(rel[c.idx]) & 0xff;
     }
 
+    /** The map's guide record of the first turn also lists the second one's exit: one junction of several nodes (left at
+     * 563 over a short link, then into 마유로 at 562, car log 2026-12-18 17:42). */
+    private static boolean sameGuide(RoadGraphSource active, Cand first, Cand second) {
+        int approach = (first.node.approachEdge != null ? first.node.approachEdge : first.path.start).edgeId;
+        return active.sameGuide(approach, first.exit, second.exit);
+    }
+
+    /** A shared name speaks for an exit, a different one against it: 77% of the exits taken share one, 3% of the others. */
+    private static final double SIGN_BONUS = 2.8, SIGN_PENALTY = 1.2;
+
+    /** Evidence of the names: the phone's text against the signs over this exit. */
+    private static double signCost(RoadGraphSource active, RoadGraphSource.NodeSpokes node, RoadGraphSource.EdgeMatch start,
+                                   int i, java.util.Set<String> named) {
+        if (named.isEmpty() || node.outgoingEdgeIds == null || i >= node.outgoingEdgeIds.length) return 0.0;
+        int approach = (node.approachEdge != null ? node.approachEdge : start).edgeId;
+        return SignNames.match(named, active.signNames(approach, node.outgoingEdgeIds[i]),
+                node.outgoingRoadNames == null ? "" : node.outgoingRoadNames[i]) ? -SIGN_BONUS : SIGN_PENALTY;
+    }
+
     private MatchResult matchScored(RoadGraphSource active, List<RoadGraphSource.EdgeMatch> hits, Maneuver maneuver,
                                     int icon, long distanceMeters, int expected) {
         double target = distanceMeters + DIST_BIAS_M, nearestXte = hits.get(0).crossTrackErrorM;
@@ -262,6 +281,7 @@ public final class HudMapMatcher {
                 paths.add(new Path(hit, hit, 0.0, Math.max(0.0, hit.crossTrackErrorM - nearestXte) / 4.0, "", -1.0e9, h));
             }
         }
+        java.util.Set<String> named = SignNames.parts(maneuver == null ? null : maneuver.afterRoad);
         boolean ring = false;
         for (int p = 0; p < paths.size(); p++) {
             Path path = paths.get(p);
@@ -296,7 +316,8 @@ public final class HudMapMatcher {
                     c.path = path; c.node = node; c.rel = rel; c.idx = i; c.exit = exit; c.guide = guides[i]; c.walk = walk;
                     c.cost = path.cost + Math.abs(err) / DIST_SCALE_M
                             + (code ? 0.3 : (guides[i] == ClusterIcon.NONE ? 1.3 : 1.7) + angle / 30.0)
-                            + (!code && notTheFork(rel, i, expected) ? FORK_COST : 0.0);
+                            + (!code && notTheFork(rel, i, expected) ? FORK_COST : 0.0)
+                            + signCost(active, node, path.start, i, named);
                     cands.add(c);
                 }
                 if (paths.size() >= MAX_PATHS || Math.abs(rel[i]) > BEND_MAX_DEG) continue;
@@ -320,8 +341,17 @@ public final class HudMapMatcher {
                 && !isRoundaboutManeuver(next, nextIcon) && expectedTurnAngle(next, nextIcon) != Maneuver.UNKNOWN_ANGLE) {
             for (int i = 0; i < cands.size(); i++) {
                 NextFit fit = i < MAX_NEXT ? nextFit(active, cands.get(i).exit, next, nextIcon) : NEXT_MISSING;
-                cands.get(i).cost += Math.min(NEXT_MAX_COST, fit.cost * NEXT_WEIGHT);
+                cands.get(i).cost += Math.min(NEXT_MAX_COST, fit.cost * NEXT_WEIGHT) - NEXT_BONUS;
                 cands.get(i).next = fit.errM <= NEXT_MAX_ERR_M;
+            }
+        }
+        java.util.Map<Integer, Double> passed = sincePassed(active, maneuver);
+        boolean anchored = false;
+        if (passed != null) {
+            for (Cand c : cands) {
+                double off = gapError(passed.get(c.exit), aheadGap, c.walk);
+                c.cost += Math.min(GAP_MAX_COST, off) - GAP_MAX_COST;
+                anchored |= off < 1.0;
             }
         }
         Cand best = cands.get(0);
@@ -331,7 +361,8 @@ public final class HudMapMatcher {
         int drawn = picture(best, expected);
         boolean onlyRoute = best.next;
         for (Cand c : cands) {
-            if (c.exit == best.exit || c.node.nodeId != best.node.nodeId
+            if (c.exit == best.exit || sameGuide(active, c, best) || sameGuide(active, best, c)
+                    || c.node.nodeId != best.node.nodeId
                     && Math.abs(c.walk - best.walk) <= SAME_PLACE_M
                     && VehiclePose.angularDiffDeg(c.rel[c.idx], best.rel[best.idx]) <= SAME_PLACE_DEG) continue;
             double weight = Math.exp(best.cost - c.cost);
@@ -343,12 +374,99 @@ public final class HudMapMatcher {
         if (p < SURE) return MatchResult.fail("unsure:n=" + best.node.nodeId + ",p=" + Math.round(p * 100));
         RoadGraphSource.NodeSpokes node = best.node;
         double err = Math.abs(best.walk - distanceMeters);
+        if (place >= ANCHOR_SURE) remember(maneuver, best.exit);
         RoadGraphSource.NodeSpokes found = new RoadGraphSource.NodeSpokes(node.nodeId, node.incomingHeadingDeg,
                 node.outgoingBearingsDeg, node.outgoingRoadNames, node.outgoingEdgeIds, false, best.walk,
                 node.approachEdge, node.outgoingLinkAttrs);
         return confirmed(active, best.path.hit, found, drawnAngles(best.rel, best.idx, expected, false), best.idx,
                 pickGradeIcon(found, icon, best.idx, best.rel, err), err, icon, best.path.alt, onlyRoute, place >= SURE,
-                ",p=" + Math.round(p * 1000) + ",at=" + Math.round(place * 1000));
+                ",p=" + Math.round(p * 1000) + ",at=" + Math.round(place * 1000) + (anchored ? ",gap=1" : ""));
+    }
+
+    // --- Distance from the turn just passed ----------------------------------------------------------------------
+    // While it guides to a turn, the phone already names the next one and its distance from this turn. Once the car is
+    // past, that gap measured on the map from the exit taken places the next junction: on the 12-10..12-23 drives the
+    // two differ by 3 m at the median, the countdown by about 10 m. It settles rows of nameless side streets ("우회전").
+    /** From 1 km on the phone rounds gaps to 100 m. */
+    private static final double GAP_SCALE_M = 6.0, GAP_ROUNDED_SCALE_M = 35.0, GAP_MAX_COST = 3.5, ANCHOR_SURE = 0.80;
+    private static final int GAP_MAX_PATHS = 80;
+    /** The last turn whose junction was clear, and the exit it leaves by. */
+    private Maneuver turn;
+    private int turnExit = -1;
+    /** The maneuver after it, once the phone guides to that one, with every exit within reach of the turn. */
+    private Maneuver ahead;
+    private double aheadGap;
+    private java.util.Map<Integer, Double> aheadReach;
+
+    private static boolean sameTurn(Maneuver a, Maneuver b) {
+        return a != null && a.component == b.component && a.type == b.type
+                && (a.afterRoad == null ? "" : a.afterRoad).equals(b.afterRoad == null ? "" : b.afterRoad);
+    }
+
+    /** The announced maneuver is now the current one; Kakao announces it as "386m" and names it only later. */
+    private static boolean announced(Maneuver next, Maneuver m) {
+        if (next == null || next.component != m.component || next.type != m.type) return false;
+        java.util.Set<String> before = SignNames.parts(next.afterRoad), now = SignNames.parts(m.afterRoad);
+        return before.isEmpty() || now.isEmpty() || before.equals(now);
+    }
+
+    private synchronized void remember(Maneuver m, int exit) {
+        if (m == null) return;
+        turn = m.copy();
+        turnExit = exit;
+    }
+
+    /** Distances from the turn just passed to every exit, or null when the phone's gap to this maneuver is unknown. */
+    private synchronized java.util.Map<Integer, Double> sincePassed(RoadGraphSource active, Maneuver m) {
+        if (m == null) return null;
+        if (turn != null && !sameTurn(turn, m)) {
+            Maneuver next = turn.next;
+            ahead = null;
+            if (announced(next, m) && next.distanceMeters >= NEXT_MIN_M && next.distanceMeters <= NEXT_MAX_M) {
+                ahead = m.copy();
+                aheadGap = next.distanceMeters;
+                aheadReach = reach(active, turnExit, aheadGap + 80.0);
+            }
+            turn = null;
+        }
+        return sameTurn(ahead, m) ? aheadReach : null;
+    }
+
+    private static double gapError(Double reached, double gap, double walk) {
+        if (reached == null || walk > reached + 15.0) return GAP_MAX_COST;
+        return Math.abs(reached - gap) / (gap < 1000.0 ? GAP_SCALE_M : GAP_ROUNDED_SCALE_M);
+    }
+
+    /** Every exit the route can reach from the start of an edge without a turn, with its distance. */
+    private java.util.Map<Integer, Double> reach(RoadGraphSource active, int exitEdge, double limit) {
+        java.util.HashMap<Integer, Double> out = new java.util.HashMap<Integer, Double>();
+        java.util.ArrayList<RoadGraphSource.EdgeMatch> starts = new java.util.ArrayList<RoadGraphSource.EdgeMatch>();
+        java.util.ArrayList<Double> bases = new java.util.ArrayList<Double>();
+        java.util.HashSet<Integer> seen = new java.util.HashSet<Integer>();
+        RoadGraphSource.EdgeMatch first = active.edgeStart(exitEdge);
+        if (first != null) { starts.add(first); bases.add(0.0); seen.add(exitEdge); }
+        for (int p = 0; p < starts.size(); p++) {
+            double base = bases.get(p);
+            RoadGraphSource.NodeSpokes node = active.walkToNextJunction(starts.get(p), -2.0, limit - base, null);
+            if (node == null || node.outgoingBearingsDeg == null || node.outgoingEdgeIds == null
+                    || base + node.walkedDistanceM > limit) continue;
+            double at = base + node.walkedDistanceM;
+            String road = CompactMapPackReader.normalizeRoad(node.approachEdge != null ? node.approachEdge.roadName : "");
+            int[] rel = relativeAngles(node);
+            int natural = -1;
+            for (int i = 0; i < rel.length; i++) if (natural < 0 || Math.abs(rel[i]) < Math.abs(rel[natural])) natural = i;
+            for (int i = 0; i < rel.length && i < node.outgoingEdgeIds.length; i++) {
+                int exit = node.outgoingEdgeIds[i];
+                Double known = out.get(exit);
+                if (known == null || at < known) out.put(exit, at);
+                if (starts.size() >= GAP_MAX_PATHS || Math.abs(rel[i]) > BEND_MAX_DEG) continue;
+                if (i != natural && Math.abs(rel[i]) > 35 && !(node.outgoingRoadNames != null
+                        && sameRoad(node.outgoingRoadNames[i], road, ""))) continue;
+                RoadGraphSource.EdgeMatch on = seen.add(exit) ? active.edgeStart(exit) : null;
+                if (on != null) { starts.add(on); bases.add(at); }
+            }
+        }
+        return out;
     }
 
     // --- Matching with the phone's next maneuver ---------------------------------------------------------------
@@ -399,6 +517,7 @@ public final class HudMapMatcher {
         }
         NextFit best = NEXT_MISSING;
         RoadGraphSource.EdgeMatch start = active.edgeStart(exitEdge);
+        java.util.Set<String> named = SignNames.parts(next.afterRoad);
         double gap = next.distanceMeters, tolerance = Math.max(40.0, gap * 0.10), after = gap - tolerance - 1.1;
         for (int k = 0; start != null && k < NEXT_MAX_NODES; k++) {
             RoadGraphSource.NodeSpokes node = active.walkToNextJunction(start, after, gap + tolerance, next.afterRoad);
@@ -411,7 +530,10 @@ public final class HudMapMatcher {
             double err = Math.abs(node.walkedDistanceM - gap);
             for (int i = 0; i < rel.length; i++) {
                 double angle = exitCost(next, nextIcon, rel[i], guides[i]);
-                if (angle >= 0.0 && err / 15.0 + angle < best.cost) best = new NextFit(err / 15.0 + angle, err);
+                if (angle < 0.0) continue;
+                double cost = err / 15.0 + angle
+                        + signCost(active, node, start, i, named);
+                if (cost < best.cost) best = new NextFit(cost, err);
             }
         }
         synchronized (nextFits) { nextFits.put(key, best); }
