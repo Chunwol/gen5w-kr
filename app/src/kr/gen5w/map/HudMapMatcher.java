@@ -46,6 +46,8 @@ public final class HudMapMatcher {
         public final int guideIcon;
         /** |map walk - phone distance| in metres for a confident result, NaN otherwise. */
         public final double distanceErrorM;
+        /** The phone's next maneuver was found in the map at its distance beyond this exit (see NextManeuver rules). */
+        public final boolean routeConfirmed;
 
         private MatchResult(
                 boolean confident,
@@ -62,7 +64,8 @@ public final class HudMapMatcher {
                 int roadFeatureIcon,
                 double distanceErrorM,
                 RoadGraphSource.RouteStep routeStep,
-                int guideValue) {
+                int guideValue,
+                boolean routeConfirmed) {
             this.confident = confident;
             this.sideStreetMask = sideStreetMask;
             this.mainExitAngleDeg = mainExitAngleDeg;
@@ -79,11 +82,12 @@ public final class HudMapMatcher {
             this.routeStep = routeStep;
             this.guideValue = guideValue;
             this.guideIcon = HafGuideCodes.clusterIcon(guideValue);
+            this.routeConfirmed = routeConfirmed;
         }
 
         static MatchResult fail(String diag) {
             return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false,
-                    ClusterIcon.NONE, Double.NaN, null, HafGuideCodes.NO_DATA);
+                    ClusterIcon.NONE, Double.NaN, null, HafGuideCodes.NO_DATA, false);
         }
     }
 
@@ -143,6 +147,9 @@ public final class HudMapMatcher {
             return MatchResult.fail("snap_miss");
         }
 
+        MatchResult onRoute = matchByNext(active, hits, maneuver, effectiveIcon, distanceMeters);
+        if (onRoute != null) return onRoute;
+
         MatchResult res = matchEdge(active, snapped, maneuver, effectiveIcon, distanceMeters, 0);
         if (res.confident) return res;
 
@@ -166,6 +173,132 @@ public final class HudMapMatcher {
             }
         }
         return best != null ? best : res;
+    }
+
+    // --- Matching with the phone's next maneuver ---------------------------------------------------------------
+    // The phone lists the following maneuvers with the distance between them (iAP2 0x5202 id 5; car log 2026-12-23
+    // 11:56:04: underpass side road, then left after 258 m, then overpass entry after 222 m). An exit is on the
+    // phone's route only if the map has a fitting junction that far beyond it, which is as close as the car can get
+    // to knowing the route the way the stock navigation does. Replay of the 12-04..12-23 drives (3,927 updates): in
+    // all eight places where this rule changed the junction, no later match near the turn contradicted it, and in
+    // seven the old matcher itself settled on the same node close to the turn.
+    /** Phone distances to the next maneuver outside this range are not used (rounded to 100 m, or no real gap). */
+    private static final double NEXT_MIN_M = 15.0, NEXT_MAX_M = 1500.0;
+    /** A junction confirms the exit only this close to the phone's distance between the two maneuvers. */
+    private static final double NEXT_MAX_ERR_M = 20.0;
+    /** ... and only when this maneuver's own junction is this close to the phone distance. */
+    private static final double NEXT_MAX_FIRST_ERR_M = 45.0;
+    /** The confirmed exit must beat every other exit by this much (15 m or 30 degrees count as 1). */
+    private static final double NEXT_MIN_MARGIN = 3.0;
+    private static final double NEXT_NOT_FOUND_COST = 6.0;
+    private static final int NEXT_MAX_NODES = 10;
+
+    private static final class NextFit {
+        final double cost, errM;
+        NextFit(double cost, double errM) { this.cost = cost; this.errM = errM; }
+    }
+
+    /** What lies beyond an exit does not change while the car approaches: one walk per exit and next maneuver. */
+    private final java.util.LinkedHashMap<String, NextFit> nextFits =
+            new java.util.LinkedHashMap<String, NextFit>(32, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, NextFit> e) { return size() > 64; }
+            };
+    private static final NextFit NEXT_MISSING = new NextFit(NEXT_NOT_FOUND_COST, Double.NaN);
+
+    /** Angle cost of an exit for a maneuver (30 degrees = 1), or -1 when the exit cannot be that maneuver. */
+    private static double exitCost(Maneuver maneuver, int icon, int rel, int guide) {
+        int expected = expectedTurnAngle(maneuver, icon);
+        if (expected == Maneuver.UNKNOWN_ANGLE || !directionSignCompatible(expected, rel)) return -1.0;
+        double diff = VehiclePose.angularDiffDeg(rel, expected);
+        if (diff > 70.0) return -1.0;
+        return guide != ClusterIcon.NONE && !ClusterIcon.guideCompatible(icon, guide) ? -1.0 : diff / 30.0;
+    }
+
+    private NextFit nextFit(RoadGraphSource active, int exitEdge, Maneuver next, int nextIcon) {
+        String key = exitEdge + "|" + next.component + "|" + next.index + "|" + nextIcon + "|" + next.distanceMeters
+                + "|" + next.afterRoad;
+        synchronized (nextFits) {
+            NextFit known = nextFits.get(key);
+            if (known != null) return known;
+        }
+        NextFit best = NEXT_MISSING;
+        RoadGraphSource.EdgeMatch start = active.edgeStart(exitEdge);
+        double gap = next.distanceMeters, tolerance = Math.max(40.0, gap * 0.10), after = gap - tolerance - 1.1;
+        for (int k = 0; start != null && k < NEXT_MAX_NODES; k++) {
+            RoadGraphSource.NodeSpokes node = active.walkToNextJunction(start, after, gap + tolerance, next.afterRoad);
+            if (node == null || node.roundabout || node.outgoingBearingsDeg == null
+                    || node.walkedDistanceM > gap + tolerance || node.walkedDistanceM <= after + 1.0) break;
+            after = node.walkedDistanceM;
+            if (node.outgoingBearingsDeg.length < 2) continue;
+            int[] rel = relativeAngles(node);
+            int[] guides = guideIcons(active, node, start);
+            double err = Math.abs(node.walkedDistanceM - gap);
+            for (int i = 0; i < rel.length; i++) {
+                double angle = exitCost(next, nextIcon, rel[i], guides[i]);
+                if (angle >= 0.0 && err / 15.0 + angle < best.cost) best = new NextFit(err / 15.0 + angle, err);
+            }
+        }
+        synchronized (nextFits) { nextFits.put(key, best); }
+        return best;
+    }
+
+    /** The one exit whose continuation carries the phone's next maneuver at its distance, or null. */
+    private MatchResult matchByNext(RoadGraphSource active, List<RoadGraphSource.EdgeMatch> hits, Maneuver maneuver,
+                                    int icon, long distanceMeters) {
+        Maneuver next = maneuver == null ? null : maneuver.next;
+        if (next == null || next.distanceMeters < NEXT_MIN_M || next.distanceMeters > NEXT_MAX_M
+                || isRoundaboutManeuver(maneuver, icon)) return null;
+        int nextIcon = ClusterIcon.of(next);
+        if (isRoundaboutManeuver(next, nextIcon)
+                || expectedTurnAngle(next, nextIcon) == Maneuver.UNKNOWN_ANGLE
+                || expectedTurnAngle(maneuver, icon) == Maneuver.UNKNOWN_ANGLE) return null;
+        double target = distanceMeters, window = Math.max(55.0, target * 0.30);
+        double nearestXte = hits.get(0).crossTrackErrorM;
+        double bestCost = Double.MAX_VALUE, otherCost = Double.MAX_VALUE;
+        int bestExit = -1, bestIdx = -1, bestAlt = 0;
+        int[] bestRel = null;
+        NextFit bestFit = null;
+        RoadGraphSource.NodeSpokes bestNode = null;
+        for (int h = 0; h < hits.size(); h++) {
+            RoadGraphSource.EdgeMatch hit = hits.get(h);
+            if (hit == null || hit.confidence < 0.45f || hit.crossTrackErrorM > MAX_SNAP_DIST_M
+                    || hit.crossTrackErrorM > nearestXte + ALT_SNAP_EXTRA_XTE_M) continue;
+            double after = target - window - 1.1;
+            for (int k = 0; k < NEXT_MAX_NODES; k++) {
+                RoadGraphSource.NodeSpokes node = active.walkToNextJunction(hit, after, target + window, null);
+                if (node == null || node.roundabout || node.outgoingBearingsDeg == null || node.outgoingEdgeIds == null
+                        || node.walkedDistanceM > target + window || node.walkedDistanceM <= after + 1.0) break;
+                after = node.walkedDistanceM;
+                if (node.outgoingBearingsDeg.length < 2) continue;
+                int[] rel = relativeAngles(node);
+                int[] guides = guideIcons(active, node, hit);
+                for (int i = 0; i < rel.length && i < node.outgoingEdgeIds.length; i++) {
+                    double angle = exitCost(maneuver, icon, rel[i], guides[i]);
+                    if (angle < 0.0) continue;
+                    int exit = node.outgoingEdgeIds[i];
+                    NextFit fit = nextFit(active, exit, next, nextIcon);
+                    double cost = Math.abs(node.walkedDistanceM - target) / 15.0 + angle
+                            + (hit.crossTrackErrorM - nearestXte) / 4.0 + fit.cost;
+                    if (cost < bestCost) {
+                        if (exit != bestExit) otherCost = bestCost;
+                        bestCost = cost;
+                        bestExit = exit;
+                        bestIdx = i;
+                        bestAlt = h;
+                        bestRel = rel;
+                        bestFit = fit;
+                        bestNode = node;
+                    } else if (exit != bestExit && cost < otherCost) {
+                        otherCost = cost;
+                    }
+                }
+            }
+        }
+        if (bestNode == null || !(bestFit.errM <= NEXT_MAX_ERR_M) || otherCost - bestCost < NEXT_MIN_MARGIN) return null;
+        double err = Math.abs(bestNode.walkedDistanceM - target);
+        if (err > NEXT_MAX_FIRST_ERR_M) return null;
+        return confirmed(active, hits.get(bestAlt), bestNode, bestRel, bestIdx,
+                pickGradeIcon(bestNode, icon, bestIdx, bestRel, err), err, icon, bestAlt, true);
     }
 
     /** Largest |junction walk - phone distance| for which a map guide code may replace the phone icon
@@ -265,9 +398,21 @@ public final class HudMapMatcher {
         if (chosenIdx < 0) {
             return MatchResult.fail("exit_contradiction:n=" + nearest.nodeId);
         }
-        spokes = pick;
-        int[] relAngles = pickRel;
-        n = spokes.outgoingBearingsDeg.length;
+        return confirmed(active, snapped, pick, pickRel, chosenIdx, roadFeature, pickErr, effectiveIcon, altIndex, false);
+    }
+
+    private static MatchResult confirmed(
+            RoadGraphSource active,
+            RoadGraphSource.EdgeMatch snapped,
+            RoadGraphSource.NodeSpokes spokes,
+            int[] relAngles,
+            int chosenIdx,
+            int roadFeature,
+            double pickErr,
+            int effectiveIcon,
+            int altIndex,
+            boolean routeConfirmed) {
+        int n = spokes.outgoingBearingsDeg.length;
 
         int mainRel = relAngles[chosenIdx];
         int mask = StockTurn.maskFromAnglesAndMain(relAngles, mainRel);
@@ -302,6 +447,7 @@ public final class HudMapMatcher {
                 + (roadFeature != ClusterIcon.NONE ? ",roadIcon=0x" + Integer.toHexString(roadFeature) : "")
                 + (lanes != null ? ",mapLanes=" + approach.laneCount : "")
                 + (altIndex > 0 ? ",alt=" + altIndex : "")
+                + (routeConfirmed ? ",next=1" : "")
                 + (guideValue >= 0 ? ",rg=0x" + Integer.toHexString(guideValue)
                         : guideValue == HafGuideCodes.NO_RECORD ? ",rg=none" : "");
         String exitLabel = exitName.trim();
@@ -313,7 +459,7 @@ public final class HudMapMatcher {
                         && chosenIdx < spokes.outgoingEdgeIds.length
                         ? new RoadGraphSource.RouteStep(active, snapped, approach.edgeId,
                                 spokes.outgoingEdgeIds[chosenIdx], spokes.roundabout) : null,
-                guideValue);
+                guideValue, routeConfirmed);
     }
 
     private static int pickGradeIcon(RoadGraphSource.NodeSpokes spokes, int icon, int chosen,

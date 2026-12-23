@@ -1553,6 +1553,7 @@ public final class CoreService extends Service {
         matchedStockLabel = "";
         matchedMapTunnel = -1;
         matchedErrM = Double.NaN;
+        matchedOnRoute = false;
         if (poseTracker == null || mapMatcher == null || base == null) return base;
         boolean junctionType = base.displayType == StockTurn.DISPLAY_TURN
                 || base.displayType == StockTurn.DISPLAY_FORK
@@ -1576,7 +1577,10 @@ public final class CoreService extends Service {
             writeDebugLog("MAPMATCH[" + tag + "]: reject=exception:" + e.getClass().getSimpleName());
             return base;
         }
-        if (res.confident) matchedErrM = res.distanceErrorM;
+        if (res.confident) {
+            matchedErrM = res.distanceErrorM;
+            matchedOnRoute = res.routeConfirmed;
+        }
         if (nameEligible && res.confident) matchedStockLabel = res.stockLabel;
         if (mapMatchEnabled && res.confident) {
             matchedMapTunnel = (res.exitTunnel && ClusterIcon.tunnelEntranceIcon(displayIcon)) ? 1 : 0;
@@ -1647,10 +1651,12 @@ public final class CoreService extends Service {
     private String lastLatchLog = "";
     /** |junction walk - phone distance| of the last confident applyMapMatch result, NaN otherwise; io thread. */
     private double matchedErrM = Double.NaN;
+    /** That result was confirmed by the phone's next maneuver; io thread. */
+    private boolean matchedOnRoute;
 
     private StockTurn.Frame latchMapFrame(MapFrameLatch latch, StockTurn.Frame base, StockTurn.Frame mapped,
                                           String key, long dist, String tag) {
-        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist, matchedErrM);
+        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist, matchedErrM, matchedOnRoute);
         lastMapMatchedLanes = latch.lanes();
         String log = MapFrameLatch.sameFrame(shown, mapped) ? "" : tag + "|" + key + "|" + frameText(shown) + "|" + frameText(mapped);
         if (!log.equals(lastLatchLog)) {

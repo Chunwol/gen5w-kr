@@ -87,6 +87,7 @@ public class HudMapMatcherTest {
         final float[] angles = {45, 0};
         RoadGraphSource gradeMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 50.0, 2.0, 2, null, HWY_LOCAL, 1.0f);
@@ -134,6 +135,7 @@ public class HudMapMatcherTest {
         final boolean[] left = {false};
         RoadGraphSource guided = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) {
                 switch (e) {
                     case 10: return 0x480;  // underpass entry
@@ -177,9 +179,73 @@ public class HudMapMatcherTest {
         check(leftRes.confident && leftRes.guideIcon == 0x46 && leftRes.diagnostic.startsWith("node=760"),
                 "a U-turn lane before the junction is not the left turn: " + leftRes.diagnostic);
 
+        // The phone's next maneuver decides between two junctions with the same turn (car log 2026-12-17 08:52:51:
+        // right turn at 128 m, right again after 620 m; node 1054 at 105 m won over node 659 at 149 m, the real one).
+        final double[] beyond = {500.0, 621.0};
+        final int[] walks = {0};
+        RoadGraphSource sameTurns = new RoadGraphSource() {
+            public boolean isAvailable() { return true; }
+            public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_RECORD; }
+            public EdgeMatch edgeStart(int e) { return new EdgeMatch(e, 1, 2, "", 0f, 10.0, 0.0, 1, null, HWY_LOCAL, 1.0f); }
+            public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
+                return new EdgeMatch(1, 1, 2, "Main", 0f, 50.0, 2.0, 2, null, HWY_LOCAL, 1.0f);
+            }
+            public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) {
+                return java.util.Collections.singletonList(snap(p, maxD, maxH));
+            }
+            public NodeSpokes walkToJunction(EdgeMatch start, double dist, double tol, String road) {
+                return walkToNextJunction(start, dist - tol, dist + tol, road);
+            }
+            public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String road) {
+                if (start.edgeId == 1) {
+                    if (105.0 > after + 1.0) return new NodeSpokes(1054, 0f, new float[]{58f, 0f}, new String[]{"A", "Main"},
+                            new int[]{10, 11}, false, 105.0, start, new int[]{0, 0});
+                    if (149.0 > after + 1.0) return new NodeSpokes(659, 0f, new float[]{62f, 0f}, new String[]{"B", "Main"},
+                            new int[]{20, 21}, false, 149.0, start, new int[]{0, 0});
+                    return null;
+                }
+                walks[0]++;
+                double at = start.edgeId == 10 ? beyond[0] : start.edgeId == 20 ? beyond[1] : 0.0;
+                if (at <= after + 1.0 || at > max) return null;
+                return new NodeSpokes(7, 0f, new float[]{90f, 0f}, new String[]{"C", "D"}, new int[]{30, 31}, false, at, start, null);
+            }
+        };
+        VehiclePose twoPose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        Maneuver firstRight = new Maneuver(); firstRight.type = 2; firstRight.drivingSide = 0; firstRight.junctionType = 0;
+        firstRight.index = 4;
+        HudMapMatcher routeMatcher = new HudMapMatcher(sameTurns);
+        HudMapMatcher.MatchResult alone = routeMatcher.match(twoPose, firstRight, 0x43, 126L, 1000L);
+        check(alone.confident && !alone.routeConfirmed && alone.diagnostic.startsWith("node=1054"),
+                "without a next maneuver the old choice stays: " + alone.diagnostic);
+        firstRight.next = new Maneuver(); firstRight.next.type = 2; firstRight.next.drivingSide = 0;
+        firstRight.next.junctionType = 0; firstRight.next.index = 5; firstRight.next.distanceMeters = 620L;
+        HudMapMatcher.MatchResult routed = routeMatcher.match(twoPose, firstRight, 0x43, 126L, 1000L);
+        check(routed.confident && routed.routeConfirmed && routed.diagnostic.startsWith("node=659")
+                && routed.routeStep.exitEdgeId == 20, "the junction with the next turn 620 m on wins: " + routed.diagnostic);
+        int walked = walks[0];
+        routeMatcher.match(twoPose, firstRight, 0x43, 120L, 1000L);
+        check(walks[0] == walked, "what lies beyond an exit is walked once per next maneuver");
+        beyond[0] = 625.0;
+        routed = new HudMapMatcher(sameTurns).match(twoPose, firstRight, 0x43, 126L, 1000L);
+        check(!routed.routeConfirmed && routed.diagnostic.startsWith("node=1054"), "both exits fit: no route evidence");
+        beyond[0] = 500.0;
+        beyond[1] = 645.0;
+        routed = new HudMapMatcher(sameTurns).match(twoPose, firstRight, 0x43, 126L, 1000L);
+        check(!routed.routeConfirmed, "a next junction 25 m off confirms nothing");
+        beyond[1] = 621.0;
+        firstRight.next.type = 1;
+        routed = new HudMapMatcher(sameTurns).match(twoPose, firstRight, 0x43, 126L, 1000L);
+        check(!routed.routeConfirmed, "the next junction has no left exit: no confirmation");
+        firstRight.next.type = 12;
+        check(!new HudMapMatcher(sameTurns).match(twoPose, firstRight, 0x43, 126L, 1000L).routeConfirmed, "arrival confirms nothing");
+        firstRight.next.type = 2;
+        firstRight.next.distanceMeters = 2100L;
+        check(!new HudMapMatcher(sameTurns).match(twoPose, firstRight, 0x43, 126L, 1000L).routeConfirmed, "a rounded far distance is not used");
+
         // Roundabout exit ordering + icon expectedTurnAngle + snappedRoadName / exitRoadName
         RoadGraphSource rotaryMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "한강대로", 0f, 50.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f, 0, "시청사거리");
@@ -275,6 +341,7 @@ public class HudMapMatcherTest {
         oppLeft.afterRoad = "Pangyo IC"; // East +45 exit name, contradicted by LEFT maneuver!
         RoadGraphSource rightOnlyMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 3,
@@ -294,6 +361,7 @@ public class HudMapMatcherTest {
         //    whereas arterial turn lanes with matching right-turn arrow DO synthesize 0xF1.
         RoadGraphSource arterialLanesMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 3.0, 3,
@@ -308,6 +376,7 @@ public class HudMapMatcherTest {
         };
         RoadGraphSource staleStraightLanesMock = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 3.0, 2,
@@ -335,6 +404,7 @@ public class HudMapMatcherTest {
         final int[] walkCalls = {0};
         RoadGraphSource twoJunctions = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
@@ -359,6 +429,7 @@ public class HudMapMatcherTest {
         //    5b. A phone 90 degree turn with one ramp branch on that side at 35 degrees.
         RoadGraphSource singleRamp = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
@@ -377,6 +448,7 @@ public class HudMapMatcherTest {
         //    5c. Two branches on that side that are both too far from the phone angle stay unresolved.
         RoadGraphSource twoRamps = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
@@ -397,6 +469,7 @@ public class HudMapMatcherTest {
         final double[] nextMax = {-1.0};
         RoadGraphSource farNext = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
@@ -421,6 +494,7 @@ public class HudMapMatcherTest {
         //    5e. Two junctions both have a right branch: the one closer to the phone distance wins (car log node 495/115).
         RoadGraphSource twoFit = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
@@ -451,6 +525,7 @@ public class HudMapMatcherTest {
         final double[] altWalk = {331.0};
         RoadGraphSource parallelRoads = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return snapCandidates(p, maxD, maxH, 1).get(0);
@@ -488,6 +563,7 @@ public class HudMapMatcherTest {
         // 6. 3-way junction with one adjacent underpass main branch still detects underpass side road.
         RoadGraphSource threeWayUnderpassSide = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
+            public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 3, null, HWY_ARTERIAL, 0.9f);

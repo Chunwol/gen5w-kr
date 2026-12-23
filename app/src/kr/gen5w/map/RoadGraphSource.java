@@ -169,6 +169,9 @@ public interface RoadGraphSource {
      */
     int guideCode(int approachEdgeId, int exitEdgeId);
 
+    /** The directed edge entered at its start (distanceToNodeToM is its whole length), or null when unknown. */
+    EdgeMatch edgeStart(int edgeId);
+
     EdgeMatch snap(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg);
 
     /**

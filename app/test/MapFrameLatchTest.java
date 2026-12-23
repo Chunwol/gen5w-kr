@@ -54,6 +54,20 @@ public final class MapFrameLatchTest {
         b4.choose("w", ph, n607, null, 300, 30);
         check("a slightly better match does not replace", same(b4.choose("w", ph, n94, null, 290, 1), n607));
 
+        // A junction confirmed by the phone's next maneuver replaces one that was not, whatever the distance error
+        // (12/13 08:42: node 2173 at 20 m error, the real node 197 at 25 m), and is not given back.
+        MapFrameLatch b5 = new MapFrameLatch();
+        b5.choose("v", ph, n607, null, 480, 20);
+        check("confirmed junction replaces an unconfirmed one", same(b5.choose("v", ph, n94, null, 470, 25, true), n94));
+        check("unconfirmed junction cannot take it back", same(b5.choose("v", ph, n607, null, 300, 0, false), n94));
+        check("a worse confirmed one does not replace it", same(b5.choose("v", ph, f(13, 0x41, 12), null, 290, 24, true), n94));
+        MapFrameLatch b6 = new MapFrameLatch();
+        b6.choose("u", ph, n607, null, 480, 20);
+        check("confirmed junction equal to the phone frame drops the wrong one", same(b6.choose("u", ph, ph, null, 400, 5, true), ph));
+        MapFrameLatch b7 = new MapFrameLatch();
+        b7.choose("t", ph, n607, null, 100, 20);
+        check("no confirmed replacement below 60 m", same(b7.choose("t", ph, n94, null, 50, 5, true), n607));
+
         // A map change early enough is taken even after the phone frame was drawn (MAPGUIDE at 156 m, 18:15:53).
         MapFrameLatch g = new MapFrameLatch();
         StockTurn.Frame p2 = f(13, 0x801, 36);
