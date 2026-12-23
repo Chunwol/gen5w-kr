@@ -206,6 +206,18 @@ PORTABLE_TEST_DF=$t/df-fake run
 grep -q 'reclaimed 2 old retired states (kept new)' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt" || { echo 'FAIL reclaim not reported'; exit 1; }
 [ -d "$t/root/data/local/gen5w-portable/retired/new" ] && [ ! -e "$t/root/data/local/gen5w-portable/retired/old" ] ||
     { echo 'FAIL old retired state kept although nothing reads it'; exit 1; }
+# Work folders of earlier installs go too; one a live overlay still names stays.
+new_case; fake_df 1.9G; base=$t/root/data/local/gen5w-portable; mkdir -p "$base/plan-a-1/files" "$base/plan-b-2/files" "$base/plan-b-22" "$base/overlay" "$base/planned" "$t/elsewhere"
+ln -s "$t/elsewhere" "$base/plan-link"
+echo 'dipo|/data/local/gen5w-portable/plan-b-2/files/x|/system/x|hash|0|0|644|static' > "$base/overlay/manifest"
+PORTABLE_TEST_DF=$t/df-fake run
+[ "$(result)" = '결과: ok' ] || { echo 'FAIL install with leftover plans'; exit 1; }
+[ ! -e "$base/plan-a-1" ] && [ ! -e "$base/plan-b-22" ] || { echo 'FAIL finished plan kept'; exit 1; }
+[ -d "$base/plan-b-2/files" ] && [ -d "$base/planned" ] && [ -L "$base/plan-link" ] && [ -d "$t/elsewhere" ] || { echo 'FAIL removed a plan in use or a foreign entry'; exit 1; }
+grep -q 'reclaimed 2 finished install work folders' "$t/usb/GEN5W-PORTABLE-REPORT/LOG.txt" || { echo 'FAIL plan reclaim not reported'; exit 1; }
+new_case; fake_df 1.9G
+PORTABLE_TEST_DF=$t/df-fake run
+[ "$(result)" = '결과: ok' ] || { echo 'FAIL install after the plan case'; exit 1; }
 grep -q 'storage threshold percentage:' "$t/usb/GEN5W-PORTABLE-REPORT/space.txt" || { echo 'FAIL threshold not recorded'; exit 1; }
 # The car's toolbox has no tail/head/sed/awk: the installer must not pipe into them.
 if grep -nE '\|[[:space:]]*(tail|head|sed|awk)\b' tools/portable/usb/NEMESIS.sh; then echo 'FAIL installer uses a command missing on the car'; exit 1; fi

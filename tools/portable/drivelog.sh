@@ -237,7 +237,7 @@ while :; do
         _dl_marker="-- drive-log start uptime_ms=$_dl_start_uptime $(date '+%m-%d %H:%M:%S' 2>/dev/null)"
         dl_ring_write pin "$_dl_marker" || exit 4
         dl_ring_write wire "$_dl_marker" || exit 4
-        _dl_pin_last=
+        _dl_pin_last= _dl_focus= _dl_focus_act= _dl_focus_pkg= _dl_focus_got=
         _dl_lines=0 _dl_checked=${_dl_start_uptime%???}
         # DL_FILTER is split into arguments; never glob-expand its '*:S'.
         set -f
@@ -274,9 +274,21 @@ while :; do
                         # below was counted in the 2026-12-10 drive; nothing in it carried a decision.
                         case "$_dl_line" in
                             *'/Iap2SendNotiThread('*) case "$_dl_line" in *notiType*) ;; *) continue;; esac;;
-                            *'/SplitScreen('*) case "$_dl_line" in *SplitScreenViewConnectivity*|*isSSOsdShowig*) continue;; esac;;
-                            *'/Iap2Service('*) case "$_dl_line" in *transportSendData*) continue;; esac;;
-                            *'/TccCarPlay('*) case "$_dl_line" in *AudioTinyALSA*) continue;; esac;;
+                            *'/SplitScreen('*) case "$_dl_line" in *SplitScreenViewConnectivity*|*isSSOsdShowig*|*'CircleView ] doDraw. bitmap is null'*) continue;; esac;;
+                            # 2026-12-20..23 drives: these iAP2 echoes were 24% of the wire ring. dispatchNotiMsg
+                            # (notiType) and the iAPSendMessage size line stay; a failed send keeps its code.
+                            *'/Iap2Service('*) case "$_dl_line" in *transportSendData*|*'add notiEvent to noti Q'*|*Iap2SvcTransportReadDone*) continue;; esac;;
+                            *'/TccCarPlay('*) case "$_dl_line" in *AudioTinyALSA*|*'iAPSendMessage Command Received'*|*'iAPSendMessage() : done with (0x00)'*) continue;; esac;;
+                            # 87% of the pin ring in the same drives: one line per received byte block, no content.
+                            *'/HfDeviceBTCMSppApi('*'Valid byte'*) continue;;
+                            # Three lines per focus query, 7% of the ring: keep only a changed answer.
+                            *'/CarPlay_('*'isActivityAudioFocusGained() '*)
+                                _dl_focus=${_dl_line##*'isActivityAudioFocusGained() '}
+                                case "$_dl_focus" in
+                                    activity:*) [ "$_dl_focus" != "$_dl_focus_act" ] || continue; _dl_focus_act=$_dl_focus;;
+                                    focusedPackageName:*) [ "$_dl_focus" != "$_dl_focus_pkg" ] || continue; _dl_focus_pkg=$_dl_focus;;
+                                    isGained:*) [ "$_dl_focus" != "$_dl_focus_got" ] || continue; _dl_focus_got=$_dl_focus;;
+                                esac;;
                             *' D/BTCMStateMachine('*|*' V/BTCMStateMachine('*|*' D/BTCMService('*|*' V/BTCMService('*) continue;;
                             *' D/HfDeviceService('*|*' V/HfDeviceService('*|*' D/BluetoothHfDevice('*|*' V/BluetoothHfDevice('*) continue;;
                             *' D/BluetoothA2dp('*|*' V/BluetoothA2dp('*) continue;;
@@ -284,6 +296,7 @@ while :; do
                         # Session-start evidence also goes to the small pin ring, which the wire ring's churn
                         # cannot rotate away (the 2026-12-10 ring began 4 minutes after the CarPlay session did).
                         case "$_dl_line" in
+                            *'/HfDeviceBTCMSppApi('*'BEGIN mConnectedThread mSocket'*|*'/HfDeviceBTCMSppApi('*broadcastSppInPutStreamChanged*|*'/HfDeviceBTCMSppApi('*onTransportReadDone*) ;;
                             *'Gen5wTrace code=cp.display.state '*)
                                 # One line per second while nothing changes: keep only the changes.
                                 _dl_pin_vals=${_dl_line##*values=}

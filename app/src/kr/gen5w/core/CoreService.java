@@ -135,6 +135,7 @@ public final class CoreService extends Service {
     /** Stock navigation camera alert distance settings (navigation process, STOCK_CAMERA_SETTING). */
     private static final String ACTION_STOCK_CAMERA_SETTING = "kr.gen5w.action.STOCK_CAMERA_SETTING";
     private volatile StockCameraSetting stockCameraSetting = StockCameraSetting.UNKNOWN;
+    private boolean stockCameraSettingLogged; // main thread only
     /** Camera start override of the current tick (in-car option, else the stock setting; 0 = limit table). */
     private volatile int cameraStartM;
     private final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
@@ -1456,7 +1457,10 @@ public final class CoreService extends Service {
                         ? StockCameraSetting.parse(intent.getStringExtra("depend"), intent.getStringExtra("general"),
                                 intent.getStringExtra("highway"))
                         : StockCameraSetting.UNKNOWN;
-                if (!s.equals(stockCameraSetting)) writeDebugLog("CAMERA_SETTING: stock " + s.describe());
+                if (!stockCameraSettingLogged || !s.equals(stockCameraSetting)) {
+                    writeDebugLog("CAMERA_SETTING: stock " + s.describe());
+                    stockCameraSettingLogged = true; // also when the first answer is "not found"
+                }
                 stockCameraSetting = s;
             }
         }

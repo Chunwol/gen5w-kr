@@ -35,6 +35,7 @@ final class StockCameraSettingProbe {
 
   private static volatile boolean started;
   private static String lastLogged = "";
+  private static int sends;
 
   private StockCameraSettingProbe() {}
 
@@ -97,7 +98,9 @@ final class StockCameraSettingProbe {
     String line = "dirs=" + (seen.length() == 0 ? " none" : seen.toString())
         + " used=" + (best == null ? "none" : best.path) + all;
     synchronized (StockCameraSettingProbe.class) {
-      if (!line.equals(lastLogged)) {
+      // The USB recorder starts later than the first send (12-20..23 recordings had no line at all):
+      // repeat on the 2nd send and then about every 10 minutes.
+      if (!line.equals(lastLogged) || sends++ % 5 == 0) {
         lastLogged = line;
         try { android.util.Log.i("Gen5wNavi", "STOCK_CAMERA_SETTING " + line); } catch (Throwable ignored) {}
       }

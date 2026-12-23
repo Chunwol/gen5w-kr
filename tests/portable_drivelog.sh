@@ -59,6 +59,19 @@ echo "11-26 10:00:00.823 D/SplitScreen( 2222): [ [APP]SplitScreenService ] isSSO
 echo "11-26 10:00:00.824 D/SplitScreen( 2222): [ SplitScreenManager ] panel opened"
 echo "11-26 10:00:00.825 D/Iap2Service( 3333): transportSendData len=12"
 echo "11-26 10:00:00.826 D/Iap2Service( 3333): link up"
+echo "11-26 10:00:00.826 D/Iap2Service( 3333): add notiEvent to noti Q(what 81)"
+echo "11-26 10:00:00.826 D/Iap2Service( 3333):  Iap2SvcTransportReadDone data.length 28 length 28"
+echo "11-26 10:00:00.826 I/TccCarPlay( 4444):  [TccCarPlayCBSession] iAPSendMessage Command Received"
+echo "11-26 10:00:00.826 I/TccCarPlay( 4444):  [TccCarPlay] TccCarPlay_iAPSendMessage() : done with (0x00)"
+echo "11-26 10:00:00.826 I/TccCarPlay( 4444):  [TccCarPlay] TccCarPlay_iAPSendMessage() : done with (0x05)"
+echo "11-26 10:00:00.826 W/SplitScreen( 2222): [ CircleView ] doDraw. bitmap is null"
+echo "11-26 10:00:00.826 D/HfDeviceBTCMSppApi( 5555): Valid byte: [B@41c5c0d8"
+echo "11-26 10:00:00.826 D/HfDeviceBTCMSppApi( 5555): onTransportReadDone 12"
+echo "11-26 10:00:00.826 D/HfDeviceBTCMSppApi( 5555): setSppState : AA status : 2"
+for _focus in android android com.android.phone android; do
+    echo "11-26 10:00:00.826 I/CarPlay_( 6666): [ DipoService ] isActivityAudioFocusGained() activity: $_focus"
+    echo "11-26 10:00:00.826 I/CarPlay_( 6666): [ DipoService ] isActivityAudioFocusGained() isGained:false"
+done
 echo "11-26 10:00:00.827 I/TccCarPlay( 4444): AudioTinyALSA write 1920"
 echo "11-26 10:00:00.828 I/TccCarPlay( 4444): video config 1920x720"
 echo "11-26 10:00:00.829 D/BTCMStateMachine( 5555): state check"
@@ -122,7 +135,8 @@ ok 'default-on recording: numeric records + wire log on the USB'
 
 # 1b. Periodic bookkeeping is dropped from the wire ring; the same tags' real events stay.
 for _noise in 'run() waiting for a message' 'SplitScreenViewConnectivity' 'isSSOsdShowig' 'transportSendData' \
-    'AudioTinyALSA' 'D/BTCMStateMachine' 'D/BluetoothHfDevice' 'D/BluetoothA2dp' 'D/BTCMService' 'D/HfDeviceService'; do
+    'add notiEvent to noti Q' 'Iap2SvcTransportReadDone' 'iAPSendMessage Command Received' 'done with (0x00)' \
+    'CircleView' 'Valid byte' 'AudioTinyALSA' 'D/BTCMStateMachine' 'D/BluetoothHfDevice' 'D/BluetoothA2dp' 'D/BTCMService' 'D/HfDeviceService'; do
     ! grep -qF "$_noise" "$D/wire-00.log" || fail "wire log drops: $_noise"
 done
 grep -q 'notiType=3 payload=1' "$D/wire-00.log" || fail 'Iap2SendNotiThread notiType line kept'
@@ -131,6 +145,9 @@ grep -q 'transportSendData' "$W/logcat" || fail 'fixture sanity: noise lines exi
 grep -q 'D/Iap2Service( 3333): link up' "$D/wire-00.log" || fail 'other Iap2Service lines kept'
 grep -q 'TccCarPlay( 4444): video config 1920x720' "$D/wire-00.log" || fail 'other TccCarPlay lines kept'
 grep -q 'I/BTCMStateMachine( 5555): state change' "$D/wire-00.log" || fail 'info-level BT lines kept'
+grep -qF 'done with (0x05)' "$D/wire-00.log" || fail 'a failed iAP2 send keeps its code'
+[ "$(grep -c 'isActivityAudioFocusGained() activity:' "$D/wire-00.log")" = 3 ] || fail 'audio focus activity kept once per change'
+[ "$(grep -c 'isActivityAudioFocusGained() isGained:' "$D/wire-00.log")" = 1 ] || fail 'unchanged audio focus answer kept once'
 ok 'wire ring drops periodic bookkeeping only'
 
 # 1c. The pin ring holds session-start/display evidence, written once per change.
@@ -142,6 +159,9 @@ grep -q 'onSessionFinalized' "$D/pin-00.log" || fail 'CarPlayService lifecycle p
 grep -q 'code=cp.audio.start' "$D/pin-00.log" || fail 'cp.* trace pinned'
 [ "$(grep -c 'code=cp.display.state' "$D/pin-00.log")" = 2 ] || fail 'cp.display.state pinned once per change (3 lines, 2 distinct values)'
 [ "$(grep -c 'code=cp.display.state' "$D/wire-00.log")" = 3 ] || fail 'wire ring keeps every cp.display.state line'
+grep -q 'setSppState' "$D/pin-00.log" || fail 'Bluetooth SPP state pinned'
+! grep -q 'Valid byte\|onTransportReadDone' "$D/pin-00.log" || fail 'per-read SPP lines are not pinned'
+grep -q 'onTransportReadDone 12' "$D/wire-00.log" || fail 'SPP read size kept in the wire ring'
 ! grep -q 'tollGate=7' "$D/pin-00.log" || fail 'navigation lines are not pinned'
 ! grep -q 'FATAL EXCEPTION' "$D/pin-00.log" || fail 'crashes are not pinned'
 ok 'pin ring keeps session-start evidence'

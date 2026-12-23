@@ -433,6 +433,34 @@ int main(void) {
     assert(!dp_session_label(&owner,0x5003,&newer,1608001));
     assert(!owner.header.generation && !owner.header.serial);
     assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
+    /* 2026-12-23 07:55:48-07:57:48: paused with a 1920 command pending, and the phone
+     * restarted the stream two minutes later, 0.4 s before the screen came back. The
+     * wait for a hidden screen has no deadline, so that stream must be accepted. */
+    assert(dp_session_created(&owner,&a)==25);
+    assert(dp_session_uuid(&owner,&uuid,1700000));
+    assert(dp_session_begin(&owner,&a,1,1700001));
+    header(raw,1920,1280);
+    assert(dp_session_header(&owner,0x6001,raw,128,1700002));
+    assert(dp_session_label(&owner,0x6001,&newer,1700003));
+    dp_session_ack(&owner,&newer,DP_FRAME,1700004);
+    dp_session_ack(&owner,&newer,DP_CROP,1700004);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1700004));
+    assert(dp_session_desire(&owner,0,1700005));
+    assert(dp_session_command(&owner,&lease,1700006));
+    dp_session_command_done(&owner,&lease,0);
+    assert(dp_session_surface(&owner,0,30,1701000,&old_window));
+    dp_session_stream_setup(&owner,&a);
+    header(raw,1920,1920);
+    assert(dp_session_header(&owner,0x6002,raw,128,1820000));
+    assert(owner.state.phase==DP_WAITING && owner.suspended);
+    assert(dp_session_surface(&owner,0x9070,31,1820400,&old_window));
+    assert(owner.state.phase==DP_WAITING && !owner.suspended);
+    assert(dp_session_label(&owner,0x6002,&newer,1820401) && newer.geometry.w==1920);
+    dp_session_ack(&owner,&newer,DP_FRAME,1820402);
+    dp_session_ack(&owner,&newer,DP_CROP,1820402);
+    assert(dp_session_ack(&owner,&newer,DP_LAYOUT,1820402));
+    assert(owner.state.phase==DP_COMMITTED && owner.state.committed==0);
+    assert(dp_session_before_delete(&owner) && a.references==1 && uuid.references==1);
     puts("session ownership, synchronous reentry, send/teardown/recreate, geometry/frame/input gating PASS");
     return 0;
 }
