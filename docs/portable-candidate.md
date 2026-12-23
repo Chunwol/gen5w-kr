@@ -15,6 +15,11 @@ checks share one fully validated overlay snapshot within the same invocation.
 
 ## Build and PC verification
 
+Use `tools/release/build-portable.sh OUTPUT_DIR` for anything that leaves this PC: it
+rebuilds every step below in a fresh checkout. The single steps, for development:
+
+Build the audio helper with `python tools/audio/build.py --ndk NDK` (git-ignored output;
+`candidate.py` refuses one that does not match the current recipe).
 Build `python tools/portable/build.py`. Build the independently authored Dalvik
 engine with `python tools/portable/dalvik/build.py --java-home JDK --ndk NDK
 --d8 D8_JAR --stock-system PRIVATE_SYSTEM --android-jar ANDROID_JAR

@@ -170,6 +170,27 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(output=output), self.assertRaises(ValueError):
                 module.assemble(output, ROOT / '.build/portable')
 
+    def test_stale_audio_helper_is_refused(self):
+        module = self.module()
+        recipe = json.loads((ROOT / 'tools/audio/recipe.json').read_text(encoding='utf-8'))
+        original, patched = recipe['original_sha256'].encode(), recipe['patched_sha256'].encode()
+        with tempfile.TemporaryDirectory() as temp:
+            helper = Path(temp) / 'audio-patch'
+            helper.write_bytes(b'ELF' + original + b'\0' + patched)
+            module.check_audio_helper(helper)
+            # 0.3.172-0.3.176: right stock input, digest of an older patched output.
+            helper.write_bytes(b'ELF' + original + b'\0' + b'f88eb320' * 8)
+            with self.assertRaisesRegex(ValueError, 'stale audio helper'):
+                module.check_audio_helper(helper)
+
+    def test_uncommitted_checkout_file_is_refused(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as temp:
+            inputs = Path(temp).absolute()
+            module.check_tracked([ROOT / 'LICENSE', inputs / 'dex-patch'], inputs)
+            with self.assertRaisesRegex(ValueError, 'not a committed file'):
+                module.check_tracked([ROOT / 'packages/wireless-bridge/bin/lpatch'], inputs)
+
     def test_regional_audio_helper_is_staged_without_legacy_recipe_gate(self):
         module = self.module()
         with tempfile.TemporaryDirectory() as temp:
