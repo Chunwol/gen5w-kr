@@ -57,6 +57,21 @@ def check_dalvik_inputs(directory: Path) -> None:
         raise ValueError('libgen5whook.so changes the bootclasspath (shared dex cache rewrite)')
 
 
+def check_audio_helper(helper, suffix=''):
+    """The helper is git-ignored build output, so an old one can linger in a checkout.
+
+    0.3.172-0.3.176 shipped a November build that never advertised wireless media
+    (stream 102), and the iPhone kept all CarPlay sound (#15). The helper embeds
+    the digests it was built for: require the current recipe's.
+    """
+    recipe = json.loads((ROOT / 'tools/audio' / ('recipe' + suffix + '.json')).read_text(encoding='utf-8'))
+    data = helper.read_bytes()
+    for key in ('original_sha256', 'patched_sha256'):
+        if recipe[key].encode() not in data:
+            raise ValueError(f'stale audio helper {helper.name}: {key} differs from recipe {recipe["id"]}; '
+                             'run tools/audio/build.py')
+
+
 def check_apps_inputs(directory: Path) -> None:
     """Refuse stale core/host APKs and bridge DEX before staging any output."""
     import importlib.util
@@ -137,6 +152,7 @@ def assemble(output: Path, inputs: Path, runtime: bool = False) -> None:
     for suffix in ('', '-v035'):
         helper = ROOT / 'packages/audio-format/bin' / ('audio-patch' + suffix)
         if helper.is_file():
+            check_audio_helper(helper, suffix)
             files['bin/audio-patch' + suffix] = helper
             if runtime and not suffix:
                 # timer/common.sh verifies SystemUI.odex with $PKG/bin/sha256-check.
