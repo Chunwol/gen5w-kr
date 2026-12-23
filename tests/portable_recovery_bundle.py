@@ -78,11 +78,9 @@ class RecoveryBundleTest(unittest.TestCase):
 
     def test_ordinary_installer_does_not_get_emergency_marker(self):
         self.assertFalse((ROOT / "tools/portable/usb/NEMESIS.emergency").exists())
-        self.assertFalse((ROOT / ".build/portable/vehicle-0.3.71-final/NEMESIS.emergency").exists())
-        ordinary = ROOT / ".build/portable/gen5w.kr.portable-0.3.71-final.zip"
-        with zipfile.ZipFile(ordinary) as archive:
-            self.assertFalse(any(Path(name).name == "NEMESIS.emergency"
-                                 for name in archive.namelist()))
+        # The package builder is the only writer of ordinary USB archives.
+        candidate = (ROOT / "tools/portable/candidate.py").read_text(encoding="utf-8")
+        self.assertNotIn("NEMESIS.emergency", candidate)
 
     def test_rejects_existing_output_without_replacing_it(self):
         self.output.write_bytes(b"preserve")

@@ -155,6 +155,7 @@ public final class StockApGuardTest {
     static void linkedRecordFailsClosed() throws Exception {
         File d = dir();
         File outside = new File(dir(), "outside");
+        Files.write(outside.toPath(), "outside\n".getBytes("US-ASCII"));
         try {
             Files.createSymbolicLink(new File(d, StockApGuard.ATTEMPT).toPath(), outside.toPath());
         } catch (UnsupportedOperationException | IOException | SecurityException noLinks) {
@@ -162,7 +163,7 @@ public final class StockApGuardTest {
             return;
         }
         expectIoFailure(guard(d), "linked record must refuse the request");
-        check(!outside.exists(), "nothing written through the link");
+        check(read(outside).equals("outside"), "nothing written through the link");
     }
 
     /** An unreviewed record (earlier boot, or not ours) is evidence: refuse, keep it byte-exact. */

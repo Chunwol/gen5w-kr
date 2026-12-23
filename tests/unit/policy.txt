@@ -11,6 +11,7 @@
 #   mv     takes no options: "mv -f a b" fails on '-f'. Plain mv already replaces
 #          an existing target (rename()), and moves into an existing directory.
 #   cmp    has no -s; "cmp a b >/dev/null 2>&1" gives 0 same / 1 different or missing
+#   du     -sk works (sizes in the car's space.txt, 2026-12-23)
 #   id     ignores -u and prints the full id line
 #   printf, head, tail, cut, sed, tr, awk, wc, sort, find, stat, md5sum, basename,
 #   dirname, mktemp, seq, expr, xargs, tee, timeout, env do not exist
@@ -21,6 +22,7 @@ cp -p -R
 rm -f -r -rf
 mkdir -p
 grep +aqxFEcvnoi
+du -sk
 ls -l -n -ln
 ln -s
 id

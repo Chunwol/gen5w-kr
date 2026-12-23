@@ -292,7 +292,8 @@ public final class I18n {
         add("HUD 경고 시작 거리", "HUD warning distances");
         add("버튼을 누를 때마다 다음 값으로 바뀝니다. 그 거리 안에 들어오면 경고를 시작합니다.", "Each press moves to the next value. A warning starts within that distance.");
         add("단속 카메라", "Speed cameras");
-        add("순정: 순정 내비처럼 제한 속도에 따라 210~830 m 앞에서 시작합니다.", "Stock: like the stock navigation, starts 210-830 m ahead depending on the limit.");
+        add("순정: 순정 내비 설정의 카메라 안내 거리를 따릅니다(속도 연동이면 제한 속도에 따라 210~830 m).",
+            "Stock: follows the stock navigation's camera alert distance setting (210-830 m by speed limit when linked to speed).");
         add("순정 내비는 150 m 앞에서 시작합니다.", "Stock navigation starts at 150 m.");
         add("순정 내비는 100 m 앞에서 시작합니다.", "Stock navigation starts at 100 m.");
         add("계기판 터널 거리는 1000 m까지 표시됩니다.", "The cluster shows tunnel distances up to 1000 m.");

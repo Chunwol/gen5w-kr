@@ -35,7 +35,7 @@ tools/release/build-portable.sh .build/<새 폴더>
 
 ## CI
 
-`main` 변경과 Actions 수동 실행에서 전체 빌드·셸·JVM·ARM·산출물 검사를 묶어 실행합니다. README·기여·보안 안내만 바뀌면 생략합니다. 설치 ZIP에 포함되는 문서 변경은 새 빌드에 반영합니다. 같은 브랜치의 이전 실행은 취소합니다.
+`main` 변경, PR, Actions 수동 실행에서 전체 빌드와 셸·JVM·ARM·산출물 검사를 실행합니다. 검사는 서로 독립인 여섯 작업(`artifacts`, `unit`, `serial`, `portable`, `parallel-1`, `parallel-2`)으로 나눠 동시에 돌립니다. 한 작업이 실패해도 나머지는 끝까지 실행하고, 시험마다 걸린 시간이 로그에 바로 찍힙니다. 시험 하나의 제한 시간은 600초(`TEST_TIMEOUT`)입니다. 로컬에서는 `bash tests/run-shell.sh portable`처럼 한 부분만, `bash tests/run.sh python java`처럼 묶음만 돌릴 수 있습니다. README·기여·보안 안내만 바뀌면 생략합니다. 설치 ZIP에 포함되는 문서 변경은 새 빌드에 반영합니다. 같은 브랜치의 이전 실행은 취소합니다.
 
 CI에는 제조사 파일, 개인 차량 정보나 영구 서명 키를 넣지 않습니다. APK는 실행마다 임시 키로 서명합니다. 검증 항목은 [검증 범위](validation.md)를 참고하세요.
 
