@@ -323,6 +323,29 @@ reclaim_space() {
         done
         [ "$removed" = 0 ] || say "reclaimed $removed old retired states (kept ${newest##*/})"
     fi
+    # Work folders of earlier installs, 13 MB each: package-post.sh makes one per
+    # install, and the migration copies what it needs into persistent/ (9 folders,
+    # 115 MB on the car 2026-12-23). One named by a live-overlay manifest is still
+    # a mount source or an update-restore input and stays.
+    local base=$ROOT/data/local/gen5w-portable state line used
+    removed=0
+    if [ -d "$base" ] && [ ! -L "$base" ]; then
+        for entry in "$base"/plan-*; do
+            [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+            used=0
+            for state in "$base/boot/manifest" "$base/boot/manifest.new" "$base/boot/boot-manifest" "$base/boot/boot-manifest.new" "$base/overlay/manifest" "$base/overlay/manifest.new"; do
+                [ -e "$state" ] || [ -L "$state" ] || continue
+                [ -f "$state" ] && [ ! -L "$state" ] && [ -r "$state" ] || { used=1; break; }
+                while IFS= read -r line || [ -n "$line" ]; do
+                    case "$line" in *"/${entry##*/}/"*) used=1; break;; esac
+                done < "$state"
+                [ "$used" = 0 ] || break
+            done
+            [ "$used" = 0 ] || { say "kept ${entry##*/}: still named by a live overlay"; continue; }
+            if rm -r "$entry"; then removed=$((removed + 1)); else say "could not remove ${entry##*/}"; fi
+        done
+        [ "$removed" = 0 ] || say "reclaimed $removed finished install work folders"
+    fi
     sync
 }
 : > "$LOCAL_REPORT/space.txt" 2>/dev/null

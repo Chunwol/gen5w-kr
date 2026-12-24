@@ -213,6 +213,11 @@ int dp_session_header(DPSession *s,uintptr_t stream,const unsigned char *raw,siz
      * a retired stream must never bounce back. */
     int rebind_ok=s->stream_rebind && stream!=s->retired_stream;
     if ((!replacement || rebind_ok) && s->root && s->negotiated && live_locked(s,now)) {
+        /* live_locked never times out a hidden screen, but dp_rebind checks the
+         * deadline of the transition that was pending when it was hidden. A stream
+         * restarted before the Surface returns would fail there. */
+        if (replacement && s->suspended && s->state.last_now<=UINT64_MAX-DP_TIMEOUT_MS)
+            s->state.deadline=s->state.last_now+DP_TIMEOUT_MS;
         if (geometry_ok && (!replacement || dp_rebind(&s->state,s->generation,now))) {
             if (replacement) {
                 s->retired_stream=s->stream;

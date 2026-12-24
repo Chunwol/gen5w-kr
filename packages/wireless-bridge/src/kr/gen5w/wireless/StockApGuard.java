@@ -152,7 +152,15 @@ final class StockApGuard {
     }
 
     private static boolean unlinked(File file) throws IOException {
-        return file.getCanonicalFile().equals(file.getAbsoluteFile());
+        if (!file.getCanonicalFile().equals(file.getAbsoluteFile())) return false;
+        // Some runtimes resolve a link without a target to itself: it does not
+        // exist, yet its directory lists the name.
+        if (!file.exists()) {
+            File parent = file.getParentFile();
+            String[] names = parent == null ? null : parent.list();
+            if (names != null) for (String name : names) if (name.equals(file.getName())) return false;
+        }
+        return true;
     }
 
     /** Waits at most timeoutMs for a zero exit; destroys the process otherwise. */

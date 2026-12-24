@@ -164,6 +164,12 @@ public final class StockApGuardTest {
         }
         expectIoFailure(guard(d), "linked record must refuse the request");
         check(read(outside).equals("outside"), "nothing written through the link");
+
+        File other = dir();
+        File missing = new File(dir(), "missing");
+        Files.createSymbolicLink(new File(other, StockApGuard.ATTEMPT).toPath(), missing.toPath());
+        expectIoFailure(guard(other), "a record linked to a missing file must refuse the request");
+        check(!missing.exists(), "nothing created through the link");
     }
 
     /** An unreviewed record (earlier boot, or not ours) is evidence: refuse, keep it byte-exact. */
