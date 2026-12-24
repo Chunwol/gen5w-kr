@@ -5,7 +5,9 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ServiceConnection;
 import android.os.IBinder;
+import com.daudio.app.dipo.telechips.CarPlayConstraint;
 import com.daudio.app.dipo.telechips.CarPlayService;
+import com.daudio.app.dipo.telechips.CarPlayTransferPriority;
 import com.daudio.app.dipo.telechips.CarPlayScreen;
 import com.daudio.app.dipo.telechips.CarPlayReturn;
 import com.tcc.iap2.IIap2Listener;
@@ -614,6 +616,8 @@ public final class DipoAdapters {
   public static void sessionFinalized(Object receiver, int reason, int handle)
       throws Throwable {
     kr.gen5w.diag.DebugTrace.event("cp.session.finalized", reason);
+    SCREEN_RECOVERY.finalized();
+    setMaskedMode(null);
     DipoAutoLaunch.finalized(receiver);
     long[] finalizeTicket = new long[1];
     Object dipoOwner = RelayBridge.finalizeWirelessSession((CarPlayService)receiver, finalizeTicket);
@@ -833,6 +837,7 @@ public final class DipoAdapters {
   }
   public static void displayPaused(Object receiver, int handle) throws Throwable {
     screenResumed = false;
+    if (SCREEN_RECOVERY.paused(android.os.SystemClock.elapsedRealtime())) releaseScreen("paused");
     DipoDisplayBindings.paused(receiver);
     DipoDisplayProbe.paused(receiver);
     Hook.original(handle, receiver, NONE);
@@ -884,12 +889,34 @@ public final class DipoAdapters {
                                  int speech, int phone, int tbt, int speechMode,
                                  int handle) throws Throwable {
     kr.gen5w.diag.DebugTrace.event("cp.mode.changed", screen, audio, speech, phone, tbt, speechMode);
-    Hook.original(handle, receiver, new Object[] {screen, audio, speech, phone, tbt, speechMode});
+    // Stock sends DipoActivity to the back when the car owns the screen; our short borrow must not.
+    boolean mask = screen == 2 && SCREEN_RECOVERY.held();
+    setMaskedMode(mask ? new MaskedMode(receiver, new Object[] {screen, audio, speech, phone, tbt, speechMode}, handle) : null);
+    Hook.original(handle, receiver, new Object[] {mask ? 1 : screen, audio, speech, phone, tbt, speechMode});
   }
 
   private static final ScreenRecoveryPolicy SCREEN_RECOVERY = new ScreenRecoveryPolicy();
+  private static final String SCREEN_BORROW_ID = "gen5w-recover";
   private static volatile boolean screenResumed;
   private static android.os.Handler screenHandler;
+  private static boolean screenTicking;
+  private static CarPlayService screenService;
+  private static MaskedMode maskedMode;
+
+  /** The mode event stock saw as "phone owns the screen" while our borrow was active. */
+  private static final class MaskedMode {
+    final Object receiver; final Object[] mode; final int handle;
+    MaskedMode(Object receiver, Object[] mode, int handle) {
+      this.receiver = receiver; this.mode = mode; this.handle = handle;
+    }
+  }
+
+  private static synchronized void setMaskedMode(MaskedMode value) { maskedMode = value; }
+  private static synchronized MaskedMode takeMaskedMode() {
+    MaskedMode value = maskedMode;
+    maskedMode = null;
+    return value;
+  }
 
   private static void screenLog(String line) {
     try { android.util.Log.i("Gen5wDisplay", line); } catch (Throwable ignored) { }
@@ -900,8 +927,9 @@ public final class DipoAdapters {
     try {
       screenLog("screen.timeout resumed=" + (screenResumed ? 1 : 0));
       kr.gen5w.diag.DebugTrace.event("cp.screen.timeout", screenResumed ? 1 : 0);
+      synchronized (DipoAdapters.class) { screenService = (CarPlayService)receiver; }
       SCREEN_RECOVERY.timeout(android.os.SystemClock.elapsedRealtime());
-      scheduleScreenRecovery((CarPlayService)receiver, ScreenRecoveryPolicy.FIRST_DELAY_MS);
+      scheduleScreenRecovery(ScreenRecoveryPolicy.FIRST_DELAY_MS);
     } catch (Throwable unavailable) {
       screenLog("screen.recover unavailable " + unavailable.getClass().getSimpleName());
     }
@@ -910,7 +938,7 @@ public final class DipoAdapters {
   public static void screenStarted(Object receiver, int handle) throws Throwable {
     boolean waiting = SCREEN_RECOVERY.pending();
     int attempts = SCREEN_RECOVERY.attempts();
-    SCREEN_RECOVERY.started();
+    if (SCREEN_RECOVERY.started()) releaseScreen("started");
     if (waiting) {
       screenLog("screen.recovered attempts=" + attempts + " resumed=" + (screenResumed ? 1 : 0));
       kr.gen5w.diag.DebugTrace.event("cp.screen.recovered", attempts);
@@ -918,29 +946,53 @@ public final class DipoAdapters {
     Hook.original(handle, receiver, NONE);
   }
 
-  private static synchronized void scheduleScreenRecovery(final CarPlayService carPlay, long delayMs) {
+  private static void releaseScreen(String reason) {
+    CarPlayService carPlay;
+    synchronized (DipoAdapters.class) { carPlay = screenService; }
+    try {
+      screenLog("screen.recover unborrow " + reason);
+      if (carPlay != null) carPlay.changeModeUnborrowScreen(SCREEN_BORROW_ID);
+    } catch (Throwable failed) {
+      screenLog("screen.recover failed " + failed.getClass().getSimpleName());
+    }
+  }
+
+  private static synchronized void scheduleScreenRecovery(long delayMs) {
+    if (screenTicking) return;
     if (screenHandler == null) screenHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    screenHandler.postDelayed(new Runnable() {
+    screenTicking = screenHandler.postDelayed(new Runnable() {
       public void run() {
-        int action = SCREEN_RECOVERY.tick(android.os.SystemClock.elapsedRealtime(), screenResumed);
-        try {
-          if (action == ScreenRecoveryPolicy.REQUEST_UI) {
-            screenLog("screen.recover attempt=" + SCREEN_RECOVERY.attempts() + " requestUI");
-            carPlay.requestUI("");
-          } else if (action == ScreenRecoveryPolicy.UNTAKE_AND_REQUEST) {
-            screenLog("screen.recover attempt=" + SCREEN_RECOVERY.attempts() + " untake+requestUI");
-            carPlay.changeModeUntakeScreen();
-            carPlay.requestUI("nowplaying:");
-            carPlay.requestUI("");
-          } else if (action == ScreenRecoveryPolicy.GIVE_UP) {
-            screenLog("screen.recover gave-up attempts=" + ScreenRecoveryPolicy.MAX_ATTEMPTS);
-          }
-        } catch (Throwable failed) {
-          screenLog("screen.recover failed " + failed.getClass().getSimpleName());
-        }
-        if (SCREEN_RECOVERY.pending()) scheduleScreenRecovery(carPlay, ScreenRecoveryPolicy.RETRY_MS);
+        synchronized (DipoAdapters.class) { screenTicking = false; }
+        try { screenRecoveryTick(); }
+        catch (Throwable failed) { screenLog("screen.recover failed " + failed.getClass().getSimpleName()); }
+        if (SCREEN_RECOVERY.pending()) scheduleScreenRecovery(ScreenRecoveryPolicy.TICK_MS);
       }
     }, delayMs);
+  }
+
+  private static void screenRecoveryTick() throws Throwable {
+    long now = android.os.SystemClock.elapsedRealtime();
+    if (SCREEN_RECOVERY.pending() && SCREEN_RECOVERY.settled(now)) {
+      // Our borrow is gone but the car still owns the screen: stock must learn the real mode.
+      MaskedMode masked = takeMaskedMode();
+      if (masked != null) {
+        SCREEN_RECOVERY.yieldScreen();
+        screenLog("screen.recover yield");
+        Hook.original(masked.handle, masked.receiver, masked.mode);
+        return;
+      }
+    }
+    int action = SCREEN_RECOVERY.tick(now, screenResumed);
+    if (action == ScreenRecoveryPolicy.BORROW) {
+      CarPlayService carPlay;
+      synchronized (DipoAdapters.class) { carPlay = screenService; }
+      screenLog("screen.recover borrow attempt=" + SCREEN_RECOVERY.attempts());
+      carPlay.changeModeBorrowScreen(CarPlayTransferPriority.UserInitiated, CarPlayConstraint.Never, SCREEN_BORROW_ID);
+    } else if (action == ScreenRecoveryPolicy.UNBORROW) {
+      releaseScreen("attempt=" + SCREEN_RECOVERY.attempts());
+    } else if (action == ScreenRecoveryPolicy.GIVE_UP) {
+      screenLog("screen.recover gave-up attempts=" + SCREEN_RECOVERY.attempts());
+    }
   }
 
   public static void disableBluetooth(Object receiver, String reason,
