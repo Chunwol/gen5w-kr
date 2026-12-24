@@ -298,10 +298,10 @@ public class AdapterTest {
  Hook.call("audioStreamStart",car,100,1,48000);Hook.call("audioStreamStop",car,102);Hook.call("setPropertyAudioType",car,2);Hook.call("modeChanged",car,2,2,0,0,0,0);check(car.originals==13&&car.rate==48000&&car.stoppedStream==102&&car.audioType==2,"trace callbacks preserve original delivery, stop, audio type, and sample rate");
  {java.util.List<Runnable> due=android.os.Handler.pending;java.lang.reflect.Field rf=DipoAdapters.class.getDeclaredField("screenResumed");rf.setAccessible(true);rf.setBoolean(null,true);
  int o0=car.originals;Hook.call("screenTimeout",car);check(car.originals==o0+1,"screen timeout keeps stock delivery");int queued=due.size();Hook.call("screenTimeout",car);check(due.size()==queued,"a repeated timeout keeps one recovery loop");
- android.os.SystemClock.nowMs+=1500;due.remove(due.size()-1).run();check(car.screenCalls.equals(java.util.Arrays.asList("borrow UserInitiated Never gen5w-recover")),"stalled screen is borrowed like the stock reversing camera");
+ android.os.SystemClock.nowMs+=500;due.remove(due.size()-1).run();check(car.screenCalls.equals(java.util.Arrays.asList("borrow UserInitiated Never gen5w-recover")),"stalled screen is borrowed like the stock reversing camera");
  Hook.call("modeChanged",car,2,2,0,0,0,0);check(car.screenMode==1,"our borrow must not send DipoActivity to the back");
- android.os.SystemClock.nowMs+=30000;due.remove(due.size()-1).run();check(car.screenCalls.size()==1,"held until the phone dropped the dead stream");
- android.os.SystemClock.nowMs+=1500;due.remove(due.size()-1).run();check(car.screenCalls.size()==2&&"unborrow gen5w-recover".equals(car.screenCalls.get(1)),"released 33 s after the timeout");
+ android.os.SystemClock.nowMs+=32000;due.remove(due.size()-1).run();check(car.screenCalls.size()==1,"held until the phone dropped the dead stream");
+ android.os.SystemClock.nowMs+=500;due.remove(due.size()-1).run();check(car.screenCalls.size()==2&&"unborrow gen5w-recover".equals(car.screenCalls.get(1)),"released 33 s after the timeout when no teardown can be seen");
  Hook.call("modeChanged",car,1,2,0,0,0,0);check(car.screenMode==1,"phone owns the screen again");
  o0=car.originals;Hook.call("screenStarted",car);check(car.originals==o0+1,"screen started keeps stock delivery");android.os.SystemClock.nowMs+=5000;due.remove(due.size()-1).run();check(car.screenCalls.size()==2,"nothing after the screen restarted");
  Hook.call("modeChanged",car,2,2,0,0,0,0);check(car.screenMode==2,"stock mode changes pass through without our borrow");

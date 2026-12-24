@@ -918,6 +918,13 @@ public final class DipoAdapters {
     return value;
   }
 
+  /** Teardown counter of the native hooks; -1 when they are not active in this process. */
+  private static int screenTeardowns() {
+    try {
+      return ((Integer) Class.forName("kr.gen5w.portable.DisplayNative").getMethod("screenTeardowns").invoke(null)).intValue();
+    } catch (Throwable unavailable) { return -1; }
+  }
+
   private static void screenLog(String line) {
     try { android.util.Log.i("Gen5wDisplay", line); } catch (Throwable ignored) { }
   }
@@ -928,7 +935,7 @@ public final class DipoAdapters {
       screenLog("screen.timeout resumed=" + (screenResumed ? 1 : 0));
       kr.gen5w.diag.DebugTrace.event("cp.screen.timeout", screenResumed ? 1 : 0);
       synchronized (DipoAdapters.class) { screenService = (CarPlayService)receiver; }
-      SCREEN_RECOVERY.timeout(android.os.SystemClock.elapsedRealtime());
+      SCREEN_RECOVERY.timeout(android.os.SystemClock.elapsedRealtime(), screenTeardowns());
       scheduleScreenRecovery(ScreenRecoveryPolicy.FIRST_DELAY_MS);
     } catch (Throwable unavailable) {
       screenLog("screen.recover unavailable " + unavailable.getClass().getSimpleName());
@@ -940,7 +947,7 @@ public final class DipoAdapters {
     int attempts = SCREEN_RECOVERY.attempts();
     if (SCREEN_RECOVERY.started()) releaseScreen("started");
     if (waiting) {
-      screenLog("screen.recovered attempts=" + attempts + " resumed=" + (screenResumed ? 1 : 0));
+      screenLog("screen.recovered attempts=" + attempts + " ms=" + SCREEN_RECOVERY.sinceTimeout(android.os.SystemClock.elapsedRealtime()) + " resumed=" + (screenResumed ? 1 : 0));
       kr.gen5w.diag.DebugTrace.event("cp.screen.recovered", attempts);
     }
     Hook.original(handle, receiver, NONE);
@@ -982,14 +989,15 @@ public final class DipoAdapters {
         return;
       }
     }
-    int action = SCREEN_RECOVERY.tick(now, screenResumed);
+    int teardowns = screenTeardowns();
+    int action = SCREEN_RECOVERY.tick(now, screenResumed, teardowns);
     if (action == ScreenRecoveryPolicy.BORROW) {
       CarPlayService carPlay;
       synchronized (DipoAdapters.class) { carPlay = screenService; }
-      screenLog("screen.recover borrow attempt=" + SCREEN_RECOVERY.attempts());
+      screenLog("screen.recover borrow attempt=" + SCREEN_RECOVERY.attempts() + " ms=" + SCREEN_RECOVERY.sinceTimeout(now) + " teardowns=" + teardowns);
       carPlay.changeModeBorrowScreen(CarPlayTransferPriority.UserInitiated, CarPlayConstraint.Never, SCREEN_BORROW_ID);
     } else if (action == ScreenRecoveryPolicy.UNBORROW) {
-      releaseScreen("attempt=" + SCREEN_RECOVERY.attempts());
+      releaseScreen("attempt=" + SCREEN_RECOVERY.attempts() + " ms=" + SCREEN_RECOVERY.sinceTimeout(now) + " teardowns=" + teardowns);
     } else if (action == ScreenRecoveryPolicy.GIVE_UP) {
       screenLog("screen.recover gave-up attempts=" + SCREEN_RECOVERY.attempts());
     }

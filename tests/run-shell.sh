@@ -45,6 +45,7 @@ serial() {
 portable() {
     step python3 tests/portable_display_state.py || rc=1
     step python3 tests/portable_display_thumb.py || rc=1
+    step python3 tests/portable_screen_read.py || rc=1
     step python3 tests/portable_display_stock.py || rc=1
     step python3 tests/portable_display_protocol.py || rc=1
     step python3 tests/portable_display_install.py || rc=1

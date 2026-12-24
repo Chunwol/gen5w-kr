@@ -11,7 +11,8 @@ typedef struct {
 /* Exact V039 prologues only. Pure byte generation, NEVER a process-memory
  * writer. A caller still needs full-library hash/ELF/range validation, an
  * activation point before target execution, and protected install/rollback.
- * Profiles: 1 crop, 2 setup, 3 render-local, 4 Render, 5 Decode, 6 teardown.
+ * Profiles: 1 crop, 2 setup, 3 render-local, 4 Render, 5 Decode, 6 teardown,
+ * 7 screen ProcessFrames.
  * Target must be a Thumb wrapper (compile with target("thumb") if the rest
  * of the engine is ARM). Trampoline needs 24 bytes and 4-byte alignment.
  * Some prologues consume 12 original bytes although the entry patch is 8;
