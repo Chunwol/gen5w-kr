@@ -169,6 +169,18 @@ public interface RoadGraphSource {
      */
     int guideCode(int approachEdgeId, int exitEdgeId);
 
+    /**
+     * What the signs say for leaving {@code approachEdgeId} into {@code exitEdgeId}, comma separated ("과천,서울";
+     * the name of the road or place where there is no signboard), or "" when the map stores nothing.
+     */
+    String signNames(int approachEdgeId, int exitEdgeId);
+
+    /**
+     * True when one stock guide record of {@code approachEdgeId} lists both exits. Such a record covers a junction of
+     * several nodes: it lists the short link inside it and the road that link leads to.
+     */
+    boolean sameGuide(int approachEdgeId, int exitA, int exitB);
+
     /** The directed edge entered at its start (distanceToNodeToM is its whole length), or null when unknown. */
     EdgeMatch edgeStart(int edgeId);
 

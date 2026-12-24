@@ -102,6 +102,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         int[] linkIds;
         /** Guide pairs {exitLinkId, value} for entering the link's eNode (fwd) or sNode (bwd); null = no data. */
         int[][] fwdGuides, bwdGuides;
+        /** Per guide pair: its record's number (one char), then the record's sign names. */
+        String[][] fwdSigns, bwdSigns;
 
         DecodedParcel(
                 long key,
@@ -1227,6 +1229,39 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     @Override
     public synchronized int guideCode(int approachEdgeId, int exitEdgeId) {
         DecodedParcel dp = parcelBySeq((approachEdgeId >>> 17) & 0x3fff);
+        int at = guideIndex(dp, approachEdgeId, exitEdgeId);
+        return at < 0 ? at : guidePairs(dp, approachEdgeId)[at + 1];
+    }
+
+    @Override
+    public synchronized String signNames(int approachEdgeId, int exitEdgeId) {
+        DecodedParcel dp = parcelBySeq((approachEdgeId >>> 17) & 0x3fff);
+        String record = guideRecord(dp, approachEdgeId, exitEdgeId);
+        return record.isEmpty() ? "" : record.substring(1);
+    }
+
+    @Override
+    public synchronized boolean sameGuide(int approachEdgeId, int exitA, int exitB) {
+        DecodedParcel dp = parcelBySeq((approachEdgeId >>> 17) & 0x3fff);
+        String record = guideRecord(dp, approachEdgeId, exitA);
+        return !record.isEmpty() && record.equals(guideRecord(dp, approachEdgeId, exitB));
+    }
+
+    /** Number and sign names of the guide record that lists this exit, or "". */
+    private String guideRecord(DecodedParcel dp, int approachEdgeId, int exitEdgeId) {
+        int at = guideIndex(dp, approachEdgeId, exitEdgeId);
+        if (at < 0) return "";
+        String[] signs = ((approachEdgeId & 1) == 0 ? dp.fwdSigns : dp.bwdSigns)[(approachEdgeId >>> 1) & 0xffff];
+        return signs != null && at / 2 < signs.length ? signs[at / 2] : "";
+    }
+
+    /** Entering the node at the end of a forward walk (sNode -> eNode) uses the first guide field. */
+    private static int[] guidePairs(DecodedParcel dp, int approachEdgeId) {
+        return ((approachEdgeId & 1) == 0 ? dp.fwdGuides : dp.bwdGuides)[(approachEdgeId >>> 1) & 0xffff];
+    }
+
+    /** Index of the exit's pair in {@link #guidePairs}, or NO_DATA / NO_RECORD (both negative). */
+    private int guideIndex(DecodedParcel dp, int approachEdgeId, int exitEdgeId) {
         if (dp == null || dp.linkIds == null) return HafGuideCodes.NO_DATA;
         int exitSeq = (exitEdgeId >>> 17) & 0x3fff;
         DecodedParcel xp = exitSeq == dp.seq ? dp : parcelBySeq(exitSeq);
@@ -1234,8 +1269,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         int in = (approachEdgeId >>> 1) & 0xffff;
         int out = (exitEdgeId >>> 1) & 0xffff;
         if (in >= dp.subCount || out >= xp.subCount) return HafGuideCodes.NO_DATA;
-        // Entering the node at the end of a forward walk (sNode -> eNode) uses the first guide field.
-        int[] pairs = (approachEdgeId & 1) == 0 ? dp.fwdGuides[in] : dp.bwdGuides[in];
+        int[] pairs = guidePairs(dp, approachEdgeId);
         if (pairs == null) return HafGuideCodes.NO_DATA;
         int exitLink = xp.linkIds[out];
         if (xp != dp) {
@@ -1245,7 +1279,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             exitLink = GUIDE_NEIGHBOR | (dir << 25) | exitLink;
         }
         for (int k = 0; k + 1 < pairs.length; k += 2) {
-            if (pairs[k] == exitLink) return pairs[k + 1];
+            if (pairs[k] == exitLink) return k;
         }
         return HafGuideCodes.NO_RECORD;
     }
@@ -1541,6 +1575,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         int[] linkIds = new int[capSubs];
         int[][] fwdGuides = new int[capSubs][];
         int[][] bwdGuides = new int[capSubs][];
+        String[][] fwdSigns = new String[capSubs][];
+        String[][] bwdSigns = new String[capSubs][];
         int subCount = 0;
         int ptsCount = 0;
 
@@ -1672,6 +1708,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                                 linkIds = growInt(linkIds, newCap);
                                 fwdGuides = java.util.Arrays.copyOf(fwdGuides, newCap);
                                 bwdGuides = java.util.Arrays.copyOf(bwdGuides, newCap);
+                                fwdSigns = java.util.Arrays.copyOf(fwdSigns, newCap);
+                                bwdSigns = java.util.Arrays.copyOf(bwdSigns, newCap);
                             }
                             if (ptsCount + npts > ptsLonU.length) {
                                 int newPCap = Math.max(ptsLonU.length * 2, ptsCount + npts + 256);
@@ -1713,10 +1751,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                                 bwdIntersections[idx] = decodeRgIntersection(sec, rgBase, bwdGuideByteOff, nameBase);
                                 bwdLaneAngles[idx] = decodeRgLanes(sec, rgBase, bwdGuideByteOff, formatVer);
                             }
+                            List<String> signs = new ArrayList<String>();
                             fwdGuides[idx] = fwdGuideByteOff >= 0
-                                    ? decodeRgGuides(sec, rgBase, fwdGuideByteOff, formatVer) : null;
+                                    ? decodeRgGuides(sec, rgBase, fwdGuideByteOff, formatVer, nameBase, signs) : null;
+                            fwdSigns[idx] = signs.toArray(new String[0]);
+                            signs.clear();
                             bwdGuides[idx] = bwdGuideByteOff >= 0
-                                    ? decodeRgGuides(sec, rgBase, bwdGuideByteOff, formatVer) : null;
+                                    ? decodeRgGuides(sec, rgBase, bwdGuideByteOff, formatVer, nameBase, signs) : null;
+                            bwdSigns[idx] = signs.toArray(new String[0]);
                         }
                     }
                 }
@@ -1748,6 +1790,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         decoded.linkIds = linkIds;
         decoded.fwdGuides = fwdGuides;
         decoded.bwdGuides = bwdGuides;
+        decoded.fwdSigns = fwdSigns;
+        decoded.bwdSigns = bwdSigns;
         return decoded;
     }
 
@@ -1759,7 +1803,11 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         int off = (int) record;
         if ((u16le(sec, off + 2) & 0x8000) == 0) return "";
         int id = u16le(sec, off + 4);
-        if (id == 0xffff) return "";
+        return id == 0xffff ? "" : tableName(sec, nameBase, id);
+    }
+
+    /** A name of the parcel string table: length byte, then UTF-16LE two bytes on; "" when it is not readable. */
+    private static String tableName(byte[] sec, int nameBase, int id) {
         long text = (long) nameBase + (id << 1);
         if (text + 2 > sec.length) return "";
         int pos = (int) text;
@@ -1781,6 +1829,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
      * Returns null when the frame is unreadable.
      */
     public static int[] decodeRgGuides(byte[] sec, int rgBase, int guideByteOff, int fmtVer) {
+        return decodeRgGuides(sec, rgBase, guideByteOff, fmtVer, -1, null);
+    }
+
+    /**
+     * Same, and adds one entry per pair to {@code signs}: the record's number as one char and the names in its A words (string-table offset in
+     * bits 0..14), comma separated. They are what the signboard over that exit says (map node 124: "과천,서울"), or the
+     * road or place the exit leads to where there is no board.
+     */
+    public static int[] decodeRgGuides(byte[] sec, int rgBase, int guideByteOff, int fmtVer, int nameBase,
+                                       List<String> signs) {
         if (sec == null || rgBase <= 0 || guideByteOff < 0) return null;
         int recOff = rgBase + guideByteOff;
         if (recOff < 0 || recOff + 4 > sec.length) return null;
@@ -1817,12 +1875,19 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             if (verW1 && (w1 & 1) != 0) c += 1;
             int nA = (w0 >>> 20) & 0xf;
             int nB = (w0 >>> 26) & 0x1f;
+            int namesAt = c;
             c += nA * 4;
             if (c + nB * 4 > sec.length) return null;
             boolean admitted = (w0 & 0x80000000) != 0 || code == 0xfffe;
+            StringBuilder names = new StringBuilder();
+            for (int k = 0; admitted && signs != null && nameBase > 0 && k < nA; k++) {
+                String name = tableName(sec, nameBase, i32le(sec, namesAt + k * 4) & 0x7fff);
+                if (!name.isEmpty()) names.append(names.length() == 0 ? "" : ",").append(name);
+            }
             for (int k = 0; k < nB; k++) {
                 int b = i32le(sec, c + k * 4);
                 if (!admitted) continue;
+                if (signs != null) signs.add((char) ('0' + r) + names.toString());
                 if (n + 2 > out.length) out = java.util.Arrays.copyOf(out, Math.max(8, out.length * 2));
                 out[n++] = (b & GUIDE_NEIGHBOR) != 0 ? (b & 0x1fffffff) : (b & 0x1ffffff);
                 out[n++] = code | ((w0 & 0x800) != 0 ? HafGuideCodes.W0_BIT11 : 0);

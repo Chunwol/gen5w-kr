@@ -6,6 +6,7 @@ import kr.gen5w.hud.StockTurn;
 import kr.gen5w.map.CompactMapPackReader;
 import kr.gen5w.map.HudMapMatcher;
 import kr.gen5w.map.RoadGraphSource;
+import kr.gen5w.map.SignNames;
 import kr.gen5w.map.VehiclePose;
 
 public class HudMapMatcherTest {
@@ -19,6 +20,9 @@ public class HudMapMatcherTest {
         final java.util.Map<Integer, String> names = new java.util.HashMap<Integer, String>();
         final java.util.Map<Integer, java.util.List<Object[]>> nodes = new java.util.HashMap<Integer, java.util.List<Object[]>>();
         final java.util.Set<Integer> rightCode = new java.util.HashSet<Integer>();
+        final java.util.Map<Integer, String> signs = new java.util.HashMap<Integer, String>();
+        /** Exits listed in one guide record. */
+        final java.util.Set<Integer> together = new java.util.HashSet<Integer>();
 
         Roads hit(int edge, String name, double xte) {
             names.put(edge, name);
@@ -34,6 +38,8 @@ public class HudMapMatcherTest {
         }
         public boolean isAvailable() { return true; }
         public int guideCode(int a, int e) { return rightCode.contains(e) ? 0x3420 : kr.gen5w.map.HafGuideCodes.NO_DATA; }
+        public String signNames(int a, int e) { return signs.containsKey(e) ? signs.get(e) : ""; }
+        public boolean sameGuide(int a, int x, int y) { return together.contains(x) && together.contains(y); }
         public EdgeMatch edgeStart(int e) {
             return names.containsKey(e) ? new EdgeMatch(e, 1, 2, names.get(e), 0f, 10.0, 0.0, 2, null, HWY_ARTERIAL, 1f) : null;
         }
@@ -72,6 +78,8 @@ public class HudMapMatcherTest {
         return new RoadGraphSource() {
             public boolean isAvailable() { return road.isAvailable(); }
             public int guideCode(int a, int e) { return road.guideCode(a, e); }
+            public String signNames(int a, int e) { return road.signNames(a, e); }
+            public boolean sameGuide(int a, int x, int y) { return road.sameGuide(a, x, y); }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) { return road.snap(p, maxD, maxH); }
             public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) {
                 return road.snapCandidates(p, maxD, maxH, n);
@@ -155,8 +163,81 @@ public class HudMapMatcherTest {
         check(!new HudMapMatcher(twoLeft).match(pose, nine, 0x69, 63L, 1000L).confident, "two exits on that side stay open");
     }
 
+    /** Two right turns 30 m apart, and the phone distance between them. */
+    private static Roads twins() {
+        Roads r = new Roads().hit(1, "Main", 3)
+                .node(1, 1, 150.0, false, 50, 90, "", 51, 0, "Main")
+                .node(51, 2, 30.0, false, 52, 90, "", 53, 0, "Main", 54, -90, "");
+        r.rightCode.add(50);
+        r.rightCode.add(52);
+        return r;
+    }
+
+    private static Maneuver turn(int type, String road, long gap) {
+        Maneuver m = new Maneuver();
+        m.type = type; m.drivingSide = 0; m.junctionType = 0; m.afterRoad = road; m.distanceMeters = gap;
+        return m;
+    }
+
+    /** The phone's text is what the signboard over the exit says (drives of 12-04..12-23). */
+    private static void signNames() {
+        VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        check(SignNames.match(SignNames.parts("서울, 과천"), "과천,서울", ""), "order does not matter");
+        check(SignNames.match(SignNames.parts("의왕(월암), 성균관대역 방면"), "의왕 (월암),성균관대역", ""), "spaces and 방면 do not matter");
+        check(SignNames.match(SignNames.parts("서부간선로"), "", "서부간선도로"), "the road's own name counts");
+        check(!SignNames.match(SignNames.parts("구일로"), "", "구일로10길"), "a side street is not its main road");
+        check(SignNames.parts("우회전").isEmpty() && SignNames.parts("386m").isEmpty() && SignNames.parts("6.3km").isEmpty()
+                && SignNames.parts(null).isEmpty(), "text that names no place says nothing");
+
+        Roads two = twins();
+        two.signs.put(50, "과천,서울");
+        two.signs.put(52, "안양");
+        HudMapMatcher.MatchResult r = new HudMapMatcher(two).match(pose, turn(2, "우회전", -1), 0x43, 155L, 1000L);
+        check(!r.confident, "without a name the two stay open: " + r.diagnostic);
+        r = new HudMapMatcher(two).match(pose, turn(2, "서울, 과천", -1), 0x43, 155L, 1000L);
+        check(r.confident && r.routeStep.exitEdgeId == 50, "the sign settles it: " + r.diagnostic);
+        r = new HudMapMatcher(two).match(pose, turn(2, "안양 방면", -1), 0x43, 155L, 1000L);
+        check(r.confident && r.routeStep.exitEdgeId == 52, "and the other one: " + r.diagnostic);
+
+        // Nodes 563 and 562 on 서해안로, mirrored: one guide record covers the short link and the road behind it.
+        Roads wide = new Roads().hit(1, "Main", 3)
+                .node(1, 563, 150.0, false, 60, 10, "Link", 61, -99, "A")
+                .node(60, 562, 30.0, false, 62, 68, "Mayu", 63, -3, "Main");
+        wide.rightCode.add(60);
+        check(!new HudMapMatcher(wide).match(pose, turn(2, "", -1), 0x43, 160L, 1000L).confident, "two nodes are two places");
+        wide.together.add(60);
+        wide.together.add(62);
+        r = new HudMapMatcher(wide).match(pose, turn(2, "", -1), 0x43, 160L, 1000L);
+        check(r.confident && r.routeStep != null, "one guide record over two nodes is one junction: " + r.diagnostic);
+    }
+
+    /** The gap the phone named before the last turn settles the next junction when nothing else does. */
+    private static void gapFromLastTurn() {
+        VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        Maneuver left = turn(1, "Left", -1), right = turn(2, "우회전", -1);
+        for (int gap : new int[]{250, 280}) {
+            Roads r = twins();
+            // The turn before: left out of edge 9 into 90, which runs 100 m on to where edge 1 starts.
+            r.hit(9, "Before", 3).node(9, 7, 40.0, false, 90, -90, "Main", 91, 0, "Before")
+                    .node(90, 1, 250.0, false, 50, 90, "", 51, 0, "Main");
+            java.util.List<RoadGraphSource.EdgeMatch> now = new java.util.ArrayList<RoadGraphSource.EdgeMatch>(r.hits);
+            HudMapMatcher m = new HudMapMatcher(r);
+            r.hits.clear(); r.hits.add(now.get(1));
+            left.next = turn(2, "250m", gap);
+            check(m.match(pose, left, 0x46, 30L, 1000L).confident, "the turn before is clear");
+            r.hits.clear(); r.hits.add(now.get(0));
+            HudMapMatcher.MatchResult x = m.match(pose, right, 0x43, 155L, 1000L);
+            check(x.confident && x.routeStep.exitEdgeId == (gap == 250 ? 50 : 52) && x.diagnostic.contains("gap=1"),
+                    gap + " m after the last turn: " + x.diagnostic);
+            x = m.match(pose, turn(2, "Elsewhere", -1), 0x43, 155L, 1000L);
+            check(!x.confident && !x.diagnostic.contains("gap=1"), "a new route forgets the gap: " + x.diagnostic);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         refusedTurns();
+        signNames();
+        gapFromLastTurn();
         // Car 2026-12-22 08:26: a guide code 103 m off the phone distance drew an underpass the car never entered.
         check(HudMapMatcher.guideAligned(23.0) && HudMapMatcher.guideAligned(60.0), "guide code within 60 m is used");
         check(!HudMapMatcher.guideAligned(103.0) && !HudMapMatcher.guideAligned(Double.NaN), "guide code 103 m off (or unknown) is refused");
@@ -232,6 +313,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 50.0, 2.0, 2, null, HWY_LOCAL, 1.0f);
             }
@@ -279,6 +362,8 @@ public class HudMapMatcherTest {
         RoadGraphSource guided = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public int guideCode(int a, int e) {
                 switch (e) {
                     case 10: return 0x480;  // underpass entry
@@ -329,6 +414,8 @@ public class HudMapMatcherTest {
         RoadGraphSource sameTurns = new RoadGraphSource() {
             public boolean isAvailable() { return true; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_RECORD; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch edgeStart(int e) { return new EdgeMatch(e, 1, 2, "", 0f, 10.0, 0.0, 1, null, HWY_LOCAL, 1.0f); }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 50.0, 2.0, 2, null, HWY_LOCAL, 1.0f);
@@ -392,6 +479,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "한강대로", 0f, 50.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f, 0, "시청사거리");
             }
@@ -488,6 +577,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 3,
                         new int[][]{new int[]{0}, new int[]{0}, new int[]{0}}, HWY_ARTERIAL, 1.0f);
@@ -508,6 +599,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 3.0, 3,
                         new int[][]{new int[]{-90}, new int[]{0}, new int[]{0, 90}}, HWY_ARTERIAL, 0.9f);
@@ -523,6 +616,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 3.0, 2,
                         new int[][]{new int[]{0}, new int[]{0}}, HWY_ARTERIAL, 0.9f);
@@ -551,6 +646,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
             }
@@ -576,6 +673,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
             }
@@ -595,6 +694,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
             }
@@ -616,6 +717,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
             }
@@ -641,6 +744,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 2, null, HWY_ARTERIAL, 1.0f);
             }
@@ -672,6 +777,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return snapCandidates(p, maxD, maxH, 1).get(0);
             }
@@ -691,7 +798,7 @@ public class HudMapMatcherTest {
             }
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
-        Maneuver keepRight = new Maneuver(); keepRight.type = 14;
+        Maneuver keepRight = new Maneuver(); keepRight.type = 14; keepRight.afterRoad = "Ramp";
         HudMapMatcher.MatchResult altRes = new HudMapMatcher(linked(parallelRoads)).match(rotPose, keepRight, 0x42, 344L, 1100L);
         check(altRes.confident && altRes.diagnostic.startsWith("node=642") && altRes.diagnostic.contains(",alt=1")
                 && altRes.mainExitAngleDeg == 13,
@@ -710,6 +817,8 @@ public class HudMapMatcherTest {
             public boolean isAvailable() { return true; }
             public EdgeMatch edgeStart(int e) { return null; }
             public int guideCode(int a, int e) { return kr.gen5w.map.HafGuideCodes.NO_DATA; }
+            public String signNames(int a, int e) { return ""; }
+            public boolean sameGuide(int a, int x, int y) { return false; }
             public EdgeMatch snap(VehiclePose p, double maxD, double maxH) {
                 return new EdgeMatch(1, 1, 2, "Main", 0f, 100.0, 2.0, 3, null, HWY_ARTERIAL, 0.9f);
             }
@@ -723,6 +832,7 @@ public class HudMapMatcherTest {
             public java.util.List<EdgeMatch> snapCandidates(VehiclePose p, double maxD, double maxH, int n) { EdgeMatch m = snap(p, maxD, maxH); return m == null ? java.util.Collections.<EdgeMatch>emptyList() : java.util.Collections.singletonList(m); }
             public NodeSpokes walkToNextJunction(EdgeMatch start, double after, double max, String prefAfter) { return null; }
         };
+        keepRight.afterRoad = "SideRd";
         HudMapMatcher.MatchResult side3 = new HudMapMatcher(linked(threeWayUnderpassSide)).match(rotPose, keepRight, 0x42, 100L, 1100L);
         check(side3.confident && side3.roadFeatureIcon == kr.gen5w.hud.ClusterIcon.UNDERPASS_SIDE_R,
                 "3-way junction with one underpass main detects UNDERPASS_SIDE_R: " + side3.diagnostic);

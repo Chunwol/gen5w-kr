@@ -14,7 +14,7 @@ public class HafGuideCodesTest {
         else { fails++; System.out.println("FAIL " + n + " got=0x" + Long.toHexString(got) + " want=0x" + Long.toHexString(want)); }
     }
 
-    public static void main(String[] a) {
+    public static void main(String[] a) throws Exception {
         // Codes read from the car map (guide_reader.py, 2026-12-17) and their stock cluster codes.
         eq("right turn 0x3420 -> 0x43", HafGuideCodes.clusterIcon(0x3420), 0x43);
         eq("left turn 0x2420 -> 0x46", HafGuideCodes.clusterIcon(0x2420), 0x46);
@@ -86,6 +86,16 @@ public class HafGuideCodesTest {
             eq("exit link 2", pairs[4], 0x55);
             eq("code 2 with bit 11", pairs[5], 0x2420 | HafGuideCodes.W0_BIT11);
         }
+        // The A word 0xd80 is the offset of the sign's name; both exits of a record share its number and name.
+        int nameBase = sec.length + (sec.length & 1);
+        byte[] text = "과천".getBytes("UTF-16LE");
+        byte[] named = Arrays.copyOf(sec, nameBase + (0xd80 << 1) + 2 + text.length);
+        named[nameBase + (0xd80 << 1)] = (byte) text.length;
+        System.arraycopy(text, 0, named, nameBase + (0xd80 << 1) + 2, text.length);
+        java.util.List<String> signs = new java.util.ArrayList<String>();
+        eq("names do not change the pairs", Arrays.equals(HafMapReader.decodeRgGuides(named, rgBase, 0, 41100, nameBase, signs), pairs) ? 1 : 0, 1);
+        eq("sign names " + signs, signs.equals(Arrays.asList("0과천", "0과천", "2")) ? 1 : 0, 1);
+
         // GetNeighborParcelId direction codes (dx east, dy north); real map: dir 0/2/4/6 resolve to N/E/S/W.
         int[][] steps = {{0, 1}, {1, 1}, {1, 0}, {1, -1}, {0, -1}, {-1, -1}, {-1, 0}, {-1, 1}};
         for (int d = 0; d < 8; d++) eq("neighbour dir " + d, HafMapReader.neighborDirection(steps[d][0], steps[d][1]), d);
