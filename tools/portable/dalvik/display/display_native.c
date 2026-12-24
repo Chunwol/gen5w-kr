@@ -1,6 +1,8 @@
 #if defined(__arm__) && defined(__linux__)
 #include "display_native.h"
 #include "display_memory.h"
+#include "display_read.h"
+#include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +62,7 @@ static int records_empty(void) {
 typedef struct {
     DPFrameLabel packet,input,decoded,render;
     int packet_valid,input_valid,decoded_valid,in_render,crop_ok,local_called,queue_error;
+    struct ScreenStats *screen;
 } Local;
 static uint64_t now_ms(void) {
     struct timespec t;
@@ -274,14 +277,79 @@ static THUMB int setup(void *session,DPRef request,DPRef *response) {
                     (unsigned long long)gen,rc,dyn,root_match,has_uuid,ft,fc,views,st,sc,resp_ok,changed_ok,beg_ok);
     return rc;
 }
+/* Counters of one screen stream, on the stack of its own stock thread. */
+struct ScreenStats {
+    unsigned frames,gaps,worst,logged;
+    uint64_t last;
+    unsigned long received;
+};
+static int screen_teardowns;
+int dp_display_screen_teardowns(void) {return __atomic_load_n(&screen_teardowns,__ATOMIC_ACQUIRE);}
+/* Packets the car has received on the hotspot: tells a dead radio (none) from one starved connection. */
+static unsigned long wifi_received(void) {
+    char line[256];unsigned long packets=0;
+    FILE *file=fopen("/proc/net/dev","r");
+    if (!file) return 0;
+    while (fgets(line,sizeof(line),file)) {
+        char *name=strstr(line,"wlan0:");
+        if (name) {sscanf(name+6,"%*u %lu",&packets);break;}
+    }
+    fclose(file);return packets;
+}
+static void screen_waiting(void *context) {((struct ScreenStats *)context)->received=wifi_received();}
+static THUMB int screen_read(void *socket,size_t minimum,size_t maximum,unsigned char *buffer,
+                             size_t *length,int flags,int timeout) {
+    DPSocketRead stock=(DPSocketRead)(uintptr_t)native->socket_read;
+    Local *l=local();
+    struct ScreenStats *s=l?l->screen:0;
+    if (!s || timeout!=DP_READ_SLICE) return stock(socket,minimum,maximum,buffer,length,flags,timeout);
+    DPReadGap gap;uint64_t begin=now_ms();
+    int rc=dp_read_patient(stock,socket,minimum,maximum,buffer,length,flags,&gap,screen_waiting,s);
+    uint64_t end=now_ms();
+    if (!rc) {s->frames++;s->last=end;}
+    if (gap.slices) {
+        s->gaps++;
+        if (gap.longest>s->worst) s->worst=gap.longest;
+        /* The stock 200 ms limit would have frozen the picture here. */
+        if (rc || s->logged<40) {
+            s->logged++;
+            dp_log_info("screen.gap ms=%u longest=%u got=%u/%u wifi_rx=%lu rc=%d",(unsigned)(end-begin),
+                        gap.longest*200,(unsigned)gap.length,(unsigned)minimum,wifi_received()-s->received,rc);
+        }
+    }
+    return rc;
+}
+/* Runs for the life of one screen stream. The socket belongs to this thread and is deleted after it. */
+static THUMB int screen_frames(void *screen,void *socket,int idle_seconds) {
+    typedef int (*Frames)(void *,void *,int);
+    Local *l=local();
+    uintptr_t *slot=(uintptr_t *)((char *)socket+0x14);
+    struct ScreenStats s;
+    memset(&s,0,sizeof(s));
+    int patient=l && socket && *slot==native->socket_read;
+    if (patient) {l->screen=&s;*slot=(uintptr_t)screen_read;}
+    uint64_t begin=now_ms();
+    dp_log_info("screen.stream start patient=%d idle_s=%d",patient,idle_seconds);
+    int rc=((Frames)original(DP_FRAMES_ENTRY))(screen,socket,idle_seconds);
+    if (patient) {l->screen=0;*slot=native->socket_read;}
+    uint64_t end=now_ms();
+    dp_log_info("screen.stream end rc=%d ms=%u reads=%u gaps=%u worst=%u last_ms=%d",rc,(unsigned)(end-begin),
+                s.frames,s.gaps,s.worst*200,s.last?(int)(end-s.last):-1);
+    return rc;
+}
 static THUMB void teardown(void *session,DPRef params,int reason,unsigned char *done) {
     typedef void (*TearDown)(void *,DPRef,int,unsigned char *);
-    if (!dynamic_mode()) {
-        ((TearDown)original(DP_TEARDOWN_ENTRY))(session,params,reason,done);return;
-    }
+    /* Stock _ScreenTearDown joins the screen thread and clears this flag (session+0x16c0+0x18). */
+    const volatile uint32_t *thread=(const volatile uint32_t *)((char *)session+0x16d8);
+    int had_screen=*thread!=0;
     unsigned char observed=0;
     ((TearDown)original(DP_TEARDOWN_ENTRY))(session,params,reason,done?done:&observed);
-    if (done?*done:observed) dp_session_detach(&owner,session);
+    int finished=done?*done:observed;
+    if (had_screen && (finished || !*thread)) {
+        __atomic_add_fetch(&screen_teardowns,1,__ATOMIC_RELEASE);
+        dp_log_info("screen.teardown session_end=%d reason=%d",finished!=0,reason);
+    }
+    if (finished && dynamic_mode()) dp_session_detach(&owner,session);
 }
 /* The original core's opcode-1 caller owns screen in r6, not an argument.
  * Preserve AAPCS 8-byte stack alignment and pass saved caller LR as argument5.
@@ -530,7 +598,7 @@ int dp_display_targets(uint32_t out[DP_HOOK_COUNT]) {
     uintptr_t targets[DP_HOOK_COUNT]={(uintptr_t)set_server,(uintptr_t)set_session,(uintptr_t)width_height,
         (uintptr_t)process_data,(uintptr_t)packet_copy,(uintptr_t)vpu_info,(uintptr_t)render_log,
         (uintptr_t)crop,(uintptr_t)setup,(uintptr_t)render_local,(uintptr_t)render,(uintptr_t)decode,
-        (uintptr_t)teardown};
+        (uintptr_t)teardown,(uintptr_t)screen_frames};
     for (unsigned n=0;n<DP_HOOK_COUNT;n++) {
         if (!(targets[n]&1)) return 0;out[n]=(uint32_t)targets[n];
     }

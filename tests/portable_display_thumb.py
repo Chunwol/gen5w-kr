@@ -21,8 +21,10 @@ LOCAL = bytes.fromhex('2de9f341124f0646')
 RENDER = bytes.fromhex('2de9f0479a4690f83c3088b0')
 DECODE = bytes.fromhex('2de9f04f1d46dff838341646')
 TEARDOWN = bytes.fromhex('2de9f04f2ded028b')
+FRAMES = bytes.fromhex('2de9f04fdff83436')
 PROFILES = [(1,CROP,0x7400), (2,SETUP,0x10f58), (3,LOCAL,0x72d8),
-            (4,RENDER,0x7bc0), (5,DECODE,0x61e8), (6,TEARDOWN,0xf6c8)]
+            (4,RENDER,0x7bc0), (5,DECODE,0x61e8), (6,TEARDOWN,0xf6c8),
+            (7,FRAMES,0x146a0)]
 
 
 class Plan(C.Structure):
@@ -83,7 +85,8 @@ class ThumbPlanTest(unittest.TestCase):
             (3, LOCAL, 0x1072d8, '2de9f341dff80c70064600bfdff800f0e172100040420f00', 24, 8),
             (4, RENDER, 0x107bc0, '2de9f0479a4690f83c3088b0dff800f0cd7b1000', 20, 12),
             (5, DECODE, 0x1061e8, '2de9f04f1d461646dff80830dff800f0f5611000106c0000', 24, 12),
-            (6, TEARDOWN, 0x10f6c8, '2de9f04f2ded028bdff800f0d1f61000', 16, 8)]:
+            (6, TEARDOWN, 0x10f6c8, '2de9f04f2ded028bdff800f0d1f61000', 16, 8),
+            (7, FRAMES, 0x1146a0, '2de9f04fdff80830dff800f0a946110086b40000', 20, 8)]:
             with self.subTest(profile=profile):
                 rc, out, _ = self.build(profile, raw, entry)
                 self.assertEqual(rc, 1)
@@ -97,7 +100,7 @@ class ThumbPlanTest(unittest.TestCase):
     def test_unknown_profile_bad_prologue_and_unaligned_entries_preserve_output(self):
         for profile, original, entry, target in [
                 (0, CROP, 0x107400, 0x801001),
-                (7, CROP, 0x107400, 0x801001),
+                (8, CROP, 0x107400, 0x801001),
                 (1, SETUP, 0x107400, 0x801001),
                 (2, CROP, 0x110f58, 0x801001),
                 (1, CROP[:7], 0x107400, 0x801001),
@@ -160,6 +163,7 @@ class ThumbPlanTest(unittest.TestCase):
              '3924bfb709e7c84a72b196a17b470edc3e5920de5e41cd699a8a289952af1585')
         self.assertEqual(core[0x10f58:0x10f60], SETUP)
         self.assertEqual(struct.unpack_from('<I', core, 0x11b18)[0], 0xebd0)
+        self.assertEqual(struct.unpack_from('<I', core, 0x14cdc)[0], 0xb486)
         render_path = ROOT.parent / 'analysis_private/info-resize-20261129/libtcc.video.call.direct.interface.so'
         renderer = render_path.read_bytes()
         self.assertEqual(hashlib.sha256(renderer).hexdigest(),
@@ -171,7 +175,7 @@ class ThumbPlanTest(unittest.TestCase):
                 UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11,
                 UC_ARM_REG_R12, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_D8]
         for profile, prologue, offset in PROFILES:
-            stock = core if profile in (2, 6) else renderer
+            stock = core if profile in (2, 6, 7) else renderer
             self.assertEqual(stock[offset:offset+len(prologue)], prologue)
             for base in (0x100000, 0x400000, 0x20000000):
                 entry, trampoline, stack, obj = base+offset, base+0x20000, base+0x40000, base+0x50000
@@ -190,6 +194,8 @@ class ThumbPlanTest(unittest.TestCase):
                         uc.mem_write(entry+0x50, struct.pack('<I', 1000000))
                     if profile == 5:
                         uc.mem_write(entry+0x440, struct.pack('<I', 0x6c10))
+                    if profile == 7:
+                        uc.mem_write(entry+0x63c, struct.pack('<I', 0xb486))
                     uc.mem_write(trampoline, bytes(plan.trampoline[:plan.length]))
                     uc.mem_write(obj, struct.pack('<I', obj+64))
                     for i, reg in enumerate(regs):
