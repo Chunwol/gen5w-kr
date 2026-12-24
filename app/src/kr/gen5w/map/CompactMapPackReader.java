@@ -387,6 +387,12 @@ public final class CompactMapPackReader implements RoadGraphSource {
         return null;
     }
 
+    @Override
+    public EdgeMatch edgeStart(int edgeId) {
+        if (!valid || edgeId < 0 || edgeId >= edgeFrom.length) return null;
+        return buildEdgeMatch(edgeId, edgeHeadingDeg(edgeId), edgeLengthMeters(edgeId), 0.0, 1.0f);
+    }
+
     private EdgeMatch buildEdgeMatch(int eid, float heading, double distToEndM, double xteM, float conf) {
         int lc = edgeLaneCount[eid] & 0xff;
         int[][] angles = null;

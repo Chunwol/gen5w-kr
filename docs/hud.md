@@ -41,6 +41,10 @@ IC·JC 글자는 경로 의미를 증명하지 못하므로 방향이나 진출�
 
 각도 필드가 없는 좌·우회전과 급·완만 회전, `KeepLeft/Right`는 타입이 방향을 말하므로 기본 아이콘(`46`/`43`, `45`/`44`, `47`/`42`)을 씁니다. 네이버 CarPlay가 `NoTurn(0) + Intersection(0)`과 시계방향 각도(`±45°`/`±90°`/`±120°`)로 보내는 교차로 회전도 같은 좌·우회전 아이콘(`42..47`)으로 표시합니다. 방향을 모르는 일반 `OffRamp(8)`는 방향을 주장하지 않는 가운데 진출(`A3`)로, `ArriveEndOfNavigation(10)`은 목적지 도착(`70`)으로 표시합니다. 회전교차로(`junctionType=1`과 `NoTurn(0)`·`EnterRoundabout(6)`·티맵 방향 타입 `1/2/3/19/47..50`, 또는 카카오 로터리 `EnterRoundabout(6) + junctionType=0 + 비영(非零) 각도`)는 순정 `45°` 간격과 3사 앱의 `30°`/`45°` 간격(`0°`/`360°`→`61`, `30°..90°`→`63`, `120°..150°`→`64`, `±180°`→`66`, `-90°`/`270°`→`69`, 좌측 대각선→`68`)을 해당 방향 아이콘으로 표시하고, 각도가 없거나 표에 없으면 비웁니다. 삼거리·사거리 등 교차로 이름은 요금소·휴게소로 바꾸지 않습니다.
 
+## 다음 회전으로 교차로 확인
+
+폰은 다음 회전들을 회전 사이 거리(iAP2 `0x5202` id 5)와 함께 보냅니다. `HudMapMatcher.matchByNext`는 후보 교차로의 갈래마다 지도를 따라가, 다음 회전과 방향이 맞는 교차로가 그 거리(오차 20 m 이내)에 있는지 봅니다. 한 갈래만 뚜렷이 맞을 때(비용 차 3 이상, 첫 회전 오차 45 m 이내)만 그 교차로를 쓰고, 로그에 `next=1`이 남습니다. 근거가 없으면 전의 규칙을 그대로 씁니다. 실차 미확인입니다.
+
 ## 거리와 다음 회전
 
 상태 필드 10의 다음 회전 거리를 사용합니다. V039 `HKMC_Navi_ExSL` / `ClusterService`와 동일하게 1,000m 미만은 미터(`scale=0`, `distanceErr=-2` 소수점 미표시, `updateTBTSubInfo2C` 단위 `1`/소수 `15`), 그 이상은 km float(`scale=1`, `distanceErr=0`, `updateTBTSubInfo2C` 단위 `2`/소수 1자리)로 전달하고, 비울 때는 `updateTBTSubInfo2C(15, 15, 65535, ...)`를 보냅니다. 다음 회전이 멀리 있어도(3km 초과) 실제 회전·분기 아이콘과 거리를 그대로 표시합니다(사용자 요청으로 순정의 "3km 밖은 직진" 규칙을 쓰지 않음). Remaining distance/arrival is restored after ownership invalidation, not every three seconds. The arrival clock is anchored when the duration arrives.

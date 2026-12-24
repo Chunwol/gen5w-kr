@@ -85,6 +85,8 @@ public class WirelessBridgeIntegrationTest {
         public PhoneProjectionAccess.Profile find(String a){return manager.saved?new PhoneProjectionAccess.Profile(a,manager.profileType,!manager.off,!manager.noAuto):null;}
         public void sendBroadcast(android.content.Intent i){check(!Thread.holdsLock(bridge.session),"broadcast outside monitor"); broadcasts++; check("com.daudio.app.phoneprojection".equals(i.pkg)&&i.extras.size()==1,"scoped single extra action"); if(foreignAfterBroadcast)manager.foreignAfterInspection=true; if(unavailableAfterBroadcast)manager.unavailableAfterInspection=true;}
     }
+    // tick(0) starts the real inspection on a worker. A test that injects its own observation holds the session
+    // monitor over both calls, or a fast worker (CI 2026-12-23) answers first and the injected one is dropped.
     static void settle(TestContext c) throws Exception {
         // Active-count/queue snapshots can both be zero before a newly started
         // worker locks its first task. Count submissions before execute returns,
@@ -176,21 +178,21 @@ public class WirelessBridgeIntegrationTest {
     static void missingProfileFallsBackOnlyForFreshAppleSdp() throws Exception {
         TestContext apple=new TestContext(); try {
             apple.manager.idle=true; apple.bridge.enableRelay(); apple.bridge.appleCarPlay.put("phone",Boolean.TRUE);
-            apple.bridge.session.candidate("phone",0); apple.bridge.session.tick(0);
+            apple.bridge.session.candidate("phone",0); synchronized(apple.bridge.session){apple.bridge.session.tick(0);
             long generation=apple.bridge.session.generation();
             apple.bridge.session.inspected(generation,new StockProjectionSession.Observation(
                 StockProjectionSession.Result.INVOKED,true,0,StockProjectionSession.ProfileState.DISABLED,
-                false,false,false,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);
+                false,false,false,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);}
             java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay"); maintain.setAccessible(true); maintain.invoke(apple.bridge);
             settle(apple); check(apple.bridge.relay.starts==1,"fresh Apple SDP admits missing-profile CarPlay fallback");
         } finally { apple.bridge.shutdown(); }
         TestContext android=new TestContext(); try {
             android.bridge.enableRelay(); android.bridge.appleCarPlay.put("phone",Boolean.FALSE);
-            android.bridge.session.candidate("phone",0); android.bridge.session.tick(0);
+            android.bridge.session.candidate("phone",0); synchronized(android.bridge.session){android.bridge.session.tick(0);
             long generation=android.bridge.session.generation();
             android.bridge.session.inspected(generation,new StockProjectionSession.Observation(
                 StockProjectionSession.Result.INVOKED,true,0,StockProjectionSession.ProfileState.DISABLED,
-                false,false,false,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);
+                false,false,false,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);}
             java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay"); maintain.setAccessible(true); maintain.invoke(android.bridge);
             check(android.bridge.relay.starts==0,"non-Apple device remains on stock Android Auto path");
         } finally { android.bridge.shutdown(); }
@@ -271,8 +273,8 @@ public class WirelessBridgeIntegrationTest {
       }
       TestContext on=new TestContext();try{
         on.manager.saved=true;on.manager.idle=true;on.bridge.enableRelay();on.bridge.appleCarPlay.put("phone",Boolean.TRUE);
-        on.bridge.session.candidate("phone",0);on.bridge.session.tick(0);
-        on.bridge.session.inspected(on.bridge.session.generation(),new StockProjectionSession.Observation(StockProjectionSession.Result.INVOKED,true,1,StockProjectionSession.ProfileState.UNKNOWN,false,false,true,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);
+        on.bridge.session.candidate("phone",0);synchronized(on.bridge.session){on.bridge.session.tick(0);
+        on.bridge.session.inspected(on.bridge.session.generation(),new StockProjectionSession.Observation(StockProjectionSession.Result.INVOKED,true,1,StockProjectionSession.ProfileState.UNKNOWN,false,false,true,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);}
         settle(on);maintain.invoke(on.bridge);settle(on);
         check(on.bridge.relay.starts==1,"enabled profile still admits the relay");
       }finally{on.bridge.shutdown();}
@@ -281,8 +283,8 @@ public class WirelessBridgeIntegrationTest {
       java.lang.reflect.Method maintain=WirelessBridge.class.getDeclaredMethod("maintainRelay");maintain.setAccessible(true);
       TestContext c=new TestContext();try{
         c.manager.saved=true;c.manager.idle=true;c.bridge.enableRelay();c.bridge.appleCarPlay.put("phone",Boolean.TRUE);
-        c.bridge.session.candidate("phone",0);c.bridge.session.tick(0);
-        c.bridge.session.inspected(c.bridge.session.generation(),new StockProjectionSession.Observation(StockProjectionSession.Result.INVOKED,true,1,StockProjectionSession.ProfileState.UNKNOWN,false,false,true,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);
+        c.bridge.session.candidate("phone",0);synchronized(c.bridge.session){c.bridge.session.tick(0);
+        c.bridge.session.inspected(c.bridge.session.generation(),new StockProjectionSession.Observation(StockProjectionSession.Result.INVOKED,true,1,StockProjectionSession.ProfileState.UNKNOWN,false,false,true,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);}
         settle(c);c.manager.crash=true;maintain.invoke(c.bridge);settle(c);
         check(!c.bridge.relayInspectPending&&c.bridge.relay.starts==0,"an Error in the relay read clears the pending flag");
         c.manager.crash=false;maintain.invoke(c.bridge);settle(c);
@@ -345,10 +347,10 @@ public class WirelessBridgeIntegrationTest {
         c.manager.saved=true;c.manager.idle=true;c.bridge.enableRelay();
         c.bridge.appleCarPlay.put("phone",Boolean.TRUE);
         c.bridge.session.candidate("phone",0);
-        c.bridge.session.tick(0);
+        synchronized(c.bridge.session){c.bridge.session.tick(0);
         c.bridge.session.inspected(c.bridge.session.generation(),new StockProjectionSession.Observation(
             StockProjectionSession.Result.INVOKED,true,1,StockProjectionSession.ProfileState.DISABLED,
-            false,false,false,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);
+            false,false,false,StockProjectionSession.WifiCredentialState.UNKNOWN,11),1);}
         settle(c);
         check(c.bridge.relay.starts==0,"unrelated setup has not started relay before maintainRelay or adapter-ready");
         c.bridge.relayEvent("step","spp-connected");settle(c);

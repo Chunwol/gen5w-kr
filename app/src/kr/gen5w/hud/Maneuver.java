@@ -17,6 +17,8 @@ public final class Maneuver {
     public long distanceMeters = -1;
     public String afterRoad; // name of the road after the turn; never used to invent maneuver type
     public String desc;      // free-text description if present
+    /** The phone's maneuver after this one; its distanceMeters is the distance from this maneuver to it. */
+    public Maneuver next;
     public String appSource; // source app bundle/identifier if known (e.g. Naver, TMAP, Kakao)
 
     public Maneuver copy() {
@@ -34,6 +36,7 @@ public final class Maneuver {
         m.afterRoad = afterRoad;
         m.desc = desc;
         m.appSource = appSource;
+        m.next = next == null ? null : next.copy();
         return m;
     }
 }

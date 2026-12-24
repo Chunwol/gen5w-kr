@@ -329,7 +329,7 @@ public final class GuidanceSession {
         // Keep the distance for a structured rotary whose angle is missing:
         // Core can resolve its explicit exit number against the offline graph.
         boolean mapRotary = active && ClusterIcon.isRoundabout(selected);
-        emitTbt(active ? selected : null, firstCode, secondCode,
+        emitTbt(active ? withNext(selected) : null, firstCode, secondCode,
                 selectedIcon < 0 && !mapRotary ? -1 : distance);
         renderLanes();
         emitRemaining(phoneRoute ? remaining : -1);
@@ -499,7 +499,15 @@ public final class GuidanceSession {
     public Maneuver cameraManeuver() {
         if (!phoneRoute || !isDisplayActive() || current.length == 0) return null;
         Maneuver m = maneuvers.get(key(component, current[0]));
-        return m == null ? null : m.copy();
+        return withNext(m);
+    }
+    /** Copy of the current maneuver with the one the phone lists after it (its distance is measured from this one). */
+    private Maneuver withNext(Maneuver m) {
+        if (m == null) return null;
+        Maneuver out = m.copy();
+        Maneuver after = maneuvers.get(key(component, m.index + 1));
+        out.next = after == null ? null : after.copy();
+        return out;
     }
     public long cameraDistance() { return phoneRoute && isDisplayActive() ? distance : -1L; }
     public long cameraDistanceUpdatedAt() { return distanceUpdatedAtMs; }

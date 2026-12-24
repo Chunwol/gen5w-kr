@@ -69,6 +69,11 @@ public final class GuidanceSessionTest {
             now[0] += GuidanceSession.TURN_HOLD_MS + 1L;
             guidance.expireTurnHold(now[0]);
             check("a different next turn still withholds the old distance", output.tbtDistance == -1);
+            check("no following maneuver listed", guidance.cameraManeuver() != null && guidance.cameraManeuver().next == null);
+            Maneuver after = m(92, 1); after.distanceMeters = 237;
+            guidance.maneuver(after);
+            check("the following maneuver travels with the current one", guidance.cameraManeuver().next != null
+                    && guidance.cameraManeuver().next.index == 92 && guidance.cameraManeuver().next.distanceMeters == 237);
             check("sameTurn needs a road name", GuidanceSession.sameTurn(m(1, 3), m(2, 3))
                     && !GuidanceSession.sameTurn(withRoad(m(1, 3), null), withRoad(m(2, 3), null)));
         }

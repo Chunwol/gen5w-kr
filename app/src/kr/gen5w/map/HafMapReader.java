@@ -1288,6 +1288,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 rev ? dp.bwdIntersections[si] : dp.fwdIntersections[si]);
     }
 
+    @Override
+    public synchronized EdgeMatch edgeStart(int edgeId) {
+        if (!available || edgeId <= 0) return null;
+        DecodedParcel dp = parcelBySeq((edgeId >>> 17) & 0x3fff);
+        int si = (edgeId >>> 1) & 0xffff;
+        boolean rev = (edgeId & 1) != 0;
+        if (dp == null || si >= dp.subCount) return null;
+        return makeEdgeMatch(dp, si, rev, rev ? dp.bwdStartBrg[si] : dp.fwdStartBrg[si], dp.lengthM[si], 0.0, 1f);
+    }
+
     private static int encodeEdgeId(int seq, int subIdx, boolean rev) {
         return ((seq & 0x3fff) << 17) | ((subIdx & 0xffff) << 1) | (rev ? 1 : 0);
     }

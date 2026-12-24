@@ -30,6 +30,7 @@ public final class MapFrameLatch {
     private StockTurn.Frame held;
     private byte[] heldLanes;
     private double heldErrM = Double.NaN;
+    private boolean heldOnRoute;
     private boolean baseShown;
     private byte[] lanes;
 
@@ -53,6 +54,7 @@ public final class MapFrameLatch {
         held = null;
         heldLanes = null;
         heldErrM = Double.NaN;
+        heldOnRoute = false;
         baseShown = false;
         lanes = null;
     }
@@ -70,6 +72,13 @@ public final class MapFrameLatch {
     /** @param errM |map junction walk - phone distance| of the match behind mapped, NaN when unknown */
     public StockTurn.Frame choose(String key, StockTurn.Frame base, StockTurn.Frame mapped, byte[] mappedLanes, long dist,
                                   double errM) {
+        return choose(key, base, mapped, mappedLanes, dist, errM, false);
+    }
+
+    /** @param onRoute the phone's next maneuver confirmed this junction: it replaces (before LATE_CHANGE_M) a frame
+     *                held without that, also with the phone frame, and is itself replaced only by another confirmed one */
+    public StockTurn.Frame choose(String key, StockTurn.Frame base, StockTurn.Frame mapped, byte[] mappedLanes, long dist,
+                                  double errM, boolean onRoute) {
         if (base == null) { reset(); lanes = mappedLanes; return mapped; }
         if (this.key == null || !this.key.equals(key) || near != base.near
                 || (lastDist >= 0L && dist >= 0L && dist > lastDist + RESET_JUMP_M)) {
@@ -78,10 +87,15 @@ public final class MapFrameLatch {
             near = base.near;
         }
         if (dist >= 0L) lastDist = dist;
+        if (held != null && onRoute && !heldOnRoute && dist >= LATE_CHANGE_M) {
+            held = null;
+            heldLanes = null;
+            heldErrM = Double.NaN;
+        }
         if (held != null) {
             boolean better = mapped != null && !sameFrame(mapped, held) && !sameFrame(mapped, base)
                     && dist >= LATE_CHANGE_M && !Double.isNaN(errM) && !Double.isNaN(heldErrM)
-                    && errM + BETTER_MATCH_M <= heldErrM;
+                    && errM + BETTER_MATCH_M <= heldErrM && (onRoute || !heldOnRoute);
             if (!better) {
                 lanes = heldLanes;
                 return held;
@@ -99,6 +113,7 @@ public final class MapFrameLatch {
         held = mapped;
         heldLanes = mappedLanes;
         heldErrM = errM;
+        heldOnRoute = onRoute;
         lanes = mappedLanes;
         return mapped;
     }
