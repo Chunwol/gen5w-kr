@@ -188,7 +188,7 @@ public final class HudMapMatcher {
     private static final double DIST_BIAS_M = 10.0, DIST_SCALE_M = 12.0;
     private static final double SHORT_M = 70.0, LONG_M = 110.0, SAME_PLACE_M = 20.0, SAME_PLACE_DEG = 25.0;
     private static final double BEND_MAX_DEG = 110.0;
-    private static final double OTHER_COST = 7.0, NEXT_WEIGHT = 0.7, NEXT_MAX_COST = 3.5, NEXT_BONUS = 1.0, FORK_COST = 2.5;
+    private static final double OTHER_COST = 7.0, NEXT_WEIGHT = 0.7, NEXT_MAX_COST = 3.5, NEXT_BONUS = 1.0, STRAIGHT_MISSING = 0.0, FORK_COST = 2.5;
     private static final int LINK_M = 40, MAX_PATHS = 60, MAX_NEXT = 8;
 
     private static final class Path {
@@ -209,7 +209,7 @@ public final class HudMapMatcher {
         int[] rel;
         int idx, exit, guide;
         double walk, cost;
-        boolean next;
+        boolean next, signed;
     }
 
     /** The exit keeps the road, or returns to it after a short link of another name inside one junction. */
@@ -258,6 +258,12 @@ public final class HudMapMatcher {
 
     /** A shared name speaks for an exit, a different one against it: 77% of the exits taken share one, 3% of the others. */
     private static final double SIGN_BONUS = 2.8, SIGN_PENALTY = 1.2;
+    /** Extra cost of an exit without the name beside a fitting exit of the same junction that has it: on the
+     * 12-04..12-23 drives the car took such an exit in 0 of 51 named turns (car log 2026-12-23 21:35, node 558). */
+    private static final double SIBLING_COST = 2.0;
+    /** A straight guidance has no turn to recognise the junction by, only the distance: farther off than this it is
+     * another junction (0x41 at 550 m drew the side street of node 1562, 443 m ahead, on three drives). */
+    private static final double STRAIGHT_MAX_ERR_M = 60.0;
 
     /** Evidence of the names: the phone's text against the signs over this exit. */
     private static double signCost(RoadGraphSource active, RoadGraphSource.NodeSpokes node, RoadGraphSource.EdgeMatch start,
@@ -305,6 +311,8 @@ public final class HudMapMatcher {
                 double score = Math.abs(rel[i]) - (!name.isEmpty() && name.equals(at) ? 15.0 : 0.0);
                 if (Math.abs(rel[i]) <= 55 && score < naturalScore) { naturalScore = score; natural = i; }
             }
+            int firstCand = cands.size();
+            boolean signedExit = false;
             for (int i = 0; i < rel.length && i < node.outgoingEdgeIds.length; i++) {
                 int exit = node.outgoingEdgeIds[i];
                 double angle = VehiclePose.angularDiffDeg(rel[i], expected);
@@ -314,10 +322,12 @@ public final class HudMapMatcher {
                 if (fits && err >= -SHORT_M) {
                     Cand c = new Cand();
                     c.path = path; c.node = node; c.rel = rel; c.idx = i; c.exit = exit; c.guide = guides[i]; c.walk = walk;
+                    double sign = signCost(active, node, path.start, i, named);
+                    signedExit |= c.signed = sign < 0.0;
                     c.cost = path.cost + Math.abs(err) / DIST_SCALE_M
                             + (code ? 0.3 : (guides[i] == ClusterIcon.NONE ? 1.3 : 1.7) + angle / 30.0)
                             + (!code && notTheFork(rel, i, expected) ? FORK_COST : 0.0)
-                            + signCost(active, node, path.start, i, named);
+                            + sign;
                     cands.add(c);
                 }
                 if (paths.size() >= MAX_PATHS || Math.abs(rel[i]) > BEND_MAX_DEG) continue;
@@ -330,6 +340,9 @@ public final class HudMapMatcher {
                 paths.add(new Path(next, path.hit, walk, path.cost + on, renamed ? at : before,
                         renamed ? walk : lastAt, path.alt));
             }
+            for (int i = firstCand; signedExit && i < cands.size(); i++) {
+                if (!cands.get(i).signed) cands.get(i).cost += SIBLING_COST;
+            }
         }
         if (cands.isEmpty()) return MatchResult.fail(ring ? "rotary_mismatch:map=1,phone=0" : "no_junction");
         java.util.Collections.sort(cands, new java.util.Comparator<Cand>() {
@@ -337,11 +350,14 @@ public final class HudMapMatcher {
         });
         Maneuver next = maneuver == null ? null : maneuver.next;
         int nextIcon = next == null ? 0 : ClusterIcon.of(next);
-        if (next != null && next.distanceMeters >= NEXT_MIN_M && next.distanceMeters <= NEXT_MAX_M
-                && !isRoundaboutManeuver(next, nextIcon) && expectedTurnAngle(next, nextIcon) != Maneuver.UNKNOWN_ANGLE) {
+        if (usableNext(next, nextIcon)) {
+            boolean straightNext = Math.abs(expectedTurnAngle(next, nextIcon)) < 25;
             for (int i = 0; i < cands.size(); i++) {
                 NextFit fit = i < MAX_NEXT ? nextFit(active, cands.get(i).exit, next, nextIcon) : NEXT_MISSING;
-                cands.get(i).cost += Math.min(NEXT_MAX_COST, fit.cost * NEXT_WEIGHT) - NEXT_BONUS;
+                // "Straight on" is often announced where the map has no second road (an interchange name): not finding
+                // a junction there says nothing about this one.
+                cands.get(i).cost += straightNext && fit == NEXT_MISSING ? STRAIGHT_MISSING
+                        : Math.min(NEXT_MAX_COST, fit.cost * NEXT_WEIGHT) - NEXT_BONUS;
                 cands.get(i).next = fit.errM <= NEXT_MAX_ERR_M;
             }
         }
@@ -508,14 +524,24 @@ public final class HudMapMatcher {
         return guide != ClusterIcon.NONE && !ClusterIcon.guideCompatible(icon, guide) ? -1.0 : diff / 30.0;
     }
 
+    /** The phone lists three maneuvers at a time. The third one weighs less: its place depends on the second one's. */
+    private static final double THIRD_MAX_COST = 2.0, THIRD_BONUS = 1.0;
+
+    private static boolean usableNext(Maneuver next, int icon) {
+        return next != null && next.distanceMeters >= NEXT_MIN_M && next.distanceMeters <= NEXT_MAX_M
+                && !isRoundaboutManeuver(next, icon) && expectedTurnAngle(next, icon) != Maneuver.UNKNOWN_ANGLE;
+    }
+
     private NextFit nextFit(RoadGraphSource active, int exitEdge, Maneuver next, int nextIcon) {
         String key = exitEdge + "|" + next.component + "|" + next.index + "|" + nextIcon + "|" + next.distanceMeters
-                + "|" + next.afterRoad;
+                + "|" + next.afterRoad + (next.next == null ? "" : "|" + next.next.index + "|" + next.next.distanceMeters);
         synchronized (nextFits) {
             NextFit known = nextFits.get(key);
             if (known != null) return known;
         }
         NextFit best = NEXT_MISSING;
+        int thirdIcon = next.next == null ? 0 : ClusterIcon.of(next.next);
+        boolean then = usableNext(next.next, thirdIcon);
         RoadGraphSource.EdgeMatch start = active.edgeStart(exitEdge);
         java.util.Set<String> named = SignNames.parts(next.afterRoad);
         double gap = next.distanceMeters, tolerance = Math.max(40.0, gap * 0.10), after = gap - tolerance - 1.1;
@@ -533,6 +559,11 @@ public final class HudMapMatcher {
                 if (angle < 0.0) continue;
                 double cost = err / 15.0 + angle
                         + signCost(active, node, start, i, named);
+                if (then && i < node.outgoingEdgeIds.length && cost < best.cost + THIRD_BONUS) {
+                    NextFit third = nextFit(active, node.outgoingEdgeIds[i], next.next, thirdIcon);
+                    cost += third == NEXT_MISSING && Math.abs(expectedTurnAngle(next.next, thirdIcon)) < 25 ? 0.0
+                            : Math.min(THIRD_MAX_COST, third.cost * NEXT_WEIGHT) - THIRD_BONUS;
+                }
                 if (cost < best.cost) best = new NextFit(cost, err);
             }
         }
@@ -695,6 +726,10 @@ public final class HudMapMatcher {
         }
         if (chosenIdx < 0) {
             return MatchResult.fail("exit_contradiction:n=" + nearest.nodeId);
+        }
+        if (!pick.roundabout && expectedAngle != Maneuver.UNKNOWN_ANGLE && Math.abs(expectedAngle) < 25
+                && pickErr > STRAIGHT_MAX_ERR_M) {
+            return MatchResult.fail("straight_far:n=" + pick.nodeId + ",err=" + Math.round(pickErr));
         }
         if (pick.roundabout) pickRel = drawnAngles(pickRel, chosenIdx, expectedAngle, true);
         return confirmed(active, snapped, pick, pickRel, chosenIdx, roadFeature, pickErr, effectiveIcon, altIndex, false, true, "");
