@@ -61,6 +61,10 @@ IC·JC 글자는 경로 의미를 증명하지 못하므로 방향이나 진출�
 
 비용으로 확률을 구해 90% 이상일 때만 씁니다(로그 `p=`). 후보가 여럿이어도 그려질 그림이 같으면 그림만 쓰고, 차선·교차로 이름·카메라 경로는 쓰지 않습니다(로그 `at=`은 장소의 확률). 확실하지 않으면 `unsure`이고 폰 아이콘이 남습니다. 지도에 저장된 출구 첫머리가 직진처럼 보이면(25° 미만) 폰의 각도로 그립니다. 직진과 회전교차로는 전의 규칙을 쓰되, 직진은 폰 거리와 60 m 넘게 다르면 그리지 않습니다(`straight_far`). 실차 미확인입니다.
 
+## 겹치는 길의 각도 보정
+
+클러스터는 갈래를 22.5° 칸으로 그립니다. 순정 `CorrectMainAngle`(`libExSLNavi.so` `0x02d7b7dc`)은 칸을 정하기 전에 각도를 보정하고, `StockTurn.correctedAngles`가 같은 계산을 합니다. 완만한 좌·우 안내(`47`/`42`)의 내 길은 그 방향으로 최소 22°, 직진(`41`)은 0°로 둡니다. 두 길이 한 칸에 겹치면 칸 중심에서 더 먼 쪽을 바깥으로 22° 옮깁니다. 회전 아이콘(`41`~`47`, `4C`)에만 쓰고 회전교차로와 IC 진출입에는 쓰지 않습니다. 보정은 그릴 때만 하며 교차로 채점은 원래 각도로 합니다.
+
 ## 거리와 다음 회전
 
 상태 필드 10의 다음 회전 거리를 사용합니다. V039 `HKMC_Navi_ExSL` / `ClusterService`와 동일하게 1,000m 미만은 미터(`scale=0`, `distanceErr=-2` 소수점 미표시, `updateTBTSubInfo2C` 단위 `1`/소수 `15`), 그 이상은 km float(`scale=1`, `distanceErr=0`, `updateTBTSubInfo2C` 단위 `2`/소수 1자리)로 전달하고, 비울 때는 `updateTBTSubInfo2C(15, 15, 65535, ...)`를 보냅니다. 다음 회전이 멀리 있어도(3km 초과) 실제 회전·분기 아이콘과 거리를 그대로 표시합니다(사용자 요청으로 순정의 "3km 밖은 직진" 규칙을 쓰지 않음). Remaining distance/arrival is restored after ownership invalidation, not every three seconds. The arrival clock is anchored when the duration arrives.

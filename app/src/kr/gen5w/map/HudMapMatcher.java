@@ -243,7 +243,13 @@ public final class HudMapMatcher {
         return false;
     }
 
-    /** The side streets and the arrow this candidate puts on the cluster. */
+    /** The code whose stock geometry is drawn: the map's when CoreService accepts it, else the phone's. */
+    private static int drawnIcon(int icon, int guide, double err) {
+        return guide != ClusterIcon.NONE && guideAligned(err) && ClusterIcon.guideCompatible(icon, guide) ? guide : icon;
+    }
+
+    /** The side streets and the arrow of this candidate before the stock angle correction: two junctions that differ
+     * only by its 22 degree step are not worth falling back to the phone's icon for. */
     private static int picture(Cand c, int expected) {
         int[] rel = drawnAngles(c.rel, c.idx, expected, false);
         return StockTurn.maskFromAnglesAndMain(rel, rel[c.idx]) << 8 | StockTurn.directionFromAngle(rel[c.idx]) & 0xff;
@@ -751,9 +757,6 @@ public final class HudMapMatcher {
         int n = spokes.outgoingBearingsDeg.length;
 
         int mainRel = relAngles[chosenIdx];
-        int mask = StockTurn.maskFromAnglesAndMain(relAngles, mainRel);
-        int dirType = StockTurn.directionFromAngle(mainRel);
-
         byte[] lanes = null;
         RoadGraphSource.EdgeMatch approach = spokes.approachEdge != null ? spokes.approachEdge : snapped;
         if (placed && approach.laneCount >= 1 && approach.laneCount <= 8 && approach.laneAngles != null) {
@@ -769,6 +772,10 @@ public final class HudMapMatcher {
         int exitEdge = spokes.outgoingEdgeIds != null && chosenIdx < spokes.outgoingEdgeIds.length
                 ? spokes.outgoingEdgeIds[chosenIdx] : -1;
         int guideValue = exitEdge >= 0 ? active.guideCode(approach.edgeId, exitEdge) : HafGuideCodes.NO_DATA;
+        int[] drawn = spokes.roundabout ? relAngles : StockTurn.correctedAngles(relAngles, chosenIdx,
+                drawnIcon(effectiveIcon, HafGuideCodes.clusterIcon(guideValue), pickErr));
+        int mask = StockTurn.maskFromAnglesAndMain(drawn, drawn[chosenIdx]);
+        int dirType = StockTurn.directionFromAngle(drawn[chosenIdx]);
         boolean exitTun = spokes.outgoingLinkAttrs != null
                 && chosenIdx < spokes.outgoingLinkAttrs.length
                 && (spokes.outgoingLinkAttrs[chosenIdx] & RoadGraphSource.ATTR_TUNNEL) != 0;
@@ -777,7 +784,7 @@ public final class HudMapMatcher {
                 + ",xte=" + Math.round(snapped.crossTrackErrorM)
                 + ",spokes=" + n
                 + ",mainRel=" + mainRel
-                + ",mask=0x" + Integer.toHexString(mask)
+                + ",mask=0x" + Integer.toHexString(mask) + ",dir=" + dirType
                 + (spokes.roundabout ? ",rot=1" : "")
                 + (exitTun ? ",tun=1" : "")
                 + (roadFeature != ClusterIcon.NONE ? ",roadIcon=0x" + Integer.toHexString(roadFeature) : "")

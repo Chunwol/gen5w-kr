@@ -8,6 +8,11 @@ public final class StockTurnTest {
         if (e != a) throw new AssertionError(n + " expected=0x" + Integer.toHexString(e) + " got=0x" + Integer.toHexString(a));
     }
     private static void check(String n, boolean a) { if (!a) throw new AssertionError(n); }
+    private static void corrected(String n, int icon, int main, int mask, int direction, int... angles) {
+        int[] a = StockTurn.correctedAngles(angles, main, icon);
+        check(n + " mask", mask, StockTurn.maskFromAnglesAndMain(a, a[main]));
+        check(n + " direction", direction, StockTurn.directionFromAngle(a[main]));
+    }
 
     public static void main(String[] args) {
         // Proven 15-spoke SetSideStreetBit masks from stock drive-00.log and libExSLNavi.so.
@@ -170,6 +175,16 @@ public final class StockTurnTest {
         check("right fork, both branches straight keeps the fork", !StockTurn.forkSideAgrees(12, 0x1, 8));
         check("left fork, the only other branch also on the left keeps the fork", !StockTurn.forkSideAgrees(36, 0x4001, 0));
         check("right fork, map straight exit with only a right branch keeps the fork", !StockTurn.forkSideAgrees(12, 0x3, 0));
+        // CorrectMainAngle (0x02d7b7dc). Car 2026-12-24 08:38, 고척교: keep right at +8 beside the road at -2.
+        corrected("keep right beside a near-straight road", 0x42, 0, 0x3, 3, 8, -2);
+        corrected("keep left beside a near-straight road", 0x47, 0, 0x4001, 45, -6, 4);
+        corrected("keep right already 40 degrees right stays", 0x42, 0, 0x5, 6, 45, 0);
+        corrected("right turn with one right branch stays", 0x43, 0, 0x811, 12, 90, 0, -88);
+        corrected("right turn, second road 8 degrees farther", 0x43, 0, 0x31, 12, 90, 98, 0);
+        corrected("right turn that is the outer of two", 0x43, 1, 0x31, 15, 90, 99, 0);
+        corrected("left turn, second road nearer straight", 0x46, 0, 0x1801, 36, -90, -84, 0);
+        corrected("straight that bends 30 degrees left", 0x41, 0, 0x3, 0, -30, 5);
+        corrected("a code outside the turn family is untouched", ClusterIcon.IC_EXIT_R, 0, 0x1, 0, 8, -2);
         // Tunnel text never becomes the underpass glyph 0x5b (stock: 0x5b -> 0x2e underpass) and never a synthesized
         // 0xb0: 0xb0 is the stock FERRY glyph (0.3.123-0.3.126 drew it for tunnels and the car showed a boat).
         Maneuver tunnel = new Maneuver(); tunnel.type = 3; tunnel.drivingSide = 0; tunnel.junctionType = 0; tunnel.afterRoad = "남산1호터널";

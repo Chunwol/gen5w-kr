@@ -237,6 +237,50 @@ public final class StockTurn {
         return mask & 0x7fff;
     }
 
+    /**
+     * CorrectMainAngle at libExSLNavi.so:0x02d7b7dc, which stock runs on the exit angles before SetSideStreetBit so
+     * that every road keeps its own spoke. A keep-right/left code puts the route exit at least 22 degrees to its side
+     * and a straight code draws it at 0; two exits of one spoke are pushed 22 degrees apart, the one farther from the
+     * spoke's centre moving outwards. Car log 2026-12-24 08:38 (고척교): keep right, exits at -2 and +8 degrees, was
+     * drawn as a bare straight arrow (mask 0x1) without this step.
+     * @param icon cluster turn code 0x41..0x47 or 0x4c; the angles of any other code are returned unchanged
+     */
+    public static int[] correctedAngles(int[] angles, int main, int icon) {
+        if (icon != 0x4c && (icon < 0x41 || icon > 0x47)) return angles;
+        int count = angles.length;
+        int[] a = new int[count], saved = new int[count], slots = new int[16];
+        java.util.Arrays.fill(slots, -1);
+        for (int i = 0; i < count; i++) a[i] = normalize(angles[i]);
+        int direction = directionForIcon(icon), lean = 0;
+        if (direction == 0 && a[main] >= 11 && a[main] <= 349) {
+            lean = a[main] > 179 ? a[main] - 360 : a[main];
+            a[main] = 0;
+        } else if ((direction == 6 || direction == 42) && (a[main] < 23 || a[main] >= 339)) {
+            a[main] = direction == 6 ? 22 : 338;
+        }
+        for (int n = 0; n < count; n++) {
+            int i = n == 0 ? main : n <= main ? n - 1 : n; // the route exit first, as in stock
+            boolean ahead = a[i] < 12 || a[i] > 348;
+            int k = ahead ? -1 : spoke(a[i]);
+            if (!ahead && k < 0) continue;
+            int off = !ahead ? a[i] - (k + 1) * 45 / 2 : a[i] > 348 ? a[i] - 360 : a[i];
+            int other = slots[k + 1];
+            if (other < 0) {
+                slots[k + 1] = i;
+                saved[i] = off;
+            } else if (ahead && direction == 0) {
+                int side = lean != 0 ? -lean : off - saved[other];
+                a[i] += side > 0 ? 22 : side < 0 ? -22 : 0;
+            } else if (Math.abs(off) > Math.abs(saved[other]) || !ahead && Math.abs(off) == Math.abs(saved[other])) {
+                a[i] += off > 0 ? 22 : -22;
+            } else {
+                a[other] += saved[other] > 0 ? 22 : -22;
+            }
+        }
+        for (int i = 0; i < count; i++) a[i] = normalize(a[i]);
+        return a;
+    }
+
     /** Returns stock directionType (7.5-degree units) for the route exit. */
     public static int directionFromAngle(int angle) {
         if (angle == Maneuver.UNKNOWN_ANGLE) return 0;
