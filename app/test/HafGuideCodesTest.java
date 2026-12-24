@@ -29,6 +29,17 @@ public class HafGuideCodesTest {
         eq("side left", ClusterIcon.turnSide(0x46), -1);
         eq("side straight", ClusterIcon.turnSide(0x41), 0);
         eq("side toll", ClusterIcon.turnSide(0xb2), 0);
+        // {phone, map, allowed}: the first rows are every replacement logged on the car 12-17..12-23.
+        int[][] replacements = {
+                {0x46, 0x4c, 1}, {0x47, 0x5b, 1}, {0x41, 0x5b, 1}, {0x47, 0x46, 1}, {0xad, 0xa1, 1}, {0x42, 0x54, 1},
+                {0x42, 0x43, 1}, {0x54, 0x5b, 0}, {0x46, 0x48, 0}, {0x4c, 0x46, 0},
+                {0x48, 0x46, 0}, {0x48, 0x49, 1}, {0x43, 0x46, 0}, {0x42, 0x5b, 0}, {0x42, 0x58, 0}, {0x47, 0x41, 0},
+                {0x43, 0xac, 0}, {0x41, 0x46, 0}, {0x41, 0x43, 0}, {0x41, 0x42, 1}, {0x41, 0xb2, 1}, {0x42, 0xb2, 1},
+                {0x58, 0x57, 1}, {0x58, 0x51, 0}, {0x5b, 0x58, 0}, {0x55, 0x47, 0}};
+        for (int[] p : replacements) {
+            eq("compatible 0x" + Integer.toHexString(p[0]) + "->0x" + Integer.toHexString(p[1]),
+                    ClusterIcon.guideCompatible(p[0], p[1]) ? 1 : 0, p[2]);
+        }
 
         eq("toll before a farther maneuver", StockTurn.tollBeforeManeuver(true, 300L, 0x43, 900L), 300L);
         eq("maneuver nearer than toll keeps phone", StockTurn.tollBeforeManeuver(true, 300L, 0x43, 310L), -1L);

@@ -1689,15 +1689,15 @@ public final class CoreService extends Service {
     /**
      * The stock cluster code the map stores for the confirmed junction (HAF v4 guide record, see HafGuideCodes)
      * replaces the phone-derived icon, as the stock navigation would send it. Destination, waypoint and ferry
-     * icons are not junction guidance and stay; a map code whose side contradicts the phone's turn is refused.
+     * icons are not junction guidance and stay; a map code that contradicts the phone's maneuver (side, U-turn,
+     * entry or side road of an over/underpass) is refused.
      */
     private int acceptedGuideIcon(HudMapMatcher.MatchResult res, Maneuver maneuver, int displayIcon, String tag) {
         int guide = res.guideIcon;
         if (guide == ClusterIcon.NONE || guide == displayIcon) return ClusterIcon.NONE;
         if (StockTurn.isDestWaypoint(maneuver, displayIcon) || displayIcon == ClusterIcon.FERRY) return ClusterIcon.NONE;
-        int phoneSide = ClusterIcon.turnSide(displayIcon), mapSide = ClusterIcon.turnSide(guide);
         String key = tag + "|" + displayIcon + "|" + res.guideValue;
-        boolean conflict = phoneSide != 0 && mapSide != 0 && phoneSide != mapSide;
+        boolean conflict = !ClusterIcon.guideCompatible(displayIcon, guide);
         // The code replaces the whole icon, so the junction must be the phone's. Car log 2026-12-22 08:26: the
         // underpass code of a junction 447 m ahead was drawn for a fork the phone put at 550 m (103 m apart; the
         // car never entered the underpass), and 400 m later the matcher rejected that node. The seven correct

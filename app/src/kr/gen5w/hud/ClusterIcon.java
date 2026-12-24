@@ -50,6 +50,39 @@ public final class ClusterIcon {
         }
     }
 
+    public static boolean isUturn(int icon) { return icon == 0x48 || icon == 0x49; }
+
+    /** Grade-separated kind: 1 overpass entry, 2 overpass side road, 3 underpass entry, 4 underpass side road, 0 other. */
+    private static int gradeKind(int icon) {
+        switch (icon) {
+            case OVERPASS_ENTRY_LC: case OVERPASS_ENTRY_R: return 1;
+            case OVERPASS_SIDE_L: case OVERPASS_SIDE_R: return 2;
+            case UNDERPASS_ENTRY_LC: case UNDERPASS_ENTRY_R: return 3;
+            case UNDERPASS_SIDE_L: case UNDERPASS_SIDE_R: return 4;
+            default: return 0;
+        }
+    }
+
+    /**
+     * Whether a map guide code may replace the phone's icon: the map may make the phone's maneuver more specific, never
+     * change it. Car log 2026-12-23: the phone said "right side road of the underpass" (0x54) and the map code of
+     * the other branch drew the underpass entry (0x5b); the phone said left (0x46) and the code of a U-turn lane
+     * just before the junction drew a U-turn (0x48) for 219 m.
+     */
+    public static boolean guideCompatible(int phone, int map) {
+        if (isUturn(phone) != isUturn(map)) return false;
+        if (phone == UNPROTECTED_LEFT && map != UNPROTECTED_LEFT) return false;
+        int phoneSide = turnSide(phone), mapSide = turnSide(map);
+        if (phoneSide != 0 && mapSide != 0 && phoneSide != mapSide) return false;
+        int phoneGrade = gradeKind(phone);
+        if (phoneGrade != 0 && gradeKind(map) != phoneGrade) return false;
+        // The LC entry glyphs point left or ahead.
+        if (phoneSide > 0 && (map == OVERPASS_ENTRY_LC || map == UNDERPASS_ENTRY_LC)) return false;
+        boolean phoneStraight = phone == 0x41 || phone == 0xac, mapStraight = map == 0x41 || map == 0xac;
+        if (phoneSide != 0 && mapStraight) return false;
+        return !(phoneStraight && (map == 0x43 || map == 0x44 || map == 0x45 || map == 0x46 || map == UNPROTECTED_LEFT));
+    }
+
     public static boolean isRoundabout(Maneuver m) {
         return m != null && (m.junctionType == 1 || m.type == 6 || m.type == 7
                 || m.type == 18 || m.type == 19 || (m.type >= 28 && m.type <= 46));
