@@ -21,11 +21,11 @@ public final class HudOptions {
             BUMP = "bump", TUNNEL = "tunnel", TOLL = "toll", ARRIVAL = "arrival";
     /** Phone (CarPlay/AA) guidance takes the HUD even while a stock navigation route is still set. */
     public static final String PHONE_FIRST = "phone_first";
-    /** Start distances in metres. Camera 0 = the stock navigation setting (StockCameraSetting; linked to speed = CameraFrame.startDistanceM). */
+    /** Start distances in metres. A stored camera distance of 0 ("stock", up to 0.3.180) falls back to the default. */
     public static final String CAMERA_M = "camera_m", SCHOOL_M = "school_m", BUMP_M = "bump_m",
             TUNNEL_M = "tunnel_m", TOLL_M = "toll_m";
 
-    public static final int[] CAMERA_CHOICES = {0, 200, 300, 500, 700, 1000};
+    public static final int[] CAMERA_CHOICES = {200, 300, 500, 700, 1000};
     public static final int[] SCHOOL_CHOICES = {100, 150, 200, 300, 500};
     public static final int[] BUMP_CHOICES = {50, 100, 150, 200, 300};
     /** PE_00 carries at most 1023 m, and turn distances use the same 1 km horizon. */
@@ -46,7 +46,7 @@ public final class HudOptions {
 
     public static HudOptions defaults() {
         return new HudOptions(new boolean[] {true, true, true, true, true, true, true, true, true},
-                new int[] {0, 150, 100, 1000, 1000});
+                new int[] {500, 150, 100, 1000, 1000});
     }
 
     public static int[] choices(String key) {

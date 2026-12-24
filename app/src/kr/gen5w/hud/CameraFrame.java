@@ -8,7 +8,6 @@ package kr.gen5w.hud;
  * Proven: TP record (type, sub) -> engine kind (CHafAipMgrKor::GetAipKind) -> icon (MakeIconId) ->
  * speedInfoType (ConvertClusterWarning::SpdInfo, limit != 0 / == 0) -> cameraSafetyAlert (table
  * 1,1,2,2,3,3,4,4); overSpeed = speed &gt; limit (strict); idle frame overSpeedAlarm=3, unit=1.
- * Inferred: the start distance uses the "path A" table of UpdateDynamicGuideDist (userOpt[7]==0).
  */
 public final class CameraFrame {
     private CameraFrame() {}
@@ -58,30 +57,8 @@ public final class CameraFrame {
         return grp == 0 && ((type == 1 && sub >= 0 && sub <= 3) || type == 20 || type == 3 || type == 14);
     }
 
-    /** Distance (m) at which the stock item starts, by camera limit (UpdateDynamicGuideDist path A; confirmed on the car for 41-60 km/h). */
-    public static int startDistanceM(int limitKmh) {
-        if (limitKmh <= 30) return 210;
-        if (limitKmh <= 40) return 280;
-        if (limitKmh <= 50) return 350;
-        if (limitKmh <= 60) return 420;
-        if (limitKmh <= 70) return 490;
-        if (limitKmh <= 80) return 560;
-        if (limitKmh <= 90) return 630;
-        if (limitKmh <= 100) return 690;
-        if (limitKmh <= 110) return 760;
-        return 830;
-    }
-
-    /** Start distance for a given TP record. TP type 3 (AIP kind 19) goes through the same stock distance test as the
-     * other kinds (CAlertCamera::IsDisplayOnMap; only kind 0x19 differs). Car log 2026-12-22 08:33: the stock engine started
-     * a type 3 limit 60 camera at about 413 m (table: 420). The earlier 100 m start came from 77-125 m observations that
-     * were not matched to a stock frame start. */
-    public static int startDistanceM(int type, int limitKmh) {
-        return startDistanceM(limitKmh);
-    }
-
-    /** Largest start distance of any limit: the search range. */
-    public static final int MAX_START_DISTANCE_M = 830;
+    /** Smallest search range ahead: section starts and ends are tracked from here even with a short alert distance. */
+    public static final int MIN_SEARCH_M = 830;
 
     /**
      * Whether the posted limit of the current road (stock ADAS layer, HafAdasSpeedReader) is written into the trap
@@ -121,20 +98,12 @@ public final class CameraFrame {
 
     /**
      * @param speedKmh current vehicle speed in km/h, or &lt; 0 when unknown (then no overspeed alarm)
-     * @return frame values, or null when this camera is not shown or it is farther than the stock start distance
+     * @param startM distance in metres at which the item starts (in-car HUD options)
+     * @return frame values, or null when this camera is not shown or is not closer than startM
      */
-    public static Out of(int grp, int type, int sub, int limitKmh, double distanceM, int speedKmh) {
-        return of(grp, type, sub, limitKmh, distanceM, speedKmh, 0);
-    }
-
-    /**
-     * As {@link #of(int, int, int, int, double, int)}, with a start distance chosen by the user
-     * (in-car HUD options); startOverrideM &lt;= 0 keeps the stock start distance.
-     */
-    public static Out of(int grp, int type, int sub, int limitKmh, double distanceM, int speedKmh, int startOverrideM) {
+    public static Out of(int grp, int type, int sub, int limitKmh, double distanceM, int speedKmh, int startM) {
         if (!shown(grp, type, sub) || !(distanceM >= 0.0) || limitKmh <= 0 || limitKmh > 255) return null;
-        int start = startOverrideM > 0 ? startOverrideM : startDistanceM(type, limitKmh);
-        if (distanceM >= start) return null;
+        if (distanceM >= startM) return null;
         final int spd, alert;
         if (type == 3) {
             spd = 5; alert = TYPE3_ALERT;

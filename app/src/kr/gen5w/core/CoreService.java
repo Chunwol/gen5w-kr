@@ -23,7 +23,6 @@ import com.tcc.iap2.Iap2ListenerInfo;
 import com.tcc.iap2.Iap2NotiMsg;
 import java.util.List;
 import kr.gen5w.hud.CameraFrame;
-import kr.gen5w.hud.StockCameraSetting;
 import kr.gen5w.hud.ClusterIcon;
 import kr.gen5w.hud.AaRouteCache;
 import kr.gen5w.hud.GuidanceParser;
@@ -132,12 +131,8 @@ public final class CoreService extends Service {
     private long roadLimitLogMs = -1L;
     /** HUD display items and start distances chosen on the in-car screen (HudOptions); io thread reads. */
     private volatile HudOptions hudOpts = HudOptions.defaults();
-    /** Stock navigation camera alert distance settings (navigation process, STOCK_CAMERA_SETTING). */
-    private static final String ACTION_STOCK_CAMERA_SETTING = "kr.gen5w.action.STOCK_CAMERA_SETTING";
-    private volatile StockCameraSetting stockCameraSetting = StockCameraSetting.UNKNOWN;
-    private boolean stockCameraSettingLogged; // main thread only
     /** Camera start override of the current tick (in-car option, else the stock setting; 0 = limit table). */
-    private volatile int cameraStartM;
+    private volatile int cameraStartM = HudOptions.defaults().cameraM;
     private final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
         public boolean accepts(HafAipCameraReader.Camera camera, double distanceM) {
             return CameraFrame.of(camera.grp, camera.type, camera.sub, camera.speedKmh,
@@ -429,7 +424,6 @@ public final class CoreService extends Service {
 
         IntentFilter sysFilter = new IntentFilter();
         sysFilter.addAction(AaRouteCache.GPM_FINISH);
-        sysFilter.addAction(ACTION_STOCK_CAMERA_SETTING);
         registerReceiver(systemReceiver, sysFilter);
 
         startAaSocketServer();
@@ -1452,16 +1446,6 @@ public final class CoreService extends Service {
             String action = intent.getAction();
             if (AaRouteCache.endsGuidance(action)) {
                 renderAaTbt(0, 0, -1, null);
-            } else if (ACTION_STOCK_CAMERA_SETTING.equals(action)) {
-                StockCameraSetting s = intent.getBooleanExtra("found", false)
-                        ? StockCameraSetting.parse(intent.getStringExtra("depend"), intent.getStringExtra("general"),
-                                intent.getStringExtra("highway"))
-                        : StockCameraSetting.UNKNOWN;
-                if (!stockCameraSettingLogged || !s.equals(stockCameraSetting)) {
-                    writeDebugLog("CAMERA_SETTING: stock " + s.describe());
-                    stockCameraSettingLogged = true; // also when the first answer is "not found"
-                }
-                stockCameraSetting = s;
             }
         }
     };
@@ -1878,19 +1862,6 @@ public final class CoreService extends Service {
         }
     }
 
-    /** Whether the car is on an expressway link (stock "highway" camera distance); false when unknown. */
-    private boolean onExpressway(VehiclePose pose) {
-        if (stockCameraSetting.linkedToSpeed == null || stockCameraSetting.linkedToSpeed) return false;
-        HafMapReader roads = hafMapReader;
-        if (roads == null || !roads.isAvailable()) return false;
-        try {
-            RoadGraphSource.EdgeMatch here = roads.snap(pose, 20.0, 30.0);
-            return here != null && here.confidence >= 0.5f && here.highwayClass == RoadGraphSource.HWY_EXPRESSWAY;
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
     private void cameraShadow() {
         HafAipCameraReader cam = cameraReader;
         if (poseTracker == null) return;
@@ -1951,12 +1922,9 @@ public final class CoreService extends Service {
         RoadGraphSource.RouteStep route = cam == null && !zones && !tunnels ? null : cameraRouteStep(pose, t);
         positionTunnel(pose, true, t, route);
         positionToll(pose, true, t, route);
-        // In-car option, else the stock navigation's own setting (linked to speed: limit table; otherwise the general
-        // or highway distance, highway = expressway link under the car).
-        int startM = cam == null ? cameraStartM : stockCameraSetting.startOverrideM(opts.cameraM, onExpressway(pose));
-        cameraStartM = startM;
+        int startM = cameraStartM = opts.cameraM;
         HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
-                Math.max(CameraFrame.MAX_START_DISTANCE_M, startM), hafMapReader, HUD_CAMERA_FILTER, route,
+                Math.max(CameraFrame.MIN_SEARCH_M, startM), hafMapReader, HUD_CAMERA_FILTER, route,
                 mapMatchEnabled ? cameraPassThroughM : 0.0);
         // A rear-photographing camera stays 50 m past its pole like the stock engine (RearCameraHold).
         a = rearCameraHold.apply(a, pose.extrapolate(t), t);

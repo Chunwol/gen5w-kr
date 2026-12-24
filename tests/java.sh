@@ -98,6 +98,5 @@ java -cp "$work" SectionSpeedTest
 java -cp "$work" ZoneWarningTest
 java -cp "$work" HudMapMatcherTest
 java -cp "$work" CameraFrameTest
-java -cp "$work" StockCameraSettingTest
 
 java -cp "$work" GuidanceRequestRecoveryTest

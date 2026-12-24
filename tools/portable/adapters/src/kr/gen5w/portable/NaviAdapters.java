@@ -534,7 +534,6 @@ public final class NaviAdapters {
               }
             }, cameraAndPhoneFilter(), PERM_HUD_INPUT, null);
             registered = true;
-            StockCameraSettingProbe.start(context);
           } catch (Throwable ignored) {
           } finally {
             synchronized (NaviAdapters.class) {

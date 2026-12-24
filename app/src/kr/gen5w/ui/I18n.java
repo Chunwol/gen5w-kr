@@ -268,7 +268,6 @@ public final class I18n {
         add("최근 동작 기록과 오류 로그를 파일별 역순으로 보여 줍니다. 종류와 출처로 걸러 볼 수 있습니다.", "Shows recent logs and errors grouped by file in reverse order, filtered by category and source.");
         add("상세 디버깅, 수동 진단 저장(USB), 복구와 제거 작업을 합니다.", "Manage detailed debugging, manual USB diagnosis save, recovery and removal.");
         add("HUD 표시 항목", "HUD items");
-        add("순정", "Stock");
         add("폰 내비가 안내할 때 계기판·HUD에 보낼 항목을 고릅니다. 바꾸면 바로 반영됩니다. 순정 내비 안내는 바뀌지 않습니다.",
                 "Choose what is sent to the cluster and HUD while the phone navigates. Changes apply at once. Stock navigation guidance is not changed.");
         add("차선 안내", "Lane guidance");
@@ -292,8 +291,7 @@ public final class I18n {
         add("HUD 경고 시작 거리", "HUD warning distances");
         add("버튼을 누를 때마다 다음 값으로 바뀝니다. 그 거리 안에 들어오면 경고를 시작합니다.", "Each press moves to the next value. A warning starts within that distance.");
         add("단속 카메라", "Speed cameras");
-        add("순정: 순정 내비 설정의 카메라 안내 거리를 따릅니다(속도 연동이면 제한 속도에 따라 210~830 m).",
-            "Stock: follows the stock navigation's camera alert distance setting (210-830 m by speed limit when linked to speed).");
+        add("제한 속도와 관계없이 고른 거리부터 표시합니다.", "Shown from the chosen distance, whatever the speed limit.");
         add("순정 내비는 150 m 앞에서 시작합니다.", "Stock navigation starts at 150 m.");
         add("순정 내비는 100 m 앞에서 시작합니다.", "Stock navigation starts at 100 m.");
         add("계기판 터널 거리는 1000 m까지 표시됩니다.", "The cluster shows tunnel distances up to 1000 m.");

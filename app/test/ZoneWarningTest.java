@@ -40,7 +40,7 @@ public final class ZoneWarningTest {
         check("unconfirmed zones are not produced", CameraFrame.zone(1) == null && CameraFrame.zone(4) == null
                 && CameraFrame.zone(0) == null);
         check("zone frames differ from each other", !school.equals(bump));
-        check("camera frames keep warningZone 0", CameraFrame.of(0, 1, 0, 60, 100, 50).warningZone == 0);
+        check("camera frames keep warningZone 0", CameraFrame.of(0, 1, 0, 60, 100, 50, 500).warningZone == 0);
         if (failures > 0) { System.out.println(failures + " failures"); System.exit(1); }
         System.out.println("ZoneWarningTest: all passed");
     }
