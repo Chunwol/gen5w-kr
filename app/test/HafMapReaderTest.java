@@ -265,6 +265,13 @@ public class HafMapReaderTest {
         check(bump != null && r.recordLinkId(bump) == 0x800219 && bump.crossTrackErrorM > 8,
                 "a record belongs to the road its id names, not to the nearest one");
         check(r.recordEdge(bumpLon, bumpLat, 0f, 0x123456, false) == null, "unknown link id");
+        // Every camera ahead walks the same road: its junctions are scanned once, not once per camera.
+        RoadGraphSource.EdgeMatch from = r.snap(underPose(-200, 0, 0), 20, 30), to = r.snap(underPose(300, 0, 0), 20, 30);
+        RoadGraphSource.RouteStep step = new RoadGraphSource.RouteStep(r, from, from.edgeId, to.edgeId);
+        double once = r.distanceOnApproach(from, to, 830, step);
+        int scans = r.outgoingScans;
+        for (int i = 0; i < 30; i++) check(r.distanceOnApproach(from, to, 830, step) == once, "same distance again");
+        check(once > 400 && r.outgoingScans == scans, "junction scans are reused, extra=" + (r.outgoingScans - scans));
         check(r.recordEdge(bumpLon, bumpLat, 0f, 0, false) == null, "record without a link id");
 
         RoadGraphSource.EdgeMatch approach = r.snap(underPose(-200, 0, 0), 20, 30), under = r.snap(underPose(300, 0, 0), 20, 30);

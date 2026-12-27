@@ -39,6 +39,7 @@ java -cp "$work" ApPresenceTest
 java -cp "$work" HudOptionsTest
 java -cp "$work" MapFrameLatchTest
 java -cp "$work" kr.gen5w.map.RearCameraHoldTest
+java -cp "$work" kr.gen5w.map.CameraBridgeTest
 java -cp "$work" ScreenRecoveryPolicyTest
 java -cp "$work" SafeDiagnosticTest
 java -cp "$work" DebugTraceTest

@@ -33,6 +33,7 @@ import kr.gen5w.hud.HudVariant;
 import kr.gen5w.hud.LaneFrame;
 import kr.gen5w.hud.Maneuver;
 import kr.gen5w.hud.MapFrameLatch;
+import kr.gen5w.map.CameraBridge;
 import kr.gen5w.map.RearCameraHold;
 import kr.gen5w.hud.NotificationEpoch;
 import kr.gen5w.hud.StockIdleLaneMerger;
@@ -149,10 +150,18 @@ public final class CoreService extends Service {
     private boolean sectionLogged;
     private long sectionAvgLogMs = -1L;
     private long cameraShadowLogMs = -1L;
+    private static final long SLOW_MAP_WORK_MS = 400L;
     private final Runnable cameraShadowTick = new Runnable() {
         public void run() {
             if (stopping) return;
+            HafMapReader roads = hafMapReader;
+            int scans = roads == null ? 0 : roads.outgoingScans, loads = roads == null ? 0 : roads.parcelLoads;
+            long begin = now();
             try { cameraShadow(); } catch (RuntimeException e) { writeDebugLog("CAMERA_SHADOW: error=" + e.getClass().getSimpleName()); }
+            // Turn guidance runs on this thread too and waits for a slow look at the map.
+            long took = now() - begin;
+            if (took >= SLOW_MAP_WORK_MS) writeDebugLog("MAPWORK: ms=" + took + (roads == null ? ""
+                    : " scans=" + (roads.outgoingScans - scans) + " loads=" + (roads.parcelLoads - loads)));
             if (!stopping && io != null) io.postDelayed(this, 1000L);
         }
     };
@@ -1888,6 +1897,9 @@ public final class CoreService extends Service {
             if (!fresh) { roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0; }
             CameraFrame.Out hold = roadLimitShown > 0 && lastPhoneGuidingSent ? CameraFrame.road(roadLimitShown, 0) : null;
             int holdId = hold != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE;
+            if (fresh) cameraBridge.standing(t); else cameraBridge.reset();
+            // A rear camera already passed ends here; it is not ahead any more.
+            if (fresh && rearCameraHold.standing()) shownCamera = null;
             // Standing before a camera keeps it: the camera is still ahead and the stock engine keeps its item
             // (car 2026-12-22 08:33: stock kept a 60 km/h camera through a 47 s stop 65 m before it; we dropped it).
             HafAipCameraReader.Camera stand = fresh && hudOpts.camera && shownCamera != null
@@ -1895,7 +1907,7 @@ public final class CoreService extends Service {
             CameraFrame.Out standOut = stand == null ? null : CameraFrame.of(stand.grp, stand.type, stand.sub,
                     stand.speedKmh, shownCameraDistM, 0, cameraStartM);
             if (standOut == null) {
-                if (shownCamera != null && cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
+                if (cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
                 shownCamera = null;
                 cameraShadowId = Integer.MIN_VALUE;
             } else if (cameraShadowLogMs < 0 || t - cameraShadowLogMs >= 10000L) {
@@ -1934,6 +1946,9 @@ public final class CoreService extends Service {
         HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
                 Math.max(CameraFrame.MIN_SEARCH_M, startM), hafMapReader, HUD_CAMERA_FILTER, route,
                 mapMatchEnabled ? cameraPassThroughM : 0.0, on == null ? null : on.road);
+        boolean seen = a != null;
+        a = cameraBridge.apply(a, pose, t);
+        boolean bridged = !seen && a != null;
         // A rear-photographing camera stays 50 m past its pole like the stock engine (RearCameraHold).
         a = rearCameraHold.apply(a, pose.extrapolate(t), t);
         int speedKmh = Math.round(pose.speedMps * 3.6f);
@@ -2009,7 +2024,7 @@ public final class CoreService extends Service {
         cameraShadowId = c.id;
         cameraShadowLogMs = t;
         writeDebugLog("CAMERA_SHADOW: grp=" + c.grp + " type=" + c.type + " sub=" + c.sub + " id=" + c.id
-                + " rear=" + (c.rear ? 1 : 0) + (rearCameraHold.holding() ? " hold=1" : "")
+                + " rear=" + (c.rear ? 1 : 0) + (rearCameraHold.holding() ? " hold=1" : "") + (bridged ? " bridge=1" : "")
                 + " path=" + (route == null ? "approach" : route.roundabout ? "rotary" : "turn")
                 + " pass=" + (int) cameraPassThroughM
                 + " limit=" + c.speedKmh + " dist=" + (int) a.distM + " off=" + (int) a.bearingOffsetDeg
@@ -2110,6 +2125,7 @@ public final class CoreService extends Service {
     }
 
     private final RearCameraHold rearCameraHold = new RearCameraHold(); // io thread only
+    private final CameraBridge cameraBridge = new CameraBridge(); // io thread only
     private CameraFrame.Out lastCameraSent;
     private int lastCameraSentId = Integer.MIN_VALUE;
     private long lastCameraSentMs = -1L;

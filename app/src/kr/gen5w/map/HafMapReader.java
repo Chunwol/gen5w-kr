@@ -59,6 +59,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     private final int trafficCpCount;
 
     private int nextParcelSeq = 1;
+    /** Parcels read and decoded so far (MAPWORK log line). */
+    public volatile int parcelLoads;
     private final LinkedHashMap<Long, DecodedParcel> parcelCache =
             new LinkedHashMap<Long, DecodedParcel>(8, 0.75f, true) {
                 @Override
@@ -71,6 +73,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 }
             };
     private final Map<Integer, Long> seqToParcelKey = new HashMap<Integer, Long>();
+
+    /**
+     * The roads leaving the end of a road, kept until a parcel is loaded or dropped. Every camera ahead is measured by
+     * walking the same road again, and each junction on it scans its whole parcel: with 33 cameras ahead one second's
+     * work took 2-4 s on the car and turn guidance waited behind it (2026-12-27 10:55).
+     */
+    private final Map<Long, ParcelOutgoing> outgoingAt = new HashMap<Long, ParcelOutgoing>();
+    private static final int MAX_OUTGOING_KEPT = 512;
+    /** Junction scans done so far (MAPWORK log line, tests). */
+    public volatile int outgoingScans;
 
     private static final class DecodedParcel {
         final long key;
@@ -469,6 +481,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     public synchronized void close() {
         closeQuiet(volumes);
         parcelCache.clear();
+        outgoingAt.clear();
         seqToParcelKey.clear();
     }
 
@@ -1119,6 +1132,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             int latU,
             long ignoreParcelKey,
             int ignoreSubIdx) {
+        // Callers always ask about one end of their own road, so the road and its end name the junction.
+        int first = dp.polyOff[ignoreSubIdx];
+        boolean atStart = dp.sNode[ignoreSubIdx] == nodeId && dp.ptsLonU[first] == lonU && dp.ptsLatU[first] == latU;
+        Long key = edgeKey(dp, ignoreSubIdx) << 1 | (atStart ? 1L : 0L);
+        ParcelOutgoing kept = outgoingAt.get(key);
+        if (kept != null) return kept;
+        int loads = nextParcelSeq;
+        outgoingScans++;
         List<SpokeCand> outgoing = collectOutgoing(dp, nodeId, lonU, latU, ignoreParcelKey, ignoreSubIdx);
         if (nearParcelEdge(dp, lonU, latU)) {
             List<DecodedParcel> neighbors = findNeighborParcels(dp, lonU, latU);
@@ -1129,7 +1150,13 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 }
             }
         }
-        return new ParcelOutgoing(dp, outgoing);
+        ParcelOutgoing out = new ParcelOutgoing(dp, outgoing);
+        // A parcel loaded meanwhile may have pushed out one this answer points to; ask again next time.
+        if (loads == nextParcelSeq && parcelCache.get(dp.key) == dp) {
+            if (outgoingAt.size() >= MAX_OUTGOING_KEPT) outgoingAt.clear();
+            outgoingAt.put(key, out);
+        }
+        return out;
     }
 
     private static boolean hasRotarySpoke(List<SpokeCand> outgoing) {
@@ -1594,6 +1621,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             DecodedParcel decoded = decodeSection1(
                     key, seq, sec, pMinLon, pMinLat, pMinLon + cx2, pMinLat + cy2);
             if (decoded != null) {
+                outgoingAt.clear();
+                parcelLoads++;
                 parcelCache.put(key, decoded);
                 seqToParcelKey.put(seq, key);
             }
