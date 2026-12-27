@@ -118,6 +118,7 @@ public final class HafAipCameraReaderTest {
             check("branches of different forks do not pair", HafAipCameraReader.sameOnEveryBranch(nodes) == null);
         }
         byte[] camA = record(1, 0, 0, 4000, 4000, 90, 111, 80);            // fixed camera heading east, 80 km/h
+        put32(camA, camA.length - 4, 0x801234);                            // the road the camera belongs to
         byte[] junc = record(0, 0, 0, 4100, 4100, 90, 222, 0);             // type 0 junction cluster, never reported
         byte[] camB = record(3, 0, 0, 100, 100, 270, 333, 50, 0xc2); // rear camera flag              // heading west, other parcel
         byte[] data = file("02.01.07", new byte[][] { parcel(MIN_LON, MIN_LAT, camA, junc), parcel(MIN_LON + CELL, MIN_LAT, camB), null, null });
@@ -130,6 +131,7 @@ public final class HafAipCameraReaderTest {
                 near.size() == 2 && find(near, 111) != null && find(near, 111).speedKmh == 80
                 && find(near, 111).headingDeg == 90 && find(near, 111).type == 1 && find(near, 111).sub == 0);
         check("TP b1 bit 1 = rear camera", find(r.camerasNear(lonDeg(MIN_LON + CELL + 100), latDeg(MIN_LAT + 100), 30), 333).rear);
+        check("record tail = link id, 0 when empty", find(near, 111).linkId == 0x801234 && find(near, 222).linkId == 0);
         check("b1 0xc0 = not a rear camera", !find(near, 111).rear);
         check("junction cluster is stored but not reportable", find(near, 222) != null && !find(near, 222).isReportable());
 
