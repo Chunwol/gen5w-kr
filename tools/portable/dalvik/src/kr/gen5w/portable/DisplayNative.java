@@ -20,6 +20,8 @@ public final class DisplayNative {
     public static native boolean input(Object carPlayService,long generation,long serial,
                                         float localX,float localY,boolean press);
     public static native int poll();
+    /** Screen streams the phone tore down so far; -1 when the native hooks are not active. */
+    public static native int screenTeardowns();
     public static native boolean beforeDelete();
     public static native void afterDelete();
 

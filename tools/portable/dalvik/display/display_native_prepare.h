@@ -9,14 +9,14 @@ typedef struct {
     void *trampolines;
     size_t trampoline_size;
     uint32_t system_exports[3];
-    uint32_t send_command,touch;
+    uint32_t send_command,touch,socket_read;
 } DPNativePrepared;
 
 /* Process-lifetime object, zero initialized. Caller serializes this operation
  * BEFORE any native create, and independently resolves/verifies these system
  * exports: memcpy and actual same-owner __android_log_print/vprint (use
  * dp_platform_bind; NOT unconditional liblog lookup). Only the exact
- * seven GOT slots and six entries are modified. No disk or audio changes.
+ * seven GOT slots and seven entries are modified. No disk or audio changes.
  * All 8 native images must already be loaded (managed owner loads Player).
  * 1 installed; 0 safely declined; -1 unsafe rollback: MUST ABORT native create.
  * On installed/unsafe results mappings and loader references live until exit;

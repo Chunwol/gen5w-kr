@@ -9,6 +9,7 @@ public final class DisplayNativeVmTest {
         System.load(args[0]);
         check(DisplayNative.snapshot()==null,"no implicit native activation");
         check(DisplayNative.prepare(-1)==0,"invalid area safely declined");
+        check(DisplayNative.screenTeardowns()==-1,"inactive hooks report no teardown count");
         check(DisplayNative.prepareLegacy()==0,"inactive legacy preparation has no side effect");
         check(DisplayNative.beforeDelete(),"inactive delete passes");
         check(!DisplayNative.bindSurface(new Object(),1),"wrong Surface type rejected");

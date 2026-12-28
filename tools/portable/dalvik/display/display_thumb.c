@@ -19,6 +19,7 @@ int dp_thumb_plan(int profile, const unsigned char *original, size_t size,
     static const unsigned char render[12] = {0x2d,0xe9,0xf0,0x47,0x9a,0x46,0x90,0xf8,0x3c,0x30,0x88,0xb0};
     static const unsigned char decode[12] = {0x2d,0xe9,0xf0,0x4f,0x1d,0x46,0xdf,0xf8,0x38,0x34,0x16,0x46};
     static const unsigned char teardown[8] = {0x2d,0xe9,0xf0,0x4f,0x2d,0xed,0x02,0x8b};
+    static const unsigned char frames[8] = {0x2d,0xe9,0xf0,0x4f,0xdf,0xf8,0x34,0x36};
     const unsigned char *known;
     unsigned span=8,jump=8;
     DPThumbPlan plan;
@@ -29,6 +30,7 @@ int dp_thumb_plan(int profile, const unsigned char *original, size_t size,
         case 4:known=render;span=12;break;
         case 5:known=decode;span=12;break;
         case 6:known=teardown;break;
+        case 7:known=frames;break;
         default:return 0;
     }
     if (!original || !out || size < span || !entry || (entry & 7) ||
@@ -49,6 +51,12 @@ int dp_thumb_plan(int profile, const unsigned char *original, size_t size,
         static const unsigned char relocated[8] = {0x2d,0xe9,0xf0,0x4f,0xdf,0xf8,0x08,0x40};
         memcpy(plan.trampoline, relocated, sizeof(relocated));
         word(plan.trampoline + 16, UINT32_C(0xebd0));
+        plan.length = 20;
+    } else if (profile == 7) {
+        /* Same shape as setup: LDR.W r3,[PC,#0x634] reads the literal 0xb486. */
+        static const unsigned char relocated[8] = {0x2d,0xe9,0xf0,0x4f,0xdf,0xf8,0x08,0x30};
+        memcpy(plan.trampoline, relocated, sizeof(relocated));
+        word(plan.trampoline + 16, UINT32_C(0xb486));
         plan.length = 20;
     } else if (profile == 3) {
         /* LDR16 r7,[PC,#72] -> LDR.W r7 from our literal pool. */

@@ -8,6 +8,8 @@ package kr.gen5w.map;
  * (kind not 3/4, i.e. not a section start) while the distance past it along the link and the straight-line
  * distance are both below 50 m (0x32, set at 0x29cac86); MakeRGTarget has the same 50 m window (0x29d2270).
  * Ordinary cameras are dropped at the pole. During the hold the remaining distance is 0.
+ * On the car the stock engine without a destination ended rear cameras at the pole as well (14 of 14 passes,
+ * 2026-12-20..27); the hold stays because the user asked for it (12/18), but only while the car moves.
  *
  * Our approach search only returns cameras ahead, so the hold is kept here: a rear camera seen ahead within
  * {@link #ARMED_M} is held, once it is no longer ahead, while the vehicle is within {@link #HOLD_M} in a
@@ -35,6 +37,17 @@ public final class RearCameraHold {
     public void reset() { armed = null; holding = false; }
 
     public boolean holding() { return holding; }
+
+    /**
+     * The car stands. A camera already passed is released: at a red light just past the pole the warning stayed for
+     * 95 s (car 2026-12-27 10:43), while the stock engine had ended it at the pole.
+     * @return whether a passed camera was released
+     */
+    public boolean standing() {
+        if (!holding) return false;
+        reset();
+        return true;
+    }
 
     /**
      * @param ahead the nearest camera ahead from the approach search (may be null)

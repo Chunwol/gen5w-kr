@@ -26,10 +26,8 @@ public final class CameraFrameTest {
         check("type20 shown", t20 != null);
         eq("type20 spd", 1, t20.speedInfoType); eq("type20 alert", 1, t20.cameraSafetyAlert);
         // Proven from V039 libExSLNavi.so (GetAipKind -> MakeIconId -> SpdInfo -> CameraSafetyAlert):
-        // type 1/sub 1: the car's stock engine sends spd 1 / alert 1 (52 frames, 3 cameras); 3/2 drew a blue sign
-        CameraFrame.Out s1 = CameraFrame.of(0, 1, 1, 60, 100, 0, 600);
-        check("type1 sub1 shown", s1 != null);
-        eq("type1 sub1 spd", 1, s1.speedInfoType); eq("type1 sub1 alert", 1, s1.cameraSafetyAlert);
+        // type 1/sub 1: the stock engine showed none of them in 34 passes (12/10-12/27)
+        check("type1 sub1 not shown", CameraFrame.of(0, 1, 1, 60, 100, 0, 600) == null);
         // type 1/sub 2 (kind 4 -> 0x89) and sub 3 (kind 5 -> 0x8a/0x8d) -> spd 1 / alert 1
         CameraFrame.Out s2 = CameraFrame.of(0, 1, 2, 80, 500, 85, 600);
         check("section start shown", s2 != null);

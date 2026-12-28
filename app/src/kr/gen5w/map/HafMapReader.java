@@ -33,7 +33,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     private static final int MAX_IDX_BYTES = 1024 * 1024;
     private static final int MAX_TIER2_BLOCK_BYTES = 1024 * 1024;
     private static final int MAX_PARCEL_BYTES = 4 * 1024 * 1024;
-    private static final int PARCEL_CACHE_CAPACITY = 4;
+    private static final int PARCEL_CACHE_CAPACITY = 6;
     private static final int MAX_WALK_HOPS = 24;
     private static final int MAX_ROTARY_HOPS = 28;
     private static final double TANGENT_CHORD_M = 18.0;
@@ -59,6 +59,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     private final int trafficCpCount;
 
     private int nextParcelSeq = 1;
+    /** Parcels read and decoded so far (MAPWORK log line). */
+    public volatile int parcelLoads;
     private final LinkedHashMap<Long, DecodedParcel> parcelCache =
             new LinkedHashMap<Long, DecodedParcel>(8, 0.75f, true) {
                 @Override
@@ -71,6 +73,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 }
             };
     private final Map<Integer, Long> seqToParcelKey = new HashMap<Integer, Long>();
+
+    /**
+     * The roads leaving the end of a road, kept until a parcel is loaded or dropped. Every camera ahead is measured by
+     * walking the same road again, and each junction on it scans its whole parcel: with 33 cameras ahead one second's
+     * work took 2-4 s on the car and turn guidance waited behind it (2026-12-27 10:55).
+     */
+    private final Map<Long, ParcelOutgoing> outgoingAt = new HashMap<Long, ParcelOutgoing>();
+    private static final int MAX_OUTGOING_KEPT = 512;
+    /** Junction scans done so far (MAPWORK log line, tests). */
+    public volatile int outgoingScans;
 
     private static final class DecodedParcel {
         final long key;
@@ -100,6 +112,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         final Map<Integer, int[]> nodeAdj;
         /** Stock 25-bit link id (bucket<<21 | multiLink<<9 | subLink) per sub-link. */
         int[] linkIds;
+        /** Link ids the stock record layers use: per direction (cameras, limits) and per link (bumps, notices); 0 = none. */
+        int[] fwdRecordIds, bwdRecordIds, bothRecordIds;
         /** Guide pairs {exitLinkId, value} for entering the link's eNode (fwd) or sNode (bwd); null = no data. */
         int[][] fwdGuides, bwdGuides;
         /** Per guide pair: its record's number (one char), then the record's sign names. */
@@ -467,6 +481,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     public synchronized void close() {
         closeQuiet(volumes);
         parcelCache.clear();
+        outgoingAt.clear();
         seqToParcelKey.clear();
     }
 
@@ -479,12 +494,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     /** One snapped edge a pose could be on, best score first (cross-track error + 0.4 x heading difference). */
     private static final class SnapHit {
         final double score, xte, distToEnd;
+        /** Distance right of the map line in the direction of travel, negative left of it. */
+        final double right;
+        /** How far the pose lies before the start or past the end of the road, 0 beside it. */
+        final double beyond;
         final float heading;
         final DecodedParcel parcel;
         final int sub;
         final boolean rev;
-        SnapHit(double score, double xte, double distToEnd, float heading, DecodedParcel parcel, int sub, boolean rev) {
-            this.score = score; this.xte = xte; this.distToEnd = distToEnd; this.heading = heading;
+        SnapHit(double score, double xte, double right, double beyond, double distToEnd, float heading, DecodedParcel parcel, int sub, boolean rev) {
+            this.score = score; this.xte = xte; this.right = right; this.beyond = beyond; this.distToEnd = distToEnd; this.heading = heading;
             this.parcel = parcel; this.sub = sub; this.rev = rev;
         }
     }
@@ -502,7 +521,19 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     @Override
     public synchronized List<EdgeMatch> snapCandidates(
             VehiclePose pose, double maxDistM, double maxHeadingDiffDeg, int maxCount) {
-        List<EdgeMatch> none = new ArrayList<EdgeMatch>(0);
+        List<SnapHit> hits = snapHits(pose, maxDistM, maxHeadingDiffDeg, maxCount);
+        List<EdgeMatch> out = new ArrayList<EdgeMatch>(hits.size());
+        for (int i = 0; i < hits.size(); i++) out.add(match(hits.get(i), maxDistM));
+        return out;
+    }
+
+    private EdgeMatch match(SnapHit h, double maxDistM) {
+        float conf = (float) Math.max(0.1, Math.min(1.0, 1.0 - (h.xte / Math.max(1.0, maxDistM)) * 0.6));
+        return makeEdgeMatch(h.parcel, h.sub, h.rev, h.heading, h.distToEnd, h.xte, conf);
+    }
+
+    private List<SnapHit> snapHits(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg, int maxCount) {
+        List<SnapHit> none = new ArrayList<SnapHit>(0);
         if (!available || pose == null || !pose.isValidCoordinate() || maxCount < 1) return none;
         int qLon = (int) toHafUnit(pose.lonDeg);
         int qLat = (int) toHafUnit(pose.latDeg);
@@ -562,7 +593,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 if (qLon < minX - pad || qLon > maxX + pad || qLat < minY - pad || qLat > maxY + pad) continue;
 
                 // Find closest polyline segment
-                double segBestXte = Double.MAX_VALUE;
+                double segBestXte = Double.MAX_VALUE, segBestRight = 0.0, segBestBeyond = 0.0;
                 int bestSegIdx = 0;
                 double bestSegT = 0.0;
                 double arcBefore = 0.0;
@@ -578,11 +609,15 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                     double by = (dp.ptsLatU[base + k + 1] - qLat) * scaleLatM;
                     double vx = bx - ax, vy = by - ay;
                     double segLen = Math.sqrt(vx * vx + vy * vy);
-                    double t = segLen <= 1e-6 ? 0.0 : Math.max(0.0, Math.min(1.0, -(ax * vx + ay * vy) / (vx * vx + vy * vy)));
+                    double line = segLen <= 1e-6 ? 0.0 : -(ax * vx + ay * vy) / (vx * vx + vy * vy);
+                    double t = Math.max(0.0, Math.min(1.0, line));
                     double cx = ax + t * vx, cy = ay + t * vy;
                     double xte = Math.sqrt(cx * cx + cy * cy);
                     if (xte < segBestXte) {
                         segBestXte = xte;
+                        segBestBeyond = k == 0 && line < 0.0 ? -line * segLen : k == cnt - 2 && line > 1.0 ? (line - 1.0) * segLen : 0.0;
+                        double beside = segBestBeyond > 0.0 ? Math.sqrt(Math.max(0.0, xte * xte - segBestBeyond * segBestBeyond)) : xte;
+                        segBestRight = ax * vy - ay * vx <= 0.0 ? beside : -beside;
                         bestSegIdx = k;
                         bestSegT = t;
                         bestArcFromStart = arcBefore + t * segLen;
@@ -603,19 +638,139 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                     double hDiff = pose.hasBearing() ? VehiclePose.angularDiffDeg(pose.bearingDeg, hdg) : 0.0;
                     if (pose.hasBearing() && hDiff > maxHeadingDiffDeg) continue;
                     double score = segBestXte + hDiff * 0.4;
-                    offerHit(hits, maxCount, new SnapHit(score, segBestXte,
+                    offerHit(hits, maxCount, new SnapHit(score, segBestXte, rev ? -segBestRight : segBestRight, segBestBeyond,
                             rev ? bestArcFromStart : Math.max(0.0, totalArc - bestArcFromStart),
                             (float) hdg, dp, si, rev));
                 }
             }
         }
-        List<EdgeMatch> out = new ArrayList<EdgeMatch>(hits.size());
-        for (int i = 0; i < hits.size(); i++) {
-            SnapHit h = hits.get(i);
-            float conf = (float) Math.max(0.1, Math.min(1.0, 1.0 - (h.xte / Math.max(1.0, maxDistM)) * 0.6));
-            out.add(makeEdgeMatch(h.parcel, h.sub, h.rev, h.heading, h.distToEnd, h.xte, conf));
+        return hits;
+    }
+
+    private static final int MAX_NEAR_ROADS = 10;
+
+    /** A road's identity that survives its parcel leaving the cache, unlike an edge id. */
+    private static long roadKey(DecodedParcel parcel, int sub, boolean rev) {
+        return (parcel.key >>> 32) << 41 | (parcel.key & 0xffffffL) << 17 | (long) sub << 1 | (rev ? 1L : 0L);
+    }
+
+    /** The roads a pose could be on, for {@link RoadTracker}. */
+    synchronized List<RoadTracker.Road> roadsNear(VehiclePose pose, double maxDistM, double maxHeadingDiffDeg) {
+        List<RoadTracker.Road> out = new ArrayList<RoadTracker.Road>();
+        for (SnapHit h : snapHits(pose, maxDistM, maxHeadingDiffDeg, MAX_NEAR_ROADS)) {
+            out.add(new RoadTracker.Road(roadKey(h.parcel, h.sub, h.rev), match(h, maxDistM), h.parcel.lengthM[h.sub], h.right, h.beyond,
+                    RoadTracker.usualOffset(h.parcel.oneWay[h.sub] == 0, h.parcel.lanes[h.sub])));
         }
         return out;
+    }
+
+    private DecodedParcel parcelOf(long roadKey) {
+        return loadParcelByGlobalCell((int) (roadKey >>> 41), (int) (roadKey >>> 17) & 0xffffff);
+    }
+
+    /**
+     * Every road the car can reach from {@code toNodeM} before the end of a road within {@code limitM}: roadKey -> {distance to the road's
+     * start (negative for the road the car is on), cost of the exits taken, junctions passed}, cheapest way first.
+     */
+    synchronized void reach(long road, double toNodeM, double limitM, RouteStep route, RouteStep before, double passThroughM,
+            double wrongExitCost, double notStraightCost, Map<Long, double[]> out) {
+        DecodedParcel parcel = parcelOf(road);
+        int sub = (int) (road >>> 1) & 0xffff;
+        if (parcel == null || sub >= parcel.subCount) return;
+        reachFrom(parcel, sub, (road & 1L) != 0L, toNodeM - parcel.lengthM[sub], 0.0, 0, 0,
+                limitM, route, before, passThroughM, wrongExitCost, notStraightCost, out);
+    }
+
+    private void reachFrom(DecodedParcel parcel, int sub, boolean rev, double toStart, double cost, int junctions, int hop,
+            double limitM, RouteStep route, RouteStep before, double passThroughM, double wrongExitCost, double notStraightCost,
+            Map<Long, double[]> out) {
+        long key = roadKey(parcel, sub, rev);
+        double[] known = out.get(key);
+        if (known != null && (known[1] < cost || known[1] == cost && known[0] <= toStart)) return;
+        out.put(key, new double[] {toStart, cost, junctions});
+        double end = toStart + parcel.lengthM[sub];
+        if (end > limitM || hop >= MAX_WALK_HOPS || out.size() > 200) return;
+        int point = parcel.polyOff[sub] + (rev ? 0 : (parcel.polyCnt[sub] & 0xffff) - 1);
+        List<SpokeCand> spokes = collectOutgoingWithSeam(parcel, rev ? parcel.sNode[sub] : parcel.eNode[sub],
+                parcel.ptsLonU[point], parcel.ptsLatU[point], parcel.key, sub).spokes;
+        int exit = -1;
+        double other = 0.0;
+        int id = encodeEdgeId(parcel.seq, sub, rev);
+        RouteStep turn = route != null && route.source == this && route.approachEdgeId == id ? route
+                : before != null && before.source == this && before.approachEdgeId == id ? before : null;
+        if (spokes.size() > 1 && turn != null) {
+            for (int i = 0; i < spokes.size(); i++) {
+                SpokeCand c = spokes.get(i);
+                if (encodeEdgeId(c.parcel.seq, c.subIdx, c.rev) == turn.exitEdgeId) { exit = i; other = wrongExitCost; }
+            }
+        } else if (spokes.size() > 1 && end < passThroughM) {
+            SpokeCand straight = straightThrough(spokes, rev ? parcel.bwdEndBrg[sub] : parcel.fwdEndBrg[sub], parcel.roadNames[sub]);
+            if (straight != null) { exit = spokes.indexOf(straight); other = notStraightCost; }
+        }
+        for (int i = 0; i < spokes.size(); i++) {
+            SpokeCand c = spokes.get(i);
+            reachFrom(c.parcel, c.subIdx, c.rev, end, cost + (exit < 0 || exit == i ? 0.0 : other),
+                    junctions + (spokes.size() > 1 ? 1 : 0), hop + 1, limitM, route, before, passThroughM, wrongExitCost, notStraightCost, out);
+        }
+    }
+
+    /** The link id the bump and notice layers use for a road, 0 when it has none. */
+    public synchronized int recordLinkId(EdgeMatch edge) {
+        DecodedParcel parcel = parcelBySeq((edge.edgeId >>> 17) & 0x3fff);
+        int sub = (edge.edgeId >>> 1) & 0xffff;
+        return parcel == null || parcel.bothRecordIds == null || sub >= parcel.subCount ? 0 : parcel.bothRecordIds[sub];
+    }
+
+    /** Farthest a record may lie from the road its link id names. */
+    private static final double RECORD_MAX_M = 60.0;
+
+    /**
+     * The place of a stock map record (camera, bump, notice) on the road its link id names, or null when no road
+     * nearby has that id. The nearest road is a guess; the id is what the stock engine's data says.
+     * @param directed the id names one direction of travel (camera layer), else the link as a whole
+     */
+    public synchronized EdgeMatch recordEdge(int lonU, int latU, float headingDeg, int linkId, boolean directed) {
+        if (!available || linkId == 0) return null;
+        int gx = globalCellX(lonU), gy = globalCellY(latU);
+        EdgeMatch best = recordEdgeIn(loadParcelByGlobalCell(gx, gy), lonU, latU, headingDeg, linkId, directed, null);
+        if (best != null) return best;
+        DecodedParcel home = loadParcelByGlobalCell(gx, gy);
+        if (home == null || !nearParcelEdge(home, lonU, latU)) return null;
+        for (DecodedParcel next : findNeighborParcels(home, lonU, latU)) {
+            best = recordEdgeIn(next, lonU, latU, headingDeg, linkId, directed, best);
+        }
+        return best;
+    }
+
+    private EdgeMatch recordEdgeIn(DecodedParcel dp, int lonU, int latU, float headingDeg, int linkId, boolean directed,
+            EdgeMatch best) {
+        if (dp == null || dp.bothRecordIds == null) return best;
+        double cosLat = Math.max(0.1, Math.cos(Math.toRadians(latU / HAF_UNITS_PER_DEGREE)));
+        double scaleLatM = 111194.9 / HAF_UNITS_PER_DEGREE, scaleLonM = scaleLatM * cosLat;
+        for (int si = 0; si < dp.subCount; si++) {
+            boolean fwd = directed ? dp.fwdRecordIds[si] == linkId : dp.bothRecordIds[si] == linkId;
+            if (!fwd && !(directed && dp.bwdRecordIds[si] == linkId)) continue;
+            int base = dp.polyOff[si], cnt = dp.polyCnt[si] & 0xffff;
+            double nearest = RECORD_MAX_M, along = 0.0, before = 0.0, heading = 0.0;
+            boolean found = false;
+            for (int k = 0; k + 1 < cnt; k++) {
+                double ax = (dp.ptsLonU[base + k] - lonU) * scaleLonM, ay = (dp.ptsLatU[base + k] - latU) * scaleLatM;
+                double vx = (dp.ptsLonU[base + k + 1] - lonU) * scaleLonM - ax, vy = (dp.ptsLatU[base + k + 1] - latU) * scaleLatM - ay;
+                double len = Math.sqrt(vx * vx + vy * vy);
+                double t = len <= 1e-6 ? 0.0 : Math.max(0.0, Math.min(1.0, -(ax * vx + ay * vy) / (len * len)));
+                double cx = ax + t * vx, cy = ay + t * vy, d = Math.sqrt(cx * cx + cy * cy);
+                if (d < nearest) {
+                    nearest = d; along = before + t * len; found = true;
+                    heading = bearingHaf(dp.ptsLonU[base + k], dp.ptsLatU[base + k], dp.ptsLonU[base + k + 1], dp.ptsLatU[base + k + 1]);
+                }
+                before += len;
+            }
+            if (!found || best != null && best.crossTrackErrorM <= nearest) continue;
+            boolean rev = directed ? !fwd : VehiclePose.angularDiffDeg(headingDeg, (float) heading) > 90.0;
+            best = makeEdgeMatch(dp, si, rev, (float) (rev ? VehiclePose.normalize360(heading + 180.0) : heading),
+                    rev ? along : Math.max(0.0, dp.lengthM[si] - along), nearest, 1f);
+        }
+        return best;
     }
 
     /** Along-road distance before any unresolved junction. A direction cone
@@ -977,6 +1132,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             int latU,
             long ignoreParcelKey,
             int ignoreSubIdx) {
+        // Callers always ask about one end of their own road, so the road and its end name the junction.
+        int first = dp.polyOff[ignoreSubIdx];
+        boolean atStart = dp.sNode[ignoreSubIdx] == nodeId && dp.ptsLonU[first] == lonU && dp.ptsLatU[first] == latU;
+        Long key = edgeKey(dp, ignoreSubIdx) << 1 | (atStart ? 1L : 0L);
+        ParcelOutgoing kept = outgoingAt.get(key);
+        if (kept != null) return kept;
+        int loads = nextParcelSeq;
+        outgoingScans++;
         List<SpokeCand> outgoing = collectOutgoing(dp, nodeId, lonU, latU, ignoreParcelKey, ignoreSubIdx);
         if (nearParcelEdge(dp, lonU, latU)) {
             List<DecodedParcel> neighbors = findNeighborParcels(dp, lonU, latU);
@@ -987,7 +1150,13 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 }
             }
         }
-        return new ParcelOutgoing(dp, outgoing);
+        ParcelOutgoing out = new ParcelOutgoing(dp, outgoing);
+        // A parcel loaded meanwhile may have pushed out one this answer points to; ask again next time.
+        if (loads == nextParcelSeq && parcelCache.get(dp.key) == dp) {
+            if (outgoingAt.size() >= MAX_OUTGOING_KEPT) outgoingAt.clear();
+            outgoingAt.put(key, out);
+        }
+        return out;
     }
 
     private static boolean hasRotarySpoke(List<SpokeCand> outgoing) {
@@ -1452,6 +1621,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             DecodedParcel decoded = decodeSection1(
                     key, seq, sec, pMinLon, pMinLat, pMinLon + cx2, pMinLat + cy2);
             if (decoded != null) {
+                outgoingAt.clear();
+                parcelLoads++;
                 parcelCache.put(key, decoded);
                 seqToParcelKey.put(seq, key);
             }
@@ -1572,7 +1743,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         int[] ptsLatU = new int[capPts];
         int[][][] fwdLaneAngles = new int[capSubs][][];
         int[][][] bwdLaneAngles = new int[capSubs][][];
-        int[] linkIds = new int[capSubs];
+        int[] linkIds = new int[capSubs], fwdRecordIds = new int[capSubs], bwdRecordIds = new int[capSubs], bothRecordIds = new int[capSubs];
         int[][] fwdGuides = new int[capSubs][];
         int[][] bwdGuides = new int[capSubs][];
         String[][] fwdSigns = new String[capSubs][];
@@ -1627,6 +1798,12 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 int mlClass = ((mw4 & 2) != 0 || (mw4 & 0x100) != 0)
                         ? HWY_EXPRESSWAY
                         : HWY_LOCAL;
+
+                // The bump and notice layers number the links: the id of the first sub-link sits before the name.
+                // Checked on all 20,558 bump and school-zone records of a 1/37 sample of the 2026.07 map.
+                int idOff = (mw4 & 1) == 0 ? 10 : ((mw5 & 1) == 0 ? 12 : 14);
+                int firstLinkId = (dispHdr & 0x80) == 0 && idOff + 4 <= (hdrHw << 1) && cur + idOff + 4 <= sec.length
+                        ? i32le(sec, cur + idOff) : 0;
 
                 int sub0 = cur + (hdrHw << 1);
                 if (subCnt > 0 && sub0 + 6 <= cur + step) {
@@ -1706,6 +1883,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                                 fwdLaneAngles = growLaneArray(fwdLaneAngles, newCap);
                                 bwdLaneAngles = growLaneArray(bwdLaneAngles, newCap);
                                 linkIds = growInt(linkIds, newCap);
+                                fwdRecordIds = growInt(fwdRecordIds, newCap);
+                                bwdRecordIds = growInt(bwdRecordIds, newCap);
+                                bothRecordIds = growInt(bothRecordIds, newCap);
                                 fwdGuides = java.util.Arrays.copyOf(fwdGuides, newCap);
                                 bwdGuides = java.util.Arrays.copyOf(bwdGuides, newCap);
                                 fwdSigns = java.util.Arrays.copyOf(fwdSigns, newCap);
@@ -1737,6 +1917,12 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                             polyOff[idx] = pBase;
                             polyCnt[idx] = (short) npts;
                             linkIds[idx] = (bi << 21) | (mi << 9) | si;
+                            // hafp_v4 CSubLinkUnit::GetTraid(1, dir): the second of the per-direction id pairs.
+                            if (extCnt == 1 && trafficCpCount >= 2) {
+                                fwdRecordIds[idx] = i32le(sec, sp + 14);
+                                bwdRecordIds[idx] = i32le(sec, sp + 18);
+                            }
+                            bothRecordIds[idx] = firstLinkId == 0 ? 0 : firstLinkId + si;
 
                             lengthM[idx] = arcLengthMeters(ptsLonU, ptsLatU, pBase, npts);
                             fwdStartBrg[idx] = chordBearingStart(ptsLonU, ptsLatU, pBase, npts);
@@ -1788,6 +1974,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 fwdStartBrg, fwdEndBrg, bwdStartBrg, bwdEndBrg,
                 polyOff, polyCnt, ptsLonU, ptsLatU, fwdLaneAngles, bwdLaneAngles, nodeAdj);
         decoded.linkIds = linkIds;
+        decoded.fwdRecordIds = fwdRecordIds;
+        decoded.bwdRecordIds = bwdRecordIds;
+        decoded.bothRecordIds = bothRecordIds;
         decoded.fwdGuides = fwdGuides;
         decoded.bwdGuides = bwdGuides;
         decoded.fwdSigns = fwdSigns;

@@ -187,6 +187,9 @@ JNIEXPORT jboolean JNICALL Java_kr_gen5w_portable_DisplayNative_input(
 JNIEXPORT jint JNICALL Java_kr_gen5w_portable_DisplayNative_poll(JNIEnv *env,jclass type) {
     (void)env;(void)type;return active?dp_display_poll():0;
 }
+JNIEXPORT jint JNICALL Java_kr_gen5w_portable_DisplayNative_screenTeardowns(JNIEnv *env,jclass type) {
+    (void)env;(void)type;return active?dp_display_screen_teardowns():-1;
+}
 JNIEXPORT jboolean JNICALL Java_kr_gen5w_portable_DisplayNative_beforeDelete(JNIEnv *env,jclass type) {
     (void)env;(void)type;return dp_display_before_delete()?JNI_TRUE:JNI_FALSE;
 }

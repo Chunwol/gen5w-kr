@@ -231,6 +231,26 @@ public final class HudMapMatcher {
         return drawn;
     }
 
+    /**
+     * How far an exit is from the turn the phone names. A right turn may leave by a slip road before the crossing: it
+     * starts at 15 degrees and bends into the cross street (car log 2026-12-24 17:03:39, node 55: the crossing 60 m
+     * on was drawn instead). Such a short exit counts by the direction it ends in.
+     */
+    private static double turnAngle(RoadGraphSource active, RoadGraphSource.NodeSpokes node, int i, int rel, int expected) {
+        double angle = VehiclePose.angularDiffDeg(rel, expected);
+        if (angle <= 45.0 || Math.abs(expected) < 60 || Math.abs(expected) > 120
+                || rel * (expected > 0 ? 1 : -1) < SLIP_MIN_DEG) return angle;
+        RoadGraphSource.EdgeMatch exit = active.edgeStart(node.outgoingEdgeIds[i]);
+        RoadGraphSource.EdgeMatch back = active.edgeStart(node.outgoingEdgeIds[i] ^ 1);
+        // The same link driven the other way; the compact pack does not number its edges in pairs.
+        if (exit == null || back == null || exit.distanceToNodeToM > SLIP_MAX_M
+                || Math.abs(exit.distanceToNodeToM - back.distanceToNodeToM) > 0.5) return angle;
+        double end = VehiclePose.angularDiffDeg(back.headingDeg + 180.0f - node.incomingHeadingDeg, expected);
+        return Math.min(angle, end);
+    }
+    private static final int SLIP_MIN_DEG = 8;
+    private static final double SLIP_MAX_M = 150.0;
+
     /** "Keep right" at a fork means the rightmost branch that still leads ahead: neither one with another such branch
      * farther right, nor a cross street beside such a branch. */
     private static boolean notTheFork(int[] rel, int i, int expected) {
@@ -321,8 +341,9 @@ public final class HudMapMatcher {
             boolean signedExit = false;
             for (int i = 0; i < rel.length && i < node.outgoingEdgeIds.length; i++) {
                 int exit = node.outgoingEdgeIds[i];
-                double angle = VehiclePose.angularDiffDeg(rel[i], expected);
                 boolean code = guides[i] == icon;
+                double angle = code ? VehiclePose.angularDiffDeg(rel[i], expected)
+                        : turnAngle(active, node, i, rel[i], expected);
                 boolean fits = code ? angle <= 100.0 : angle <= 70.0 && directionSignCompatible(expected, rel[i])
                         && (guides[i] == ClusterIcon.NONE || ClusterIcon.guideCompatible(icon, guides[i]));
                 if (fits && err >= -SHORT_M) {

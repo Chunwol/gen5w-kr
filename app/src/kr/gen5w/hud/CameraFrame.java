@@ -47,14 +47,14 @@ public final class CameraFrame {
      * ConvertClusterWarning::SpdInfo -> CameraSafetyAlert):
      * - type 1/sub 0 (kind 1 -> 0x8d), type 20 (kind 18 -> 0x8d), type 1/sub 2 (kind 4 -> 0x89),
      *   type 1/sub 3 (kind 5 -> 0x8a/0x8d): speedInfoType 1, alert 1
-     * - type 1/sub 1: speedInfoType 1, alert 1. The static path (kind 25 -> 0x88 -> 3/2) is not what the car does:
-     *   near three type 1/sub 1 cameras the stock engine sent 1/1 in all 52 matching frames, and no stock frame in
-     *   any car log has speedInfoType 3. The 3/2 frame drew a blue sign on the HUD (user, 2026-12-16 18:34).
+     * - type 1/sub 1 (kind 25 -> 0x88 -> 3/2) is not shown: in 34 passes on the car (12/10-12/27) the stock engine
+     *   never showed one. Its 1/1 frames near some of them belonged to another camera close by, and no stock frame in
+     *   any car log has speedInfoType 3. type 1/sub 0 agreed with the stock engine in 66 of 66 passes.
      * - type 3 (kind 19 -> 0x8f): speedInfoType 5, standard alert 3
      * - type 14 (kind 21 -> 0x87): speedInfoType 7, alert 4
      * type 0 (kind 30 -> 0x93) is non-speed (limit forced 0) and remains excluded. */
     private static boolean shown(int grp, int type, int sub) {
-        return grp == 0 && ((type == 1 && sub >= 0 && sub <= 3) || type == 20 || type == 3 || type == 14);
+        return grp == 0 && ((type == 1 && sub >= 0 && sub <= 3 && sub != 1) || type == 20 || type == 3 || type == 14);
     }
 
     /** Smallest search range ahead: section starts and ends are tracked from here even with a short alert distance. */

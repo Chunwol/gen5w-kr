@@ -43,7 +43,8 @@ int dp_native_prepare(DPNativePrepared *out,const uint32_t targets[DP_HOOK_COUNT
     p.send_command=(uint32_t)(uintptr_t)dp_module_symbol(p.modules+1,"AirPlayReceiverSessionSendCommand");
     p.touch=(uint32_t)(uintptr_t)dp_module_symbol(p.modules+5,
         "_Z36TccCarPlayNativeMethod_OnTouchScreenP7_JNIEnvP8_jobjectffh");
-    if (!p.send_command || !p.touch ||
+    p.socket_read=(uint32_t)(uintptr_t)dp_module_symbol(p.modules+6,"NetSocket_ReadInternal");
+    if (!p.send_command || !p.touch || !p.socket_read ||
         (uintptr_t)dp_module_symbol(p.modules+3,"_ZN10RendererIf10SkipRenderEP30TCC_PLATFORM_PRIVATE_PMEM_INFO")!=
             p.modules[3].base+0x703d ||
         (uintptr_t)dp_module_symbol(p.modules+3,"_ZN10RendererIf9SetConfigE16RENDER_INDEXTYPEPv")!=
@@ -68,7 +69,7 @@ int dp_native_prepare(DPNativePrepared *out,const uint32_t targets[DP_HOOK_COUNT
         !dp_memory_range((uintptr_t)p.trampolines,p.trampoline_size,5) ||
         dp_memory_range((uintptr_t)p.trampolines,p.trampoline_size,2)) {last_native_reason=113;goto done;}
     for (unsigned n=0;n<DP_HOOK_COUNT;n++) {
-        unsigned module=n<2?0:(n<4 || n==8 || n==12?1:3);
+        unsigned module=n<2?0:(n<4 || n==DP_SETUP_ENTRY || n>=DP_TEARDOWN_ENTRY?1:3);
         DPWrite *w=plan.writes+n;
         if (!dp_module_address(p.modules+module,w->address-p.modules[module].base,
                                 w->size,w->code?5:1)) {last_native_reason=114;goto done;}

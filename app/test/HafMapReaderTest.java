@@ -11,6 +11,7 @@ import kr.gen5w.hud.StockTurn;
 import kr.gen5w.map.HafMapReader;
 import kr.gen5w.map.HudMapMatcher;
 import kr.gen5w.map.RoadGraphSource;
+import kr.gen5w.map.RoadTracker;
 import kr.gen5w.map.VehiclePose;
 
 public class HafMapReaderTest {
@@ -128,7 +129,16 @@ public class HafMapReaderTest {
                 {201, 203, 1, 1, 2400, 1500, 2531, 1530},
         });
 
-        byte[][] extras = new byte[][]{mRotIn, mRotRing, mRotEx1, mRotEx2, mRotEx3, mDiag};
+        // A road north (x=2800) that dips into an underpass at node 301 while a surface lane runs 12 m to its right:
+        // one x is 2.95 m, one y 7.4 m.
+        byte[] mUnder = withLinkId(0x800400, buildMultiLink(-1, new int[][]{
+                {300, 301, 0, 1, 2800, 500, 2800, 600},
+                {301, 302, 0, 1, 2800, 600, 2800, 1000, 1 << 9}})); // ATTR_UNDERPASS
+        byte[] mSurface = withLinkId(0x800218, buildMultiLink(-1, new int[][]{
+                {301, 303, 1, 1, 2800, 600, 2804, 604},
+                {303, 304, 1, 1, 2804, 604, 2804, 1000}}));
+
+        byte[][] extras = new byte[][]{mRotIn, mRotRing, mRotEx1, mRotEx2, mRotEx3, mDiag, mUnder, mSurface};
         int extrasLen = 0;
         for (byte[] ex : extras) extrasLen += ex.length;
 
@@ -232,6 +242,74 @@ public class HafMapReaderTest {
             ptsCursor += 12;
         }
         return b.array();
+    }
+
+    /** The id the bump and notice layers use for the first sub-link. */
+    private static byte[] withLinkId(int id, byte[] multiLink) {
+        ByteBuffer.wrap(multiLink).order(ByteOrder.LITTLE_ENDIAN).putInt(10, id);
+        return multiLink;
+    }
+
+    private static final double X0 = 126.90 + 2800 * 12 / 360000.0, Y0 = 37.40, Y_PER_M = 1.0 / 111194.9;
+
+    /** A fix {@code north} metres after the fork of the underpass and {@code right} metres right of its map line. */
+    private static VehiclePose underPose(double north, double right, long ms) {
+        double lat = Y0 + 600 * 24 / 360000.0 + north * Y_PER_M;
+        return new VehiclePose(lat, X0 + right * Y_PER_M / Math.cos(Math.toRadians(lat)), 0f, 20f, 5f, ms);
+    }
+
+    /** Car 2026-12-27 10:49: the underpass was driven beside its surface lane, whose speed bump was then shown. */
+    private static void roadTracking(HafMapReader r) {
+        int bumpLon = (int) HafMapReader.toHafUnit(X0) + 3, bumpLat = (int) HafMapReader.toHafUnit(underPose(300, 0, 0).latDeg);
+        RoadGraphSource.EdgeMatch bump = r.recordEdge(bumpLon, bumpLat, 0f, 0x800219, false);
+        check(bump != null && r.recordLinkId(bump) == 0x800219 && bump.crossTrackErrorM > 8,
+                "a record belongs to the road its id names, not to the nearest one");
+        check(r.recordEdge(bumpLon, bumpLat, 0f, 0x123456, false) == null, "unknown link id");
+        // Every camera ahead walks the same road: its junctions are scanned once, not once per camera.
+        RoadGraphSource.EdgeMatch from = r.snap(underPose(-200, 0, 0), 20, 30), to = r.snap(underPose(300, 0, 0), 20, 30);
+        RoadGraphSource.RouteStep step = new RoadGraphSource.RouteStep(r, from, from.edgeId, to.edgeId);
+        double once = r.distanceOnApproach(from, to, 830, step);
+        int scans = r.outgoingScans;
+        for (int i = 0; i < 30; i++) check(r.distanceOnApproach(from, to, 830, step) == once, "same distance again");
+        check(once > 400 && r.outgoingScans == scans, "junction scans are reused, extra=" + (r.outgoingScans - scans));
+        check(r.recordEdge(bumpLon, bumpLat, 0f, 0, false) == null, "record without a link id");
+
+        RoadGraphSource.EdgeMatch approach = r.snap(underPose(-200, 0, 0), 20, 30), under = r.snap(underPose(300, 0, 0), 20, 30);
+        check(r.recordLinkId(approach) == 0x800400 && r.recordLinkId(under) == 0x800401
+                && (under.linkAttrs & RoadGraphSource.ATTR_UNDERPASS) != 0, "underpass fixture");
+        check(r.recordLinkId(r.snap(underPose(300, 11, 0), 20, 30)) == 0x800219, "the surface lane is the nearest road");
+        RoadGraphSource.RouteStep intoUnder = new RoadGraphSource.RouteStep(r, approach, approach.edgeId, under.edgeId);
+        VehiclePose turning = underPose(15, 6, 0);
+        RoadGraphSource.EdgeMatch lane = r.snap(new VehiclePose(turning.latDeg, turning.lonDeg, 22f, 20f, 5f, 0), 20, 30);
+        check(r.recordLinkId(lane) == 0x800218, "slip into the surface lane");
+
+        RoadTracker t = new RoadTracker();
+        long ms = 1000;
+        RoadTracker.Fix f = null;
+        for (int m = -200; m < 0; m += 20, ms += 1000) f = t.update(r, underPose(m, 6, ms), ms, intoUnder, 0);
+        check(f.road.edgeId == approach.edgeId && f.sure > 0.9, "approach road sure=" + f.sure);
+        // The phone names its next turn from here on: the turn just taken is remembered.
+        for (int m = 0; m <= 400; m += 20, ms += 1000) {
+            f = t.update(r, underPose(m, 9, ms), ms, null, 0);
+            if (m >= 60) check(r.recordLinkId(f.road) == 0x800401 && f.sure > 0.8, "in the underpass at " + m + " sure=" + f.sure);
+        }
+        ms += 90000;
+        f = t.update(r, underPose(405, 9, ms), ms, null, 0);
+        check(r.recordLinkId(f.road) == 0x800401 && f.sure > 0.8, "still there after a long red light");
+        ms += 90000;
+        f = t.update(r, underPose(600, 11, ms), ms, null, 0);
+        check(r.recordLinkId(f.road) == 0x800219, "nothing is remembered across a long gap");
+
+        // Without the phone nothing says which of the two it is: between them no road is sure.
+        t.reset();
+        for (int m = -200; m <= 200; m += 20, ms += 1000) f = t.update(r, underPose(m, 6, ms), ms, null, 0);
+        check(f.sure < 0.8, "undecided between the underpass and the lane, sure=" + f.sure);
+        // The phone's surface turn holds as well.
+        t.reset();
+        RoadGraphSource.RouteStep ontoLane = new RoadGraphSource.RouteStep(r, approach, approach.edgeId, lane.edgeId);
+        for (int m = -200; m <= 200; m += 20, ms += 1000) f = t.update(r, underPose(m, m < 0 ? 2 : 6, ms), ms, m < 0 ? ontoLane : null, 0);
+        check(r.recordLinkId(f.road) == 0x800219 && f.sure > 0.8, "on the surface lane, sure=" + f.sure);
+        check(t.update(r, null, ms, null, 0) == null && t.update(r, underPose(5000, 0, ms), ms, null, 0) == null, "no fix, no road");
     }
 
     private static byte[] compressParcel(byte[] sec) {
@@ -391,6 +469,8 @@ public class HafMapReaderTest {
             writeMultiVolFixture(okDir, true);
             HafMapReader haf = HafMapReader.probeReadOnly(okDir);
             check(haf.isAvailable(), "synthetic HAF v4 multi-vol available: " + haf.getProbeSummary());
+
+            roadTracking(haf);
 
             // Volume 0 (uncompressed parcel at [126.90..127.00, 37.40..37.60]):
             // Center intersection is at x=1500/3000 -> lon = 126.95, y=1500/3000 -> lat = 37.50

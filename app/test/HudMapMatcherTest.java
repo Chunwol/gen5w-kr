@@ -22,6 +22,8 @@ public class HudMapMatcherTest {
         final java.util.Set<Integer> rightCode = new java.util.HashSet<Integer>();
         final java.util.Map<Integer, String> signs = new java.util.HashMap<Integer, String>();
         /** Exits listed in one guide record. */
+        /** Heading and length of a link where the test needs them. */
+        final java.util.Map<Integer, float[]> links = new java.util.HashMap<Integer, float[]>();
         final java.util.Set<Integer> together = new java.util.HashSet<Integer>();
 
         Roads hit(int edge, String name, double xte) {
@@ -41,6 +43,7 @@ public class HudMapMatcherTest {
         public String signNames(int a, int e) { return signs.containsKey(e) ? signs.get(e) : ""; }
         public boolean sameGuide(int a, int x, int y) { return together.contains(x) && together.contains(y); }
         public EdgeMatch edgeStart(int e) {
+            if (links.containsKey(e)) return new EdgeMatch(e, 1, 2, "", links.get(e)[0], links.get(e)[1], 0.0, 1, null, HWY_ARTERIAL, 1f);
             return names.containsKey(e) ? new EdgeMatch(e, 1, 2, names.get(e), 0f, 10.0, 0.0, 2, null, HWY_ARTERIAL, 1f) : null;
         }
         public EdgeMatch snap(VehiclePose p, double maxD, double maxH) { return hits.get(0); }
@@ -227,6 +230,21 @@ public class HudMapMatcherTest {
         check(!x.confident || x.routeStep.exitEdgeId == 70, "an unknown name does not pick the sign: " + x.diagnostic);
     }
 
+    /** Car log 2026-12-24 17:03: a right turn by a 15-degree slip road, not the crossing 60 m further on. */
+    private static void slipRoad() {
+        VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
+        for (int bend : new int[]{88, 20}) {
+            Roads r = new Roads().hit(1, "Main", 2)
+                    .node(1, 55, 200.0, false, 70, 15, "", 72, 0, "Main")
+                    .node(72, 38, 60.0, false, 74, 90, "Cross", 76, 0, "Main", 78, -90, "Cross");
+            r.links.put(70, new float[]{15f, 60f});
+            r.links.put(71, new float[]{180f + bend, 60f});
+            HudMapMatcher.MatchResult x = new HudMapMatcher(r).match(pose, turn(2, "우회전", -1), 0x43, 200L, 1000L);
+            boolean slip = x.confident && x.routeStep != null && x.routeStep.exitEdgeId == 70;
+            check(slip == (bend == 88), "a gentle exit that ends " + bend + " degrees round: " + x.diagnostic);
+        }
+    }
+
     /** Straight on at 550 m is not the side street 443 m ahead (node 1562, drives of 12-10, 12-14 and 12-23). */
     private static void straightFarOff() {
         VehiclePose pose = new VehiclePose(37.5, 127.0, 0f, 10f, 5f, 1000L);
@@ -282,6 +300,7 @@ public class HudMapMatcherTest {
         refusedTurns();
         signNames();
         signedExitBesideStreet();
+        slipRoad();
         straightFarOff();
         thirdManeuver();
         gapFromLastTurn();

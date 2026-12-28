@@ -65,6 +65,15 @@ public final class RearCameraHoldTest {
         check("held while stopped just past", stop.apply(null, at(3, 90f), 5000L) != null);
         check("time guard releases", stop.apply(null, at(3, 90f), 5000L + RearCameraHold.MAX_HOLD_MS + 1) == null);
 
+        // Car 2026-12-27 10:43: stopped just past the pole, the warning stayed for 95 s of red light.
+        RearCameraHold light = new RearCameraHold();
+        check("a camera ahead is not released by a stop", !light.standing());
+        light.apply(ahead(rear, 10), at(-10, 90f), 0L);
+        check("armed but still ahead", !light.standing());
+        light.apply(null, at(5, 90f), 1000L);
+        check("a stop past the pole ends the hold", light.standing() && !light.holding());
+        check("and it does not come back", light.apply(null, at(8, 90f), 2000L) == null);
+
         if (failures != 0) { System.out.println(failures + " failures"); System.exit(1); }
     }
 }

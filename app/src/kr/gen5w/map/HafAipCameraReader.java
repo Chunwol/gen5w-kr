@@ -45,14 +45,20 @@ public final class HafAipCameraReader implements Closeable {
          * (0x325eb78) to stAlertData+0x89; the engine log prints that field as IsRearRecognition.
          */
         public final boolean rear;
+        /** Id of the road the record belongs to (record tail), 0 when absent; see HafMapReader.recordEdge. */
+        public final int linkId;
 
         Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id) {
             this(lonU, latU, headingDeg, speedKmh, type, sub, grp, id, false);
         }
 
         public Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id, boolean rear) {
+            this(lonU, latU, headingDeg, speedKmh, type, sub, grp, id, rear, 0);
+        }
+
+        Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id, boolean rear, int linkId) {
             this.lonU = lonU; this.latU = latU; this.headingDeg = headingDeg; this.speedKmh = speedKmh;
-            this.type = type; this.sub = sub; this.grp = grp; this.id = id; this.rear = rear;
+            this.type = type; this.sub = sub; this.grp = grp; this.id = id; this.rear = rear; this.linkId = linkId;
         }
 
         public boolean isSectionStart() { return grp == 0 && type == 1 && sub == 2; }
@@ -228,8 +234,14 @@ public final class HafAipCameraReader implements Closeable {
      *        RoadGraphSource.EdgeMatch, double, RoadGraphSource.RouteStep, double)} */
     public synchronized Ahead nearestOnApproach(VehiclePose pose, double rangeM, HafMapReader roads,
             AheadFilter filter, RoadGraphSource.RouteStep route, double passThroughM) {
+        return nearestOnApproach(pose, rangeM, roads, filter, route, passThroughM, null);
+    }
+
+    /** @param here the road the car is on ({@link RoadTracker}), or null for the nearest one */
+    public synchronized Ahead nearestOnApproach(VehiclePose pose, double rangeM, HafMapReader roads,
+            AheadFilter filter, RoadGraphSource.RouteStep route, double passThroughM, RoadGraphSource.EdgeMatch here) {
         if (roads == null || !roads.isAvailable() || pose == null || !pose.hasBearing()) return null;
-        RoadGraphSource.EdgeMatch start = route != null && route.source == roads
+        RoadGraphSource.EdgeMatch start = here != null ? here : route != null && route.source == roads
                 ? route.start : roads.snap(pose, 20.0, 30.0);
         if (start == null || start.confidence < 0.5f) return null;
         Ahead best = null;
@@ -238,9 +250,10 @@ public final class HafAipCameraReader implements Closeable {
             if (!c.isReportable()) continue;
             // NaN distance = record-kind check only; dense layers skip the snap for unwanted kinds.
             if (filter != null && !filter.accepts(c, Double.NaN)) continue;
-            VehiclePose cameraPose = new VehiclePose(c.latU / 360000.0, c.lonU / 360000.0,
-                    (float)c.headingDeg, Float.NaN, Float.NaN, pose.elapsedMs);
-            RoadGraphSource.EdgeMatch target = roads.snap(cameraPose, 20.0, 30.0);
+            // The record names its road. Only the camera layer (rearFlag files) names the direction as well.
+            RoadGraphSource.EdgeMatch target = roads.recordEdge(c.lonU, c.latU, c.headingDeg, c.linkId, rearFlag);
+            if (target == null) target = roads.snap(new VehiclePose(c.latU / 360000.0, c.lonU / 360000.0,
+                    (float)c.headingDeg, Float.NaN, Float.NaN, pose.elapsedMs), 20.0, 30.0);
             if (target == null || target.confidence < 0.5f) continue;
             double distance = roads.distanceOnApproach(start, target, rangeM, route, passThroughM);
             if (Double.isNaN(distance) && passThroughM > 0) {
@@ -260,6 +273,25 @@ public final class HafAipCameraReader implements Closeable {
         Forked f = forked == null ? null : sameOnEveryBranch(forked);
         if (f != null && (best == null || f.distM < best.distM)) best = new Ahead(f.camera, f.distM, f.offsetDeg);
         return best;
+    }
+
+    /**
+     * The nearest record ahead when the roads the car could be on agree about it: those with such a record at about
+     * this distance hold at least {@code minShare}. For warnings that must rather stay silent than be wrong (bumps,
+     * school zones), beside an underpass where the car could be on either road.
+     */
+    public synchronized Ahead nearestAgreed(VehiclePose pose, double rangeM, HafMapReader roads, AheadFilter filter,
+            RoadGraphSource.RouteStep route, double passThroughM, RoadTracker.Fix fix, double minShare) {
+        if (fix == null) return null;
+        Ahead best = nearestOnApproach(pose, rangeM, roads, filter, route, passThroughM, fix.road);
+        if (best == null) return null;
+        double agree = fix.shares[0], left = 1.0 - agree;
+        for (int i = 1; i < fix.roads.length && agree < minShare && agree + left >= minShare; i++) {
+            Ahead other = nearestOnApproach(pose, rangeM + FORK_SAME_WARNING_M, roads, filter, route, passThroughM, fix.roads[i]);
+            if (other != null && Math.abs(other.distM - best.distM) <= FORK_SAME_WARNING_M) agree += fix.shares[i];
+            left -= fix.shares[i];
+        }
+        return agree >= minShare ? best : null;
     }
 
     /** Along-road distance (m) within which the cameras of the branches of one fork count as the same warning. */
@@ -384,12 +416,16 @@ public final class HafAipCameraReader implements Closeable {
             int x = u16(d, p), y = u16(d, p + 2), w = u16(d, p + 4);
             int id = i32(d, p + 6);
             p += 10;
-            int val = 0;
+            int val = 0, linkId = 0;
             if ((b1 & 0x08) == 0) { if (p + 2 > d.length) return NONE; val = u16(d, p); p += 2; }
             if ((b1 & 0x40) == 0) p += 6;
-            if ((b1 & 0x20) == 0) p += wideTail ? 8 : 4;
+            if ((b1 & 0x20) == 0) {
+                if (p + 4 > d.length) return NONE;
+                linkId = i32(d, p);
+                p += wideTail ? 8 : 4;
+            }
             if (p > d.length) return NONE;
-            out.add(new Camera(oLon + x, oLat + y, w & 0x1ff, val & 0x1ff, type, sub, grp, id, rearFlag && (b1 & 0x02) != 0));
+            out.add(new Camera(oLon + x, oLat + y, w & 0x1ff, val & 0x1ff, type, sub, grp, id, rearFlag && (b1 & 0x02) != 0, linkId));
         }
         return out.toArray(new Camera[out.size()]);
     }

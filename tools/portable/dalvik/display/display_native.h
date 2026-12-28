@@ -22,6 +22,8 @@ int dp_display_input(uint64_t generation,uint64_t serial,float x,float y,int pre
 /* Call on dedicated managed command thread, serialized with before/Delete/
  * after. Native callbacks never wait on that managed lock. */
 int dp_display_poll(void);
+/* Screen streams the phone has torn down inside a live session, for the frozen-screen recovery. */
+int dp_display_screen_teardowns(void);
 int dp_display_before_delete(void);
 void dp_display_after_delete(void);
 #endif
