@@ -11,7 +11,7 @@ package kr.gen5w.map;
 public final class CameraBridge {
     public static final long MAX_MS = 4000L;
     /** A larger turn since the camera was last seen means the car left its road. */
-    static final float MAX_TURN_DEG = 30f;
+    public static final float MAX_TURN_DEG = 30f;
 
     private HafAipCameraReader.Ahead last;
     private float bearing;

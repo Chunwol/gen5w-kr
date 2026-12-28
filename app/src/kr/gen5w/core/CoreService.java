@@ -74,6 +74,23 @@ public final class CoreService extends Service {
     private static final int NOTI_LIMIT_MAX_RESEND = 53;
     private HandlerThread worker;
     private Handler io, main;
+    private HandlerThread mapWorker;
+    private Handler mapHandler;
+    private final IoDelayWatch ioDelayWatch = new IoDelayWatch(); // io thread only
+    private final MapLookHandover mapLook = new MapLookHandover(); // io thread only
+    private final ThreadLocal<Integer> nextIoTag = new ThreadLocal<Integer>();
+    private static final int IO_TAG_CP_STATUS = 1;
+    private static final int IO_TAG_CP_MANEUVER = 2;
+    private static final int IO_TAG_CP_LANES = 3;
+    private static final int IO_TAG_AA_TBT = 4;
+    private static final int IO_TAG_AA_LANE = 5;
+
+    /** Named io runnable for GUIDELATE reporting without affecting existing extracted test methods. */
+    private static abstract class IoJob implements Runnable {
+        final String name;
+        final boolean guidance;
+        IoJob(String name, boolean guidance) { this.name = name; this.guidance = guidance; }
+    }
     private volatile boolean stopping;
     private boolean switchedOff; // set once in onCreate; nothing else is initialised then
     private boolean bound;
@@ -110,11 +127,18 @@ public final class CoreService extends Service {
     private byte[] lastStockIdleLane;
     private long lastStockIdleLaneMs = -1L;
     private VehiclePoseTracker poseTracker;
+    /** Used only on io (HudMapMatcher); mapWorker has its own separate HafMapReader. */
     private volatile HafMapReader hafMapReader;
-    private volatile HafAipCameraReader cameraReader;
-    private volatile HafAdasSpeedReader roadLimitReader;
+    /** Owned exclusively by mapWorker: road graph, route matcher, camera/notice/hump/ADAS readers, tracker. */
+    private HafMapReader mapRoads;
+    private HudMapMatcher mapRouteMatcher;
+    private HafAipCameraReader cameraReader;
+    private HafAdasSpeedReader roadLimitReader;
     /** Stock notice (school zones) and hump (speed bumps) layers; same record layout as the TP cameras. */
-    private volatile HafAipCameraReader noticeReader, humpReader;
+    private HafAipCameraReader noticeReader, humpReader;
+    private final RoadTracker roadTracker = new RoadTracker(); // mapWorker thread only
+    private VehiclePose prevMapTrackPose; // mapWorker thread only
+    private int prevMapLinkId, agreedSchoolId = Integer.MIN_VALUE; // mapWorker thread only: EntryRoad
     private final ZoneWarning zoneWarning = new ZoneWarning();
     private int zoneLogged;
     private static final HafAipCameraReader.AheadFilter SCHOOL_FILTER = new HafAipCameraReader.AheadFilter() {
@@ -133,35 +157,28 @@ public final class CoreService extends Service {
     private long roadLimitLogMs = -1L;
     /** HUD display items and start distances chosen on the in-car screen (HudOptions); io thread reads. */
     private volatile HudOptions hudOpts = HudOptions.defaults();
-    /** Camera start override of the current tick (in-car option, else the stock setting; 0 = limit table). */
-    private volatile int cameraStartM = HudOptions.defaults().cameraM;
-    private final HafAipCameraReader.AheadFilter HUD_CAMERA_FILTER = new HafAipCameraReader.AheadFilter() {
-        public boolean accepts(HafAipCameraReader.Camera camera, double distanceM) {
-            return CameraFrame.of(camera.grp, camera.type, camera.sub, camera.speedKmh,
-                    Double.isNaN(distanceM) ? 0.0 : distanceM, -1, cameraStartM) != null;
-        }
-    };
     private int cameraShadowId = Integer.MIN_VALUE;
-    /** Camera shown on the last moving tick and its distance then; kept while the car stands (cameraShadow). */
+    /** Camera shown on the last moving tick and its distance then; kept while the car stands. */
     private HafAipCameraReader.Camera shownCamera;
     private double shownCameraDistM = Double.NaN;
+    private VehiclePose lastAppliedPose;
+    private long lastAppliedPoseMs = -1L;
     private final SectionSpeed sectionSpeed = new SectionSpeed();
     private long sectionTickMs = -1L;
     private boolean sectionLogged;
     private long sectionAvgLogMs = -1L;
     private long cameraShadowLogMs = -1L;
     private static final long SLOW_MAP_WORK_MS = 400L;
+    private boolean lastMapPhoneGuiding;
+    private boolean lastMapCpActive;
+    private boolean lastMapAaActive;
+    private long lastMapOutputEpoch = -1L;
+    private HudOptions lastMapHudOpts = HudOptions.defaults();
+    private boolean lastMapMatchEnabled = true;
     private final Runnable cameraShadowTick = new Runnable() {
         public void run() {
             if (stopping) return;
-            HafMapReader roads = hafMapReader;
-            int scans = roads == null ? 0 : roads.outgoingScans, loads = roads == null ? 0 : roads.parcelLoads;
-            long begin = now();
-            try { cameraShadow(); } catch (RuntimeException e) { writeDebugLog("CAMERA_SHADOW: error=" + e.getClass().getSimpleName()); }
-            // Turn guidance runs on this thread too and waits for a slow look at the map.
-            long took = now() - begin;
-            if (took >= SLOW_MAP_WORK_MS) writeDebugLog("MAPWORK: ms=" + took + (roads == null ? ""
-                    : " scans=" + (roads.outgoingScans - scans) + " loads=" + (roads.parcelLoads - loads)));
+            try { onCameraShadowTick(); } catch (RuntimeException e) { writeDebugLog("CAMERA_SHADOW: error=" + e.getClass().getSimpleName()); }
             if (!stopping && io != null) io.postDelayed(this, 1000L);
         }
     };
@@ -189,42 +206,56 @@ public final class CoreService extends Service {
             return;
         }
         syncHudPreferences();
+        lastMapHudOpts = hudOpts;
+        lastMapMatchEnabled = mapMatchEnabled;
         main = new Handler(getMainLooper());
         worker = new HandlerThread("gen5w-route"); worker.start();
-        io = new Handler(worker.getLooper());
+        io = new Handler(worker.getLooper()) {
+            @Override public boolean sendMessageAtTime(android.os.Message msg, long uptimeMillis) {
+                Integer tag = nextIoTag.get();
+                if (tag != null && msg.arg1 == 0) msg.arg1 = tag.intValue();
+                return super.sendMessageAtTime(msg, uptimeMillis);
+            }
+            @Override public void dispatchMessage(android.os.Message msg) {
+                long startMs = android.os.SystemClock.uptimeMillis();
+                Runnable cb = msg.getCallback();
+                String name = ioJobName(cb, msg.arg1);
+                if (isGuidanceIoJob(cb, msg.arg1) && msg.getWhen() > 0L) {
+                    String late = ioDelayWatch.checkGuidanceWait(msg.getWhen(), startMs);
+                    if (late != null) writeDebugLog(late);
+                }
+                try {
+                    super.dispatchMessage(msg);
+                } finally {
+                    ioDelayWatch.recordJob(name, startMs, android.os.SystemClock.uptimeMillis());
+                    syncMapLookState();
+                }
+            }
+        };
+        mapWorker = new HandlerThread("gen5w-map"); mapWorker.start();
+        mapHandler = new Handler(mapWorker.getLooper());
         scheduleStarKeyChecks();
         poseTracker = new VehiclePoseTracker(getApplicationContext(), worker.getLooper());
         try {
             ApplicationInfo navi = getPackageManager().getApplicationInfo("com.mnsoft.navi", 0);
             if ((navi.flags & ApplicationInfo.FLAG_SYSTEM) != 0) stockLaneUid = navi.uid;
         } catch (Throwable e) { Log.i(TAG, "SLN1 peer lookup unavailable"); }
-        io.post(new Runnable() {
+        io.post(new IoJob("init", false) {
             public void run() {
                 purgeLegacyDebugLogs();
                 recordWarningCapability();
                 recordHudVariant();
                 CompactMapPackReader pack = CompactMapPackReader.openDefault(
                         new java.io.File("/data/nemesis/gen5wkr/map-pack.g5m"));
-                HafMapReader haf = HafMapReader.probeDefault();
+                final HafMapReader haf = HafMapReader.probeDefault();
                 hafMapReader = haf;
                 mapMatcher = new HudMapMatcher(haf, pack);
                 mapMatchInitSummary = "MAPMATCH_INIT: haf=" + haf.getProbeSummary() + " pack=" + pack.getStatus();
                 writeDebugLog(mapMatchInitSummary);
-                HafAipCameraReader cam = HafAipCameraReader.openDefault();
-                cameraReader = cam;
-                writeDebugLog("CAMERA_INIT: tp=" + cam.getStatus());
-                HafAdasSpeedReader adas = HafAdasSpeedReader.openDefault();
-                roadLimitReader = adas;
-                writeDebugLog("ROAD_LIMIT_INIT: adas=" + adas.getStatus());
-                HafAipCameraReader nt = HafAipCameraReader.openDefault(HafAipCameraReader.NT_FILE_NAME,
-                        HafAipCameraReader.NOTICE_VERSION);
-                HafAipCameraReader hm = HafAipCameraReader.openDefault(HafAipCameraReader.HM_FILE_NAME,
-                        HafAipCameraReader.NOTICE_VERSION);
-                noticeReader = nt;
-                humpReader = hm;
-                writeDebugLog("ZONE_INIT: nt=" + nt.getStatus() + " hm=" + hm.getStatus());
-                if (cam.isAvailable() || adas.isAvailable() || nt.isAvailable() || hm.isAvailable()) {
-                    io.postDelayed(cameraShadowTick, 1000L);
+                if (!stopping && mapHandler != null) {
+                    mapHandler.post(new Runnable() {
+                        public void run() { initMapWorkerReaders(haf); }
+                    });
                 }
             }
         });
@@ -453,7 +484,7 @@ public final class CoreService extends Service {
         writeDebugLog("HUD_PREFS: far3km=" + limit3km + " mapMatch=" + mapMatchEnabled
                 + " idleLane=" + stockIdleLaneEnabled + " hafLane=" + hafLaneEnabled + " " + hudOpts.summary());
         if (io != null && !previous.format().equals(hudOpts.format())) {
-            io.post(new Runnable() { public void run() { reapplyHudOptions(); } });
+            io.post(new IoJob("prefs", false) { public void run() { reapplyHudOptions(); } });
         }
     }
 
@@ -461,7 +492,7 @@ public final class CoreService extends Service {
         if (switchedOff) return START_NOT_STICKY;
         if (intent != null && ACTION_HUD_PREFS_CHANGED.equals(intent.getAction())) {
             syncHudPreferences();
-            io.post(new Runnable() {
+            io.post(new IoJob("prefs", false) {
                 public void run() {
                     if (!refreshOwnership()) return;
                     if (session != null && session.hasPhoneRoute()) {
@@ -479,7 +510,7 @@ public final class CoreService extends Service {
         if (intent != null && (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
                 || "com.hkmc.intent.action.SYSTEM_POWERON".equals(intent.getAction()))) {
             disconnected();
-            io.post(new Runnable() { public void run() { recordHudVariant(); } });
+            io.post(new IoJob("variant", false) { public void run() { recordHudVariant(); } });
             scheduleStarKeyChecks();
             main.removeCallbacks(registerRetry); register();
         }
@@ -491,7 +522,7 @@ public final class CoreService extends Service {
     private void scheduleStarKeyChecks() {
         final long[] delays = {20000L, 90000L};
         for (final long d : delays) {
-            io.postDelayed(new Runnable() { public void run() { restoreStarKey("t+" + (d / 1000) + "s"); } }, d);
+            io.postDelayed(new IoJob("starKey", false) { public void run() { restoreStarKey("t+" + (d / 1000) + "s"); } }, d);
         }
     }
 
@@ -544,12 +575,13 @@ public final class CoreService extends Service {
         try { unregisterReceiver(mediaReceiver); } catch (Exception ignored) {}
         try { unregisterReceiver(systemReceiver); } catch (Exception ignored) {}
         if (poseTracker != null) poseTracker.stop();
-        if (hafMapReader != null) hafMapReader.close();
         if (io != null) io.removeCallbacks(cameraShadowTick);
-        if (cameraReader != null) cameraReader.close();
-        if (roadLimitReader != null) roadLimitReader.close();
-        if (noticeReader != null) noticeReader.close();
-        if (humpReader != null) humpReader.close();
+        // Close mapWorker's readers on mapWorker after any in-flight look finishes, then quit cleanly.
+        if (mapHandler != null) {
+            mapHandler.removeCallbacksAndMessages(null);
+            mapHandler.post(new Runnable() { public void run() { closeMapReaders(); } });
+        }
+        if (mapWorker != null) mapWorker.quitSafely();
         stopAaSocketServer();
         epoch.close();
         main.removeCallbacksAndMessages(null);
@@ -560,9 +592,10 @@ public final class CoreService extends Service {
         }
         if (bound) { unbindService(connection); bound = false; }
         io.removeCallbacksAndMessages(null);
-        io.post(new Runnable() { public void run() {
+        io.post(new IoJob("shutdown", false) { public void run() {
             sendCameraFrame(null, Integer.MIN_VALUE);
             shutdownOutputs();
+            closeIoReaders();
         } });
         worker.quitSafely();
         super.onDestroy();
@@ -777,33 +810,20 @@ public final class CoreService extends Service {
     private long posTunnelFixDist = -1L, posTunnelFixMs = -1L;
     private float posTunnelFixSpeed;
 
-    /**
-     * Position-based tunnel: walks the HAF road graph from the snapped car position along the phone route
-     * (confirmed maneuver step, or unmistakable straight pass-through before the phone's maneuver) and turns
-     * PE_00 on when an ATTR_TUNNEL link starts within 1 km, or the car is on one (distance 0).
-     * @param usable fresh, accurate, moving pose; false holds the last state for a bounded time
-     */
-    private void positionTunnel(VehiclePose pose, boolean usable, long t, RoadGraphSource.RouteStep route, RoadTracker.Fix on) {
-        HafMapReader roads = hafMapReader;
-        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && roads != null && roads.isAvailable();
+    /** Applies a map-thread tunnel distance on io, accounting for look latency. */
+    private void applyPositionTunnel(boolean hasRoadStats, boolean roadConfident, double rawDistM,
+            String error, boolean hasRoute, double drivenM, float speedMps, long t) {
+        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && hasRoadStats;
         if (!enabled) { setPositionTunnel(false, -1L, t, "off"); return; }
-        if (!usable) { holdPositionTunnel(t, "hold_expired"); return; }
-        double d;
-        try {
-            RoadGraphSource.EdgeMatch here = on == null ? null : on.road;
-            if (here == null || here.confidence < 0.5f) { holdPositionTunnel(t, "snap_miss"); return; }
-            d = roads.tunnelOnApproach(here, Math.min(POS_TUNNEL_START_M, hudOpts.tunnelM), route, cameraPassThroughM);
-        } catch (RuntimeException e) {
-            writeDebugLog("TUNNEL_POS: error=" + e.getClass().getSimpleName());
-            return;
-        }
-        if (Double.isNaN(d)) { setPositionTunnel(false, -1L, t, "none"); return; }
-        long meters = Math.max(0L, Math.round(d));
+        if (error != null) { writeDebugLog("TUNNEL_POS: error=" + error); return; }
+        if (!roadConfident) { holdPositionTunnel(t, "snap_miss"); return; }
+        if (Double.isNaN(rawDistM)) { setPositionTunnel(false, -1L, t, "none"); return; }
+        long meters = Math.max(0L, Math.round(rawDistM - drivenM));
         posTunnelHoldUntil = t + POS_TUNNEL_HOLD_MS;
         posTunnelFixDist = meters;
         posTunnelFixMs = t;
-        posTunnelFixSpeed = pose.speedMps;
-        setPositionTunnel(true, meters, t, route != null ? "route" : "road");
+        posTunnelFixSpeed = speedMps;
+        setPositionTunnel(true, meters, t, hasRoute ? "route" : "road");
     }
 
     /** No usable fix: keep an announced tunnel, counting the distance down at the last speed, until the hold ends. */
@@ -836,25 +856,16 @@ public final class CoreService extends Service {
     private long posTollLogged = Long.MIN_VALUE;
     static final double POS_TOLL_START_M = 1000.0;
 
-    /**
-     * Position-based toll plaza: the same confirmed walk as {@link #positionTunnel}, looking for the node whose
-     * stock guide record converts to the toll icon. Phones often announce a toll plaza only as "straight";
-     * the stock navigation lists it as its own guidance point. No hold: plazas are open sky.
-     */
-    private void positionToll(VehiclePose pose, boolean usable, long t, RoadGraphSource.RouteStep route, RoadTracker.Fix on) {
-        HafMapReader roads = hafMapReader;
-        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && hudOpts.toll && roads != null && roads.isAvailable();
-        if (!enabled || !usable) { setPositionToll(-1L, enabled ? "no_fix" : "off"); return; }
-        double d;
-        try {
-            RoadGraphSource.EdgeMatch here = on == null ? null : on.road;
-            if (here == null || here.confidence < 0.5f) { setPositionToll(-1L, "snap_miss"); return; }
-            d = roads.tollOnApproach(here, Math.min(POS_TOLL_START_M, hudOpts.tollM), route, cameraPassThroughM);
-        } catch (RuntimeException e) {
-            writeDebugLog("TOLL_POS: error=" + e.getClass().getSimpleName());
-            return;
-        }
-        setPositionToll(Double.isNaN(d) ? -1L : Math.max(0L, Math.round(d)), route != null ? "route" : "road");
+    /** Applies a map-thread toll-plaza distance on io, accounting for look latency. */
+    private void applyPositionToll(boolean hasRoadStats, boolean roadConfident, double rawDistM,
+            String error, boolean hasRoute, double drivenM) {
+        boolean enabled = lastPhoneGuidingSent && mapMatchEnabled && hudOpts.toll && hasRoadStats;
+        if (!enabled) { setPositionToll(-1L, "off"); return; }
+        if (error != null) { writeDebugLog("TOLL_POS: error=" + error); return; }
+        if (!roadConfident) { setPositionToll(-1L, "snap_miss"); return; }
+        if (Double.isNaN(rawDistM)) { setPositionToll(-1L, "none"); return; }
+        double adjusted = rawDistM - drivenM;
+        setPositionToll(adjusted >= 0.0 ? Math.max(0L, Math.round(adjusted)) : -1L, hasRoute ? "route" : "road");
     }
 
     private void setPositionToll(long meters, String why) {
@@ -874,6 +885,7 @@ public final class CoreService extends Service {
 
     /** io thread: the in-car HUD options changed; rewrite what is on the HUD now instead of waiting for the next update. */
     private void reapplyHudOptions() {
+        syncMapLookState();
         applyTunnelPe00();
         if (session != null && session.hasPhoneRoute()) session.rerender();
         else if (isAaGuidanceActive()) { aaRoute.invalidateOutput(); writeAaRoute(); }
@@ -1166,7 +1178,7 @@ public final class CoreService extends Service {
             if (!stopping && type > 0 && type <= 5) {
                 long ticket = epoch.open(type);
                 kr.gen5w.diag.DebugTrace.event("route.connected", type, ticket);
-                io.post(new Runnable() { public void run() { routeSourceCode = 0; resetAaState(); } });
+                io.post(new IoJob("connected", false) { public void run() { routeSourceCode = 0; resetAaState(); } });
                 queueGuidanceRequest(type == 5 ? 0L : GuidanceRequest.INITIAL_SETTLE_MS);
             }
         }
@@ -1196,7 +1208,11 @@ public final class CoreService extends Service {
                 Log.w("Gen5wNavi", "NOTIFY_DROP: what=" + what + " convert=" + e.getClass().getSimpleName());
                 clear(ticket); return;
             }
-            deliverCarPlayFields(ticket, what, fields);
+            int tag = what == GuidanceParser.STATUS ? IO_TAG_CP_STATUS
+                    : what == GuidanceParser.MANEUVER ? IO_TAG_CP_MANEUVER : IO_TAG_CP_LANES;
+            nextIoTag.set(Integer.valueOf(tag));
+            try { deliverCarPlayFields(ticket, what, fields); }
+            finally { nextIoTag.remove(); }
         }
     };
     /** Raw remaining-time, ETA and distance values for the USB drive log (events 33 and 35). */
@@ -1285,7 +1301,7 @@ public final class CoreService extends Service {
             }
         }
         private void clear(final long ticket) {
-            if (!stopping) io.post(new Runnable() {
+            if (!stopping) io.post(new IoJob("clear", false) {
                 public void run() {
                     if (epoch.isCurrent(ticket)) {
                         refreshOwnership();
@@ -1322,7 +1338,7 @@ public final class CoreService extends Service {
     private void finishDisconnect(final long closed) {
         main.removeCallbacks(routeRetry);
         guidanceRequest.reset();
-        io.post(new Runnable() {
+        io.post(new IoJob("disconnect", false) {
             public void run() {
                 if (outputEpoch <= closed) {
                     refreshOwnership();
@@ -1393,7 +1409,7 @@ public final class CoreService extends Service {
         final String safeTitle = sanitizeText(track, 32);
         if (safeTitle.isEmpty()) return;
         final String safeArtist = sanitizeText(artist, 32);
-        io.post(new Runnable() {
+        io.post(new IoJob("mediaOsd", false) {
             public void run() {
                 if (!refreshOwnership()) return;
                 try {
@@ -1455,7 +1471,9 @@ public final class CoreService extends Service {
             if (intent == null) return;
             String action = intent.getAction();
             if (AaRouteCache.endsGuidance(action)) {
-                renderAaTbt(0, 0, -1, null);
+                nextIoTag.set(Integer.valueOf(IO_TAG_AA_TBT));
+                try { renderAaTbt(0, 0, -1, null); }
+                finally { nextIoTag.remove(); }
             }
         }
     };
@@ -1476,7 +1494,7 @@ public final class CoreService extends Service {
 
     /** Encodes on the io thread so the masks use the maneuver icon of the queued turn updates, not a stale cached one. */
     private void renderAaLaneSimple(final int laneCount, final int[] dirs, final boolean[] rec) {
-        io.post(new Runnable() {
+        io.post(new IoJob("aaLane", true) {
             public void run() {
                 renderAaLaneNow(LaneFrame.encodeSimple(laneCount, dirs, rec, aaRoute.icon()));
             }
@@ -1834,140 +1852,612 @@ public final class CoreService extends Service {
 
     private long now() { return android.os.SystemClock.elapsedRealtime(); }
 
-    /**
-     * Safety-camera output. The nearest camera ahead (stock TP layer) is turned into the stock trap-frame
-     * values by {@link CameraFrame} and sent to the wrapped com.mnsoft.navi, whose trap-frame hook writes
-     * them into the phone-owned trap frame (speed limit, camera type, overspeed). It also logs the nearest camera
-     * (CAMERA_SHADOW) about once a second so the output can be compared with the stock warning on the car.
-     * Unresolved road branches end the confirmed approach. A clear is sent when
-     * no supported camera is on it. No coordinates are stored or sent.
-     */
-    /** Phone distance to its next maneuver minus a margin, set by {@link #cameraRouteStep}; 0 = unknown. */
-    private double cameraPassThroughM;
-    /** Junctions this much before the phone's maneuver point are never taken for it (GPS and phone distance error). */
-    private static final double PASS_THROUGH_MARGIN_M = 60.0;
-
-    private RoadGraphSource.RouteStep cameraRouteStep(VehiclePose pose, long t) {
-        cameraPassThroughM = 0.0;
-        if (!mapMatchEnabled || mapMatcher == null) return null;
-        Maneuver maneuver;
-        long distance, updated;
-        int icon;
-        if (session != null && session.hasPhoneRoute()) {
-            maneuver = session.cameraManeuver();
-            distance = session.cameraDistance();
-            updated = session.cameraDistanceUpdatedAt();
-            icon = ClusterIcon.of(maneuver);
-        } else if (isAaGuidanceActive()) {
-            maneuver = aaRoute.maneuver();
-            distance = aaRoute.distance();
-            updated = aaRoute.distanceUpdatedAt();
-            icon = aaRoute.icon();
-        } else return null;
-        if (maneuver == null || distance < 0 || updated < 0 || t < updated || t - updated > 5000L) return null;
-        // The pose is current, while the phone's distance may be a few seconds
-        // old. Do not match a junction already driven past to the old distance.
-        long remaining = Math.max(0L, distance - Math.round(pose.speedMps * (t - updated) / 1000.0));
-        cameraPassThroughM = Math.max(0.0, remaining - PASS_THROUGH_MARGIN_M);
-        try {
-            HudMapMatcher.MatchResult route = mapMatcher.match(pose, maneuver, icon, remaining, t);
-            return route.confident ? route.routeStep : null;
-        } catch (RuntimeException e) {
-            writeDebugLog("CAMERA_ROUTE: reject=" + e.getClass().getSimpleName());
-            return null;
+    private String ioJobName(Runnable cb, int tag) {
+        if (cb instanceof IoJob) return ((IoJob) cb).name;
+        if (cb == outputRetry) return "outputRetry";
+        if (cb == cameraShadowTick) return "cameraTick";
+        if (cb == restoreNaviRunnable) return "restoreNavi";
+        switch (tag) {
+            case IO_TAG_CP_STATUS: return "cpStatus";
+            case IO_TAG_CP_MANEUVER: return "cpManeuver";
+            case IO_TAG_CP_LANES: return "cpLanes";
+            case IO_TAG_AA_TBT: return "aaTbt";
+            case IO_TAG_AA_LANE: return "aaLane";
+            default: return "io";
         }
     }
 
-    private void cameraShadow() {
-        HafAipCameraReader cam = cameraReader;
-        if (poseTracker == null) return;
-        if (cam != null && !cam.isAvailable()) cam = null;
-        VehiclePose pose = poseTracker.latestPose();
-        long t = now();
-        boolean fresh = pose != null && t >= pose.elapsedMs && t - pose.elapsedMs <= 3000L
+    private boolean isGuidanceIoJob(Runnable cb, int tag) {
+        if (cb instanceof IoJob) return ((IoJob) cb).guidance;
+        return tag == IO_TAG_CP_STATUS || tag == IO_TAG_CP_MANEUVER || tag == IO_TAG_CP_LANES
+                || tag == IO_TAG_AA_TBT || tag == IO_TAG_AA_LANE;
+    }
+
+    /** mapWorker thread: opens its own readers (and separate HafMapReader sharing the decoded parcel store). */
+    private void initMapWorkerReaders(HafMapReader baseHaf) {
+        if (stopping) return;
+        HafMapReader roads = baseHaf != null && baseHaf.isAvailable()
+                ? baseHaf.openSeparate() : null;
+        if (roads != null && roads.isAvailable()) {
+            mapRoads = roads;
+            mapRouteMatcher = new HudMapMatcher(roads);
+        }
+        HafAipCameraReader cam = HafAipCameraReader.openDefault();
+        cameraReader = cam;
+        writeDebugLog("CAMERA_INIT: tp=" + cam.getStatus());
+        HafAdasSpeedReader adas = HafAdasSpeedReader.openDefault();
+        roadLimitReader = adas;
+        writeDebugLog("ROAD_LIMIT_INIT: adas=" + adas.getStatus());
+        HafAipCameraReader nt = HafAipCameraReader.openDefault(HafAipCameraReader.NT_FILE_NAME,
+                HafAipCameraReader.NOTICE_VERSION);
+        HafAipCameraReader hm = HafAipCameraReader.openDefault(HafAipCameraReader.HM_FILE_NAME,
+                HafAipCameraReader.NOTICE_VERSION);
+        noticeReader = nt;
+        humpReader = hm;
+        writeDebugLog("ZONE_INIT: nt=" + nt.getStatus() + " hm=" + hm.getStatus());
+        if (!stopping && io != null
+                && (cam.isAvailable() || adas.isAvailable() || nt.isAvailable() || hm.isAvailable())) {
+            io.postDelayed(cameraShadowTick, 1000L);
+        }
+    }
+
+    /** mapWorker thread only: close readers after any in-flight look finishes. */
+    private void closeMapReaders() {
+        if (mapRoads != null) { mapRoads.close(); mapRoads = null; }
+        mapRouteMatcher = null;
+        if (cameraReader != null) { cameraReader.close(); cameraReader = null; }
+        if (roadLimitReader != null) { roadLimitReader.close(); roadLimitReader = null; }
+        if (noticeReader != null) { noticeReader.close(); noticeReader = null; }
+        if (humpReader != null) { humpReader.close(); humpReader = null; }
+        prevMapTrackPose = null;
+        prevMapLinkId = 0;
+        agreedSchoolId = Integer.MIN_VALUE;
+    }
+
+    /** io thread only: close io's own HafMapReader after shutdownOutputs. */
+    private void closeIoReaders() {
+        HafMapReader haf = hafMapReader;
+        hafMapReader = null;
+        if (haf != null) haf.close();
+    }
+
+    /** io thread: detect route/guidance/option transitions and invalidate any in-flight map look at once. */
+    private void syncMapLookState() {
+        if (stopping) {
+            mapLook.invalidate();
+            return;
+        }
+        boolean cpActive = session != null && session.hasPhoneRoute();
+        boolean aaActive = isAaGuidanceActive();
+        boolean guiding = lastPhoneGuidingSent;
+        HudOptions opts = hudOpts;
+        boolean mm = mapMatchEnabled;
+        boolean routeChanged = cpActive != lastMapCpActive || aaActive != lastMapAaActive
+                || outputEpoch != lastMapOutputEpoch || guiding != lastMapPhoneGuiding;
+        boolean optsChanged = opts != lastMapHudOpts || mm != lastMapMatchEnabled;
+        if (!routeChanged && !optsChanged) return;
+        lastMapCpActive = cpActive;
+        lastMapAaActive = aaActive;
+        lastMapOutputEpoch = outputEpoch;
+        lastMapPhoneGuiding = guiding;
+        lastMapHudOpts = opts;
+        lastMapMatchEnabled = mm;
+        mapLook.invalidate();
+        if (!guiding) {
+            resetZoneWithLog("off");
+            setPositionTunnel(false, -1L, now(), "off");
+            setPositionToll(-1L, "off");
+            if (lastCameraSent != null && lastCameraSent.warningZone != 0) {
+                sendCameraFrame(null, Integer.MIN_VALUE);
+            }
+        } else if (optsChanged) {
+            if (!opts.school && (zoneWarning.schoolActive() || zoneWarning.shown() == ZoneWarning.SCHOOL)) {
+                resetZoneWithLog("off");
+            }
+            if (!opts.toll) setPositionToll(-1L, "off");
+            if (lastCameraSent != null && !optionAllowsSentFrame(opts, lastCameraSent, lastCameraSentId)) {
+                sendCameraFrame(null, Integer.MIN_VALUE);
+            }
+        }
+    }
+
+    private boolean optionAllowsSentFrame(HudOptions opts, CameraFrame.Out sent, int id) {
+        if (sent.warningZone == ZoneWarning.SCHOOL) return opts.school;
+        if (sent.warningZone == ZoneWarning.BUMP) return opts.bump;
+        if (id == ROAD_LIMIT_FRAME_ID) return CameraFrame.ROAD_LIMIT_OUTPUT;
+        if (sectionSpeed.active() && id == sectionSpeed.endId()) return opts.section;
+        return opts.camera;
+    }
+
+    /** Immutable output of one background look on mapWorker, applied back on io. */
+    private static final class MapLookResult {
+        final MapLookHandover.Request req;
+        final long tookMs;
+        final boolean hasRoadStats;
+        final int scans, loads;
+        final boolean onRoad, roadConfident, underpass, hasRoute;
+        final int roadLinkId;
+        final double sure, crossTrackErrorM, distToNodeToM;
+        final String roadName, routePath;
+        final double passThroughM;
+        final double tunnelDistM, tollDistM;
+        final String routeError, trackError, tunnelError, tollError, zoneError, roadLimitError, error;
+        final HafAipCameraReader.Ahead cameraAhead, schoolAhead, bumpAhead;
+        final HafAipCameraReader.SchoolZonePass schoolPass;
+        final boolean hasNoticeReader, hasHumpReader;
+        final HafAdasSpeedReader.Limit roadLimit;
+
+        MapLookResult(MapLookHandover.Request req, long tookMs, boolean hasRoadStats, int scans, int loads,
+                boolean onRoad, boolean roadConfident, boolean underpass, boolean hasRoute, int roadLinkId,
+                double sure, double crossTrackErrorM, double distToNodeToM, String roadName, String routePath,
+                double passThroughM, double tunnelDistM, double tollDistM,
+                String routeError, String trackError, String tunnelError, String tollError,
+                String zoneError, String roadLimitError, String error,
+                HafAipCameraReader.Ahead cameraAhead, HafAipCameraReader.Ahead schoolAhead,
+                HafAipCameraReader.Ahead bumpAhead, HafAipCameraReader.SchoolZonePass schoolPass,
+                boolean hasNoticeReader, boolean hasHumpReader, HafAdasSpeedReader.Limit roadLimit) {
+            this.req = req; this.tookMs = tookMs; this.hasRoadStats = hasRoadStats;
+            this.scans = scans; this.loads = loads;
+            this.onRoad = onRoad; this.roadConfident = roadConfident; this.underpass = underpass;
+            this.hasRoute = hasRoute; this.roadLinkId = roadLinkId;
+            this.sure = sure; this.crossTrackErrorM = crossTrackErrorM; this.distToNodeToM = distToNodeToM;
+            this.roadName = roadName; this.routePath = routePath; this.passThroughM = passThroughM;
+            this.tunnelDistM = tunnelDistM; this.tollDistM = tollDistM;
+            this.routeError = routeError; this.trackError = trackError;
+            this.tunnelError = tunnelError; this.tollError = tollError;
+            this.zoneError = zoneError; this.roadLimitError = roadLimitError; this.error = error;
+            this.cameraAhead = cameraAhead; this.schoolAhead = schoolAhead; this.bumpAhead = bumpAhead;
+            this.schoolPass = schoolPass;
+            this.hasNoticeReader = hasNoticeReader; this.hasHumpReader = hasHumpReader;
+            this.roadLimit = roadLimit;
+        }
+    }
+
+    /** Junctions this much before the phone's maneuver point are never taken for it (GPS and phone distance error). */
+    private static final double PASS_THROUGH_MARGIN_M = 60.0;
+
+    private static boolean isFreshPose(VehiclePose pose, long t) {
+        return pose != null && t >= pose.elapsedMs && t - pose.elapsedMs <= 3000L
                 && (Float.isNaN(pose.accuracyM) || pose.accuracyM <= 25f)
                 && pose.hasSpeed() && !Float.isInfinite(pose.speedMps);
+    }
+
+    /**
+     * io thread, 1 Hz: snapshots inputs and hands map work to mapWorker without blocking turn guidance.
+     * While a slow look is still in flight, refreshes/extrapolates the active lease (bounded) instead of queuing.
+     */
+    private void onCameraShadowTick() {
+        if (poseTracker == null) return;
+        VehiclePose pose = poseTracker.latestPose();
+        long t = now();
+        boolean fresh = isFreshPose(pose, t);
+        if (mapLook.isInFlight()) {
+            handleSlowLookTick(pose, fresh, t);
+            return;
+        }
         if (!fresh || pose.speedMps < 2f) {
-            // Standing still keeps the tunnel state (a queue at the mouth); a lost pose holds it for a while.
-            if (!fresh || !lastPhoneGuidingSent) {
-                positionTunnel(pose, false, t, null, null);
-                positionToll(pose, false, t, null, null);
-            }
-            // Standing still (red light) keeps the road's limit: the heading is unreliable, the road is not.
-            if (!fresh) { roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0; }
-            CameraFrame.Out hold = roadLimitShown > 0 && lastPhoneGuidingSent ? CameraFrame.road(roadLimitShown, 0) : null;
-            int holdId = hold != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE;
-            if (fresh) cameraBridge.standing(t); else cameraBridge.reset();
-            // A rear camera already passed ends here; it is not ahead any more.
-            if (fresh && rearCameraHold.standing()) shownCamera = null;
-            // Standing before a camera keeps it: the camera is still ahead and the stock engine keeps its item
-            // (car 2026-12-22 08:33: stock kept a 60 km/h camera through a 47 s stop 65 m before it; we dropped it).
-            HafAipCameraReader.Camera stand = fresh && hudOpts.camera && shownCamera != null
-                    && !(sectionSpeed.active() && shownCamera.id == sectionSpeed.endId()) ? shownCamera : null;
-            CameraFrame.Out standOut = stand == null ? null : CameraFrame.of(stand.grp, stand.type, stand.sub,
-                    stand.speedKmh, shownCameraDistM, 0, cameraStartM);
-            if (standOut == null) {
-                if (cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
-                shownCamera = null;
-                cameraShadowId = Integer.MIN_VALUE;
-            } else if (cameraShadowLogMs < 0 || t - cameraShadowLogMs >= 10000L) {
-                cameraShadowLogMs = t;
-                writeDebugLog("CAMERA_SHADOW: stand id=" + stand.id + " dist=" + (int) shownCameraDistM);
-            }
-            // A stop inside an enforcement section (traffic) keeps the section item, as the section is still open.
-            sectionClock(t);
-            if (fresh && sectionSpeed.active() && hudOpts.section) {
-                hold = sectionSpeed.frame(Math.round(pose.speedMps * 3.6f));
-                holdId = sectionSpeed.endId();
-            }
-            // Stopped inside a school zone or before a bump: keep the zone item (the heading is unreliable now).
-            else if (fresh && lastPhoneGuidingSent && zoneWarning.shown() != ZoneWarning.NONE) {
-                hold = CameraFrame.zone(zoneWarning.shown());
-                holdId = ZONE_FRAME_ID - zoneWarning.shown();
-            }
-            if (!fresh || !lastPhoneGuidingSent) zoneWarning.reset();
+            handleNoPoseOrStanding(pose, fresh, t);
+            return;
+        }
+        Maneuver maneuver = null;
+        long routeDist = -1L, routeUpdated = -1L;
+        int routeIcon = 0;
+        if (session != null && session.hasPhoneRoute()) {
+            maneuver = session.cameraManeuver();
+            routeDist = session.cameraDistance();
+            routeUpdated = session.cameraDistanceUpdatedAt();
+            routeIcon = ClusterIcon.of(maneuver);
+        } else if (isAaGuidanceActive()) {
+            maneuver = aaRoute.maneuver();
+            routeDist = aaRoute.distance();
+            routeUpdated = aaRoute.distanceUpdatedAt();
+            routeIcon = aaRoute.icon();
+        }
+        final MapLookHandover.Request req = mapLook.tryStart(
+                t, pose, lastPhoneGuidingSent, mapMatchEnabled, hudOpts,
+                maneuver, routeDist, routeUpdated, routeIcon, zoneWarning.schoolActive());
+        if (req != null && mapHandler != null) {
+            mapHandler.post(new Runnable() {
+                public void run() { runMapLook(req); }
+            });
+        }
+    }
+
+    /** io thread: while a slow look runs on mapWorker, keep a still-ahead item from blinking off (bounded). */
+    private void handleSlowLookTick(VehiclePose pose, boolean fresh, long t) {
+        MapLookHandover.SlowHold hold = mapLook.slowTick(t, pose, fresh, stopping);
+        if (!fresh) {
+            if (!lastPhoneGuidingSent || !mapMatchEnabled) setPositionTunnel(false, -1L, t, "off");
+            else holdPositionTunnel(t, "hold_expired");
+            setPositionToll(-1L, (!lastPhoneGuidingSent || !mapMatchEnabled || !hudOpts.toll) ? "off" : "no_fix");
+            roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0;
+            cameraBridge.reset();
+            shownCamera = null;
+            resetZoneWithLog("no_pose");
             sectionTickMs = -1L;
-            // A spot camera ahead has priority over the section and zone items, as while moving.
-            if (standOut != null) { hold = standOut; holdId = stand.id; }
-            sendCameraFrame(hold, holdId);
+            sendCameraFrame(null, Integer.MIN_VALUE);
+            return;
+        }
+        if (hold.action == MapLookHandover.SlowHold.CLEAR) {
+            shownCamera = null;
+            sendCameraFrame(null, Integer.MIN_VALUE);
             return;
         }
         HudOptions opts = hudOpts;
-        HafAipCameraReader nt = opts.school ? noticeReader : null, hm = opts.bump ? humpReader : null;
-        if (nt != null && !nt.isAvailable()) nt = null;
-        if (hm != null && !hm.isAvailable()) hm = null;
-        boolean zones = lastPhoneGuidingSent && (nt != null || hm != null);
-        boolean tunnels = lastPhoneGuidingSent && mapMatchEnabled && hafMapReader != null;
-        RoadGraphSource.RouteStep route = cam == null && !zones && !tunnels ? null : cameraRouteStep(pose, t);
-        RoadTracker.Fix on = trackRoad(pose.extrapolate(t), t, route);
-        positionTunnel(pose, true, t, route, on);
-        positionToll(pose, true, t, route, on);
-        int startM = cameraStartM = opts.cameraM;
-        HafAipCameraReader.Ahead a = cam == null ? null : cam.nearestOnApproach(pose.extrapolate(t),
-                Math.max(CameraFrame.MIN_SEARCH_M, startM), hafMapReader, HUD_CAMERA_FILTER, route,
-                mapMatchEnabled ? cameraPassThroughM : 0.0, on == null ? null : on.road);
-        boolean seen = a != null;
-        a = cameraBridge.apply(a, pose, t);
+        int speedKmh = pose.speedMps < 2f ? 0 : Math.round(pose.speedMps * 3.6f);
+        boolean schoolActive = lastPhoneGuidingSent && opts.school && zoneWarning.schoolActive();
+        if (hold.action == MapLookHandover.SlowHold.KEEP_CAMERA && hold.camera != null && opts.camera) {
+            HafAipCameraReader.Camera c = hold.camera.camera;
+            CameraFrame.Out out = CameraFrame.inSchoolZone(
+                    CameraFrame.of(c.grp, c.type, c.sub, c.speedKmh, hold.camera.distM, speedKmh, opts.cameraM),
+                    schoolActive);
+            if (out != null) {
+                shownCamera = c;
+                shownCameraDistM = hold.camera.distM;
+                sendCameraFrame(out, c.id);
+                return;
+            }
+        }
+        sectionClock(t);
+        shownCamera = null;
+        if (sectionSpeed.active() && opts.section) {
+            sendCameraFrame(CameraFrame.inSchoolZone(sectionSpeed.frame(speedKmh), schoolActive), sectionSpeed.endId());
+            return;
+        }
+        if (lastPhoneGuidingSent && zoneWarning.shown() != ZoneWarning.NONE) {
+            int z = zoneWarning.shown();
+            if ((z == ZoneWarning.SCHOOL && opts.school) || (z == ZoneWarning.BUMP && opts.bump)) {
+                sendCameraFrame(CameraFrame.zone(z), ZONE_FRAME_ID - z);
+                return;
+            }
+        }
+        sendCameraFrame(null, Integer.MIN_VALUE);
+    }
+
+    /** io thread: standing still or lost pose requires no map I/O. */
+    private void handleNoPoseOrStanding(VehiclePose pose, boolean fresh, long t) {
+        if (!fresh) mapLook.invalidate();
+        // Standing still keeps the tunnel state (a queue at the mouth); a lost pose holds it for a while.
+        if (!fresh || !lastPhoneGuidingSent) {
+            if (!lastPhoneGuidingSent || !mapMatchEnabled) setPositionTunnel(false, -1L, t, "off");
+            else holdPositionTunnel(t, "hold_expired");
+            setPositionToll(-1L, (!lastPhoneGuidingSent || !mapMatchEnabled || !hudOpts.toll) ? "off" : "no_fix");
+        }
+        // Standing still (red light) keeps the road's limit: the heading is unreliable, the road is not.
+        if (!fresh) { roadLimitBlankCount = 3; roadLimitShown = 0; roadLimitCandidateCount = 0; }
+        HudOptions opts = hudOpts;
+        if (!fresh) resetZoneWithLog("no_pose");
+        else if (!lastPhoneGuidingSent || (!opts.school && (zoneWarning.schoolActive() || zoneWarning.shown() == ZoneWarning.SCHOOL))) {
+            resetZoneWithLog("off");
+        }
+        boolean schoolActive = fresh && lastPhoneGuidingSent && opts.school && zoneWarning.schoolActive();
+        CameraFrame.Out hold = roadLimitShown > 0 && lastPhoneGuidingSent ? CameraFrame.road(roadLimitShown, 0) : null;
+        int holdId = hold != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE;
+        if (fresh) cameraBridge.standing(t); else cameraBridge.reset();
+        // A rear camera already passed ends here; it is not ahead any more.
+        if (fresh && rearCameraHold.standing()) shownCamera = null;
+        // Standing before a camera keeps it: the camera is still ahead and the stock engine keeps its item
+        // (car 2026-12-22 08:33: stock kept a 60 km/h camera through a 47 s stop 65 m before it; we dropped it).
+        HafAipCameraReader.Camera stand = fresh && opts.camera && shownCamera != null
+                && !(sectionSpeed.active() && shownCamera.id == sectionSpeed.endId()) ? shownCamera : null;
+        CameraFrame.Out standOut = stand == null ? null : CameraFrame.inSchoolZone(
+                CameraFrame.of(stand.grp, stand.type, stand.sub, stand.speedKmh, shownCameraDistM, 0, opts.cameraM),
+                schoolActive);
+        if (standOut == null) {
+            if (cameraShadowId != Integer.MIN_VALUE) writeDebugLog("CAMERA_SHADOW: clear");
+            shownCamera = null;
+            cameraShadowId = Integer.MIN_VALUE;
+            mapLook.clearHeldCamera();
+        } else {
+            mapLook.rememberCamera(new HafAipCameraReader.Ahead(stand, shownCameraDistM, 0.0),
+                    pose.hasBearing() ? pose.bearingDeg : Float.NaN, t, false);
+            if (cameraShadowLogMs < 0 || t - cameraShadowLogMs >= 10000L) {
+                cameraShadowLogMs = t;
+                writeDebugLog("CAMERA_SHADOW: stand id=" + stand.id + " dist=" + (int) shownCameraDistM);
+            }
+        }
+        // A stop inside an enforcement section (traffic) keeps the section item, as the section is still open.
+        sectionClock(t);
+        if (fresh && sectionSpeed.active() && opts.section) {
+            hold = CameraFrame.inSchoolZone(sectionSpeed.frame(Math.round(pose.speedMps * 3.6f)), schoolActive);
+            holdId = sectionSpeed.endId();
+        }
+        // Stopped inside a school zone or before a bump: keep the zone item (the heading is unreliable now).
+        else if (fresh && lastPhoneGuidingSent && zoneWarning.shown() != ZoneWarning.NONE) {
+            int z = zoneWarning.shown();
+            if ((z == ZoneWarning.SCHOOL && opts.school) || (z == ZoneWarning.BUMP && opts.bump)) {
+                hold = CameraFrame.zone(z);
+                holdId = ZONE_FRAME_ID - z;
+            }
+        }
+        sectionTickMs = -1L;
+        // A spot camera ahead has priority over the section and zone items, as while moving.
+        if (standOut != null) { hold = standOut; holdId = stand.id; }
+        sendCameraFrame(hold, holdId);
+    }
+
+    /** mapWorker thread only: executes all parcel reads and graph walks for one snapshot, then posts back to io. */
+    private void runMapLook(final MapLookHandover.Request req) {
+        if (stopping) return;
+        HafMapReader roads = mapRoads;
+        boolean hasRoads = roads != null && roads.isAvailable();
+        int scans0 = hasRoads ? roads.outgoingScans : 0;
+        int loads0 = hasRoads ? roads.parcelLoads : 0;
+        long beginMs = now();
+        MapLookResult result;
+        try {
+            HafAipCameraReader cam = cameraReader;
+            if (cam != null && !cam.isAvailable()) cam = null;
+            HafAipCameraReader nt = req.opts.school ? noticeReader : null;
+            if (nt != null && !nt.isAvailable()) nt = null;
+            HafAipCameraReader hm = req.opts.bump ? humpReader : null;
+            if (hm != null && !hm.isAvailable()) hm = null;
+            boolean zones = req.phoneGuiding && (nt != null || hm != null);
+            boolean tunnels = req.phoneGuiding && req.mapMatchEnabled && hasRoads;
+            VehiclePose pose = req.pose.extrapolate(req.capturedMs);
+
+            double passThroughM = 0.0;
+            RoadGraphSource.RouteStep route = null;
+            String routeError = null;
+            if ((cam != null || zones || tunnels) && req.mapMatchEnabled && mapRouteMatcher != null
+                    && req.routeManeuver != null && req.routeDistanceM >= 0L && req.routeUpdatedMs >= 0L
+                    && req.capturedMs >= req.routeUpdatedMs && req.capturedMs - req.routeUpdatedMs <= 5000L) {
+                long remaining = Math.max(0L, req.routeDistanceM
+                        - Math.round(req.pose.speedMps * (req.capturedMs - req.routeUpdatedMs) / 1000.0));
+                passThroughM = Math.max(0.0, remaining - PASS_THROUGH_MARGIN_M);
+                try {
+                    HudMapMatcher.MatchResult mr = mapRouteMatcher.match(
+                            req.pose, req.routeManeuver, req.routeIcon, remaining, req.capturedMs);
+                    if (mr.confident) route = mr.routeStep;
+                } catch (RuntimeException e) {
+                    routeError = e.getClass().getSimpleName();
+                }
+            }
+
+            RoadTracker.Fix on = null;
+            String trackError = null;
+            if (hasRoads) {
+                try {
+                    on = roadTracker.update(roads, pose, req.capturedMs, route, req.mapMatchEnabled ? passThroughM : 0.0);
+                } catch (RuntimeException e) {
+                    roadTracker.reset();
+                    trackError = e.getClass().getSimpleName();
+                }
+            }
+            boolean onRoad = on != null && on.road != null;
+            boolean roadConfident = onRoad && on.road.confidence >= 0.5f;
+            boolean underpass = onRoad && (on.road.linkAttrs & RoadGraphSource.ATTR_UNDERPASS) != 0;
+            int roadLinkId = onRoad && hasRoads ? roads.recordLinkId(on.road) : 0;
+            String roadName = roadConfident && on.road.roadName != null ? on.road.roadName : "";
+            double sure = on == null ? 0.0 : on.sure;
+            double xte = onRoad ? on.road.crossTrackErrorM : 0.0;
+            double endM = onRoad ? on.road.distanceToNodeToM : 0.0;
+
+            double tunnelDistM = Double.NaN;
+            String tunnelError = null;
+            if (tunnels && roadConfident) {
+                try {
+                    tunnelDistM = roads.tunnelOnApproach(on.road, Math.min(POS_TUNNEL_START_M, req.opts.tunnelM),
+                            route, passThroughM);
+                } catch (RuntimeException e) {
+                    tunnelError = e.getClass().getSimpleName();
+                }
+            }
+
+            double tollDistM = Double.NaN;
+            String tollError = null;
+            if (tunnels && req.opts.toll && roadConfident) {
+                try {
+                    tollDistM = roads.tollOnApproach(on.road, Math.min(POS_TOLL_START_M, req.opts.tollM),
+                            route, passThroughM);
+                } catch (RuntimeException e) {
+                    tollError = e.getClass().getSimpleName();
+                }
+            }
+
+            final int startM = req.opts.cameraM;
+            HafAipCameraReader.AheadFilter camFilter = new HafAipCameraReader.AheadFilter() {
+                public boolean accepts(HafAipCameraReader.Camera camera, double distanceM) {
+                    return CameraFrame.of(camera.grp, camera.type, camera.sub, camera.speedKmh,
+                            Double.isNaN(distanceM) ? 0.0 : distanceM, -1, startM) != null;
+                }
+            };
+            HafAipCameraReader.Ahead camAhead = cam == null || !hasRoads ? null : cam.nearestOnApproach(
+                    pose, Math.max(CameraFrame.MIN_SEARCH_M, startM), roads, camFilter, route,
+                    req.mapMatchEnabled ? passThroughM : 0.0, onRoad ? on.road : null);
+
+            // Always track school zones even while a camera is shown, so Fix 2 switches alert 1/2->5 and 3->6 at entry.
+            HafAipCameraReader.Ahead schoolAhead = null, bumpAhead = null;
+            HafAipCameraReader.SchoolZonePass schoolPass = HafAipCameraReader.SchoolZonePass.NONE;
+            String zoneError = null;
+            if (zones && hasRoads) {
+                if (nt != null) {
+                    try {
+                        schoolAhead = nt.nearestAgreed(pose, req.opts.schoolM, roads, SCHOOL_FILTER, route,
+                                req.mapMatchEnabled ? passThroughM : 0.0, on, ZONE_MIN_SHARE);
+                        schoolPass = nt.schoolZonePass(prevMapTrackPose, pose, SCHOOL_FILTER,
+                                new HafAipCameraReader.EntryRoad(prevMapLinkId, roadLinkId, agreedSchoolId));
+                        if (schoolAhead != null) agreedSchoolId = schoolAhead.camera.id;
+                    } catch (RuntimeException e) {
+                        zoneError = e.getClass().getSimpleName();
+                    }
+                }
+                boolean cameraLikelyShown = camAhead != null && req.opts.camera && camAhead.distM < startM
+                        && camAhead.distM >= 40.0;
+                if (hm != null && !cameraLikelyShown && schoolAhead == null && !schoolPass.entryPassed
+                        && (!req.schoolZoneActive || schoolPass.exitPassed)) {
+                    try {
+                        bumpAhead = hm.nearestAgreed(pose, req.opts.bumpM, roads, BUMP_FILTER, route,
+                                req.mapMatchEnabled ? passThroughM : 0.0, on, ZONE_MIN_SHARE);
+                    } catch (RuntimeException e) {
+                        zoneError = e.getClass().getSimpleName();
+                    }
+                }
+            }
+
+            HafAdasSpeedReader.Limit roadLimit = null;
+            String roadLimitError = null;
+            HafAdasSpeedReader adas = roadLimitReader;
+            if (adas != null && adas.isAvailable()) {
+                try { roadLimit = adas.limitAt(pose); }
+                catch (RuntimeException e) { roadLimitError = e.getClass().getSimpleName(); }
+            }
+
+            prevMapTrackPose = pose;
+            prevMapLinkId = roadLinkId;
+            long tookMs = now() - beginMs;
+            int scans = hasRoads ? roads.outgoingScans - scans0 : 0;
+            int loads = hasRoads ? roads.parcelLoads - loads0 : 0;
+            String path = route == null ? "approach" : route.roundabout ? "rotary" : "turn";
+            result = new MapLookResult(req, tookMs, hasRoads, scans, loads,
+                    onRoad, roadConfident, underpass, route != null, roadLinkId,
+                    sure, xte, endM, roadName, path, passThroughM,
+                    tunnelDistM, tollDistM, routeError, trackError, tunnelError, tollError,
+                    zoneError, roadLimitError, null,
+                    camAhead, schoolAhead, bumpAhead, schoolPass,
+                    nt != null, hm != null, roadLimit);
+        } catch (RuntimeException e) {
+            long tookMs = now() - beginMs;
+            int scans = hasRoads ? roads.outgoingScans - scans0 : 0;
+            int loads = hasRoads ? roads.parcelLoads - loads0 : 0;
+            result = new MapLookResult(req, tookMs, hasRoads, scans, loads,
+                    false, false, false, false, 0, 0.0, 0.0, 0.0, "", "approach", 0.0,
+                    Double.NaN, Double.NaN, null, null, null, null, null, null,
+                    e.getClass().getSimpleName(), null, null, null, HafAipCameraReader.SchoolZonePass.NONE,
+                    false, false, null);
+        }
+        final MapLookResult out = result;
+        if (!stopping && io != null) {
+            io.post(new IoJob("mapApply", false) {
+                public void run() { applyMapLookResult(out); }
+            });
+        }
+    }
+
+    /** io thread: applies a completed map look if still fresh/current, adjusting distances for look latency. */
+    private void applyMapLookResult(MapLookResult res) {
+        if (!stopping && res.tookMs >= SLOW_MAP_WORK_MS) {
+            writeDebugLog("MAPWORK: ms=" + res.tookMs + (res.hasRoadStats
+                    ? " scans=" + res.scans + " loads=" + res.loads : ""));
+        }
+        if (!mapLook.acceptResult(res.req.seq, res.req.epoch, stopping)) return;
+        if (res.error != null) {
+            writeDebugLog("CAMERA_SHADOW: error=" + res.error);
+            return;
+        }
+        if (res.routeError != null) writeDebugLog("CAMERA_ROUTE: reject=" + res.routeError);
+        if (res.trackError != null) writeDebugLog("TRACK: error=" + res.trackError);
+        if (res.zoneError != null) writeDebugLog("ZONE: error=" + res.zoneError);
+
+        long t = now();
+        VehiclePose currentPose = poseTracker == null ? null : poseTracker.latestPose();
+        boolean currentFresh = isFreshPose(currentPose, t);
+        if (!currentFresh) {
+            handleNoPoseOrStanding(currentPose, false, t);
+            return;
+        }
+        VehiclePose effectivePose = currentPose.extrapolate(t);
+        boolean movingNow = currentPose.speedMps >= 2f;
+        double drivenDuringLookM = MapLookHandover.drivenSince(res.req.pose, res.req.capturedMs, currentPose, t);
+        boolean turnedDuringLook = movingNow && currentPose.hasBearing() && res.req.pose.hasBearing()
+                && (t - res.req.capturedMs) >= 500L
+                && VehiclePose.angularDiffDeg(currentPose.bearingDeg, res.req.pose.bearingDeg)
+                        > MapLookHandover.SLOW_LOOK_MAX_TURN_DEG;
+
+        if (lastPhoneGuidingSent && res.hasRoadStats) {
+            String pose1Hz = poseTracker.pollPoseLogLine(t);
+            if (pose1Hz != null) writeDebugLog(pose1Hz);
+            String link = !res.onRoad ? "none" : Integer.toHexString(res.roadLinkId);
+            if (!link.equals(trackLogged) || trackLogMs < 0 || t - trackLogMs >= 5000L) {
+                trackLogged = link;
+                trackLogMs = t;
+                writeDebugLog("TRACK: link=" + link + (!res.onRoad ? "" : " under=" + (res.underpass ? 1 : 0)
+                        + " sure=" + (int) (res.sure * 100) + " off=" + (int) res.crossTrackErrorM
+                        + " end=" + (int) res.distToNodeToM + " route=" + (res.hasRoute ? 1 : 0)));
+            }
+        }
+
+        applyPositionTunnel(res.hasRoadStats, res.roadConfident,
+                turnedDuringLook ? Double.NaN : res.tunnelDistM, res.tunnelError,
+                res.hasRoute, drivenDuringLookM, currentPose.speedMps, t);
+        applyPositionToll(res.hasRoadStats, res.roadConfident,
+                turnedDuringLook ? Double.NaN : res.tollDistM, res.tollError,
+                res.hasRoute, drivenDuringLookM);
+
+        double movedM;
+        if (sectionTickMs >= 0 && t > sectionTickMs) {
+            movedM = currentPose.speedMps * Math.min(10000L, t - sectionTickMs) / 1000.0;
+        } else if (lastAppliedPose != null && lastAppliedPoseMs >= 0 && t > lastAppliedPoseMs
+                && t - lastAppliedPoseMs <= 10000L) {
+            movedM = Math.min(80.0, VehiclePose.haversineMeters(
+                    lastAppliedPose.latDeg, lastAppliedPose.lonDeg, effectivePose.latDeg, effectivePose.lonDeg));
+        } else {
+            movedM = 0.0;
+        }
+        sectionTickMs = t;
+        lastAppliedPose = effectivePose;
+        lastAppliedPoseMs = t;
+        sectionClock(t);
+
+        // Update school-zone / speed-bump state before camera frame formatting so Fix 2 applies right at entry/exit.
+        HudOptions opts = hudOpts;
+        boolean zones = lastPhoneGuidingSent && ((opts.school && res.hasNoticeReader) || (opts.bump && res.hasHumpReader));
+        int zone = ZoneWarning.NONE;
+        if (zones) {
+            double schoolM = Double.NaN;
+            if (opts.school && res.schoolAhead != null && !turnedDuringLook) {
+                double rem = res.schoolAhead.distM - drivenDuringLookM;
+                if (rem >= 0.0) schoolM = rem;
+            }
+            boolean entryPassed = opts.school && res.schoolPass != null && res.schoolPass.entryPassed;
+            int entryId = entryPassed ? res.schoolPass.entryId : Integer.MIN_VALUE;
+            boolean exitPassed = opts.school && res.schoolPass != null && res.schoolPass.exitPassed;
+            double bumpM = Double.NaN;
+            if (opts.bump && res.bumpAhead != null && !turnedDuringLook) {
+                double rem = res.bumpAhead.distM - drivenDuringLookM;
+                if (rem > 0.0) bumpM = rem;
+            }
+            if (!opts.school && zoneWarning.schoolActive()) resetZoneWithLog("off");
+            float zoneHeading = movingNow && effectivePose.hasBearing() ? effectivePose.bearingDeg
+                    : (res.req.pose.hasBearing() ? res.req.pose.bearingDeg : Float.NaN);
+            zone = zoneWarning.tick(schoolM, entryPassed, entryId, bumpM, exitPassed, movedM,
+                    opts.schoolM, opts.bumpM, res.roadName, zoneHeading, res.onRoad);
+            logZoneTransition(zone, schoolM, bumpM, res);
+        } else {
+            resetZoneWithLog(lastPhoneGuidingSent ? "off" : "no_guide");
+        }
+
+        int startM = opts.cameraM;
+        HafAipCameraReader.Ahead adjusted = MapLookHandover.adjustCamera(
+                res.cameraAhead, res.req.pose, res.req.capturedMs, currentPose, t);
+        boolean seen = adjusted != null;
+        VehiclePose bridgePose = movingNow ? currentPose : res.req.pose;
+        HafAipCameraReader.Ahead a = cameraBridge.apply(adjusted, bridgePose, t);
         boolean bridged = !seen && a != null;
         // A rear-photographing camera stays 50 m past its pole like the stock engine (RearCameraHold).
-        a = rearCameraHold.apply(a, pose.extrapolate(t), t);
-        int speedKmh = Math.round(pose.speedMps * 3.6f);
+        a = rearCameraHold.apply(a, effectivePose, t);
+        int speedKmh = !movingNow ? 0 : Math.round(currentPose.speedMps * 3.6f);
+        boolean schoolActive = lastPhoneGuidingSent && opts.school && zoneWarning.schoolActive();
         // A camera switched off on the in-car screen is still tracked (section detection, CAMERA_SHADOW log).
-        CameraFrame.Out out = a == null || !opts.camera ? null : CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub,
-                a.camera.speedKmh, a.distM, speedKmh, startM);
+        CameraFrame.Out out = a == null || !opts.camera ? null : CameraFrame.inSchoolZone(
+                CameraFrame.of(a.camera.grp, a.camera.type, a.camera.sub, a.camera.speedKmh, a.distM, speedKmh, startM),
+                schoolActive);
         shownCamera = out != null ? a.camera : null;
         shownCameraDistM = out != null ? a.distM : Double.NaN;
-        double movedM = sectionTickMs < 0 || t <= sectionTickMs ? 0.0 : pose.speedMps * Math.min(5000L, t - sectionTickMs) / 1000.0;
-        sectionTickMs = t;
-        sectionClock(t);
-        String sectionRoad = on != null && on.road.confidence >= 0.5f && on.road.roadName != null ? on.road.roadName : "";
-        if (a == null) sectionSpeed.tick(Integer.MIN_VALUE, 0, 0, 0, 0, 0.0, sectionRoad, movedM);
-        else sectionSpeed.tick(a.camera.id, a.camera.grp, a.camera.type, a.camera.sub, a.camera.speedKmh, a.distM, sectionRoad, movedM);
+        if (out != null) {
+            float holdBrg = bridgePose.hasBearing() ? bridgePose.bearingDeg : Float.NaN;
+            mapLook.rememberCamera(a, holdBrg, t, rearCameraHold.holding());
+        } else {
+            mapLook.clearHeldCamera();
+        }
+        if (a == null) sectionSpeed.tick(Integer.MIN_VALUE, 0, 0, 0, 0, 0.0, res.roadName, movedM);
+        else sectionSpeed.tick(a.camera.id, a.camera.grp, a.camera.type, a.camera.sub, a.camera.speedKmh, a.distM, res.roadName, movedM);
         int sectionId = Integer.MIN_VALUE;
         if (opts.section && sectionSpeed.active() && (out == null || a.camera.id == sectionSpeed.endId())) {
             // Stock shows the section-end item for the whole section; a spot camera ahead keeps priority.
-            out = sectionSpeed.frame(speedKmh);
+            out = CameraFrame.inSchoolZone(sectionSpeed.frame(speedKmh), schoolActive);
             sectionId = sectionSpeed.endId();
+            mapLook.clearHeldCamera();
         }
         if (sectionSpeed.active() != sectionLogged) {
             sectionLogged = sectionSpeed.active();
@@ -1978,28 +2468,6 @@ public final class CoreService extends Service {
             sectionAvgLogMs = t;
             writeDebugLog("SECTION: avg=" + sectionSpeed.averageKmh() + " speed=" + speedKmh + " limit=" + sectionSpeed.limit());
         }
-        // School zone / speed bump on the phone route, only while no camera or section item is shown.
-        int zone = ZoneWarning.NONE;
-        if (zones) {
-            HafAipCameraReader.Ahead school = null, bump = null;
-            if (out == null) {
-                school = zoneAhead(nt, pose, t, SCHOOL_FILTER, opts.schoolM, route, on);
-                bump = zoneAhead(hm, pose, t, BUMP_FILTER, opts.bumpM, route, on);
-            }
-            double schoolM = school == null ? Double.NaN : school.distM, bumpM = bump == null ? Double.NaN : bump.distM;
-            zone = zoneWarning.tick(schoolM, bumpM, movedM, opts.schoolM, opts.bumpM);
-            if (zone != zoneLogged) {
-                zoneLogged = zone;
-                HafAipCameraReader.Ahead item = zone == ZoneWarning.SCHOOL ? school : zone == ZoneWarning.BUMP ? bump : null;
-                writeDebugLog("ZONE: " + (zone == ZoneWarning.SCHOOL ? "school d=" + (int) schoolM
-                        : zone == ZoneWarning.BUMP ? "bump d=" + (int) bumpM : "none")
-                        + (item == null ? "" : " id=" + item.camera.id + " link=" + Integer.toHexString(item.camera.linkId))
-                        + " sure=" + (on == null ? 0 : (int) (on.sure * 100)));
-            }
-        } else {
-            zoneWarning.reset();
-            zoneLogged = ZoneWarning.NONE;
-        }
         CameraFrame.Out zoneOut = out == null ? CameraFrame.zone(zone) : null;
         if (zoneOut != null) {
             sendCameraFrame(zoneOut, ZONE_FRAME_ID - zone);
@@ -2007,10 +2475,8 @@ public final class CoreService extends Service {
             cameraShadowId = Integer.MIN_VALUE;
             return;
         }
-        int road = roadLimit(pose.extrapolate(t), t, speedKmh);
+        int road = applyRoadLimit(res.roadLimit, res.roadLimitError, t, speedKmh);
         // A camera owns the frame while it is shown; otherwise the posted limit of the current road, if any.
-        // Only while the phone guides: then the navi hook owns every map warning. Without phone guidance the
-        // stock engine shows its own road limit, and an overlay would only meet its camera-passed suppression.
         CameraFrame.Out roadOut = out == null && road > 0 && lastPhoneGuidingSent ? CameraFrame.road(road, speedKmh) : null;
         sendCameraFrame(out != null ? out : roadOut, sectionId != Integer.MIN_VALUE ? sectionId
                 : out != null ? a.camera.id : roadOut != null ? ROAD_LIMIT_FRAME_ID : Integer.MIN_VALUE);
@@ -2025,12 +2491,51 @@ public final class CoreService extends Service {
         cameraShadowLogMs = t;
         writeDebugLog("CAMERA_SHADOW: grp=" + c.grp + " type=" + c.type + " sub=" + c.sub + " id=" + c.id
                 + " rear=" + (c.rear ? 1 : 0) + (rearCameraHold.holding() ? " hold=1" : "") + (bridged ? " bridge=1" : "")
-                + " path=" + (route == null ? "approach" : route.roundabout ? "rotary" : "turn")
-                + " pass=" + (int) cameraPassThroughM
+                + " path=" + res.routePath
+                + " pass=" + (int) res.passThroughM
                 + " limit=" + c.speedKmh + " dist=" + (int) a.distM + " off=" + (int) a.bearingOffsetDeg
-                + " speed=" + (int) (pose.speedMps * 3.6f)
+                + " speed=" + speedKmh
                 + (out == null ? " out=none" : " out=spd" + out.speedInfoType + "/alert" + out.cameraSafetyAlert
                 + "/over" + out.overSpeedAlarm));
+    }
+
+    private void logZoneTransition(int zone, double schoolM, double bumpM, MapLookResult res) {
+        String zev = zoneWarning.lastEvent();
+        if (!zev.isEmpty()) {
+            int colon = zev.indexOf(':');
+            String kind = colon > 0 ? zev.substring(0, colon) : zev;
+            String why = colon > 0 ? zev.substring(colon + 1) : "";
+            if ("enter".equals(kind)) {
+                int eid = zoneWarning.lastEventId();
+                writeDebugLog("ZONE: enter why=" + why
+                        + (eid != Integer.MIN_VALUE ? " id=" + eid : "")
+                        + " sure=" + (int) (res.sure * 100));
+            } else if ("exit".equals(kind)) {
+                writeDebugLog("ZONE: exit why=" + why
+                        + " driven=" + Math.round(zoneWarning.lastExitDrivenM()) + "m");
+            }
+        }
+        if (zone != zoneLogged) {
+            zoneLogged = zone;
+            HafAipCameraReader.Ahead item = zone == ZoneWarning.SCHOOL ? res.schoolAhead
+                    : zone == ZoneWarning.BUMP ? res.bumpAhead : null;
+            writeDebugLog("ZONE: " + (zone == ZoneWarning.SCHOOL
+                    ? (Double.isNaN(schoolM) ? "school active" : "school d=" + (int) schoolM)
+                    : zone == ZoneWarning.BUMP ? "bump d=" + (int) bumpM : "none")
+                    + (item == null ? "" : " id=" + item.camera.id + " link=" + Integer.toHexString(item.camera.linkId))
+                    + " sure=" + (int) (res.sure * 100));
+        }
+    }
+
+    private void resetZoneWithLog(String why) {
+        if (zoneWarning.schoolActive()) {
+            long driven = Math.round(zoneWarning.activeDrivenM());
+            zoneWarning.reset();
+            writeDebugLog("ZONE: exit why=" + why + " driven=" + driven + "m");
+        } else {
+            zoneWarning.reset();
+        }
+        zoneLogged = ZoneWarning.NONE;
     }
 
     private long sectionClockMs = -1L;
@@ -2049,73 +2554,30 @@ public final class CoreService extends Service {
     /** A school zone or bump is shown only when the roads the car could be on agree on it to this share. */
     private static final double ZONE_MIN_SHARE = 0.8;
 
-    /** The nearest record of one zone kind ahead on the car's road, null when none, unsure or on a reader error. */
-    private HafAipCameraReader.Ahead zoneAhead(HafAipCameraReader r, VehiclePose pose, long t,
-            HafAipCameraReader.AheadFilter filter, double rangeM, RoadGraphSource.RouteStep route, RoadTracker.Fix on) {
-        if (r == null) return null;
-        try {
-            return r.nearestAgreed(pose.extrapolate(t), rangeM, hafMapReader, filter, route,
-                    mapMatchEnabled ? cameraPassThroughM : 0.0, on, ZONE_MIN_SHARE);
-        } catch (RuntimeException e) {
-            writeDebugLog("ZONE: error=" + e.getClass().getSimpleName());
-            return null;
-        }
-    }
-
-    private final RoadTracker roadTracker = new RoadTracker(); // io thread only
     private String trackLogged = "";
     private long trackLogMs = -1L;
 
-    /** The road the car is on; every map warning uses this one instead of the nearest road (RoadTracker). */
-    private RoadTracker.Fix trackRoad(VehiclePose pose, long t, RoadGraphSource.RouteStep route) {
-        HafMapReader roads = hafMapReader;
-        if (roads == null || !roads.isAvailable()) return null;
-        RoadTracker.Fix on;
-        try { on = roadTracker.update(roads, pose, t, route, mapMatchEnabled ? cameraPassThroughM : 0.0); }
-        catch (RuntimeException e) {
-            roadTracker.reset();
-            writeDebugLog("TRACK: error=" + e.getClass().getSimpleName());
-            return null;
-        }
-        if (!lastPhoneGuidingSent) return on;
-        String pose1Hz = poseTracker.pollPoseLogLine(t);
-        if (pose1Hz != null) writeDebugLog(pose1Hz);
-        String link = on == null ? "none" : Integer.toHexString(roads.recordLinkId(on.road));
-        if (!link.equals(trackLogged) || trackLogMs < 0 || t - trackLogMs >= 5000L) {
-            trackLogged = link;
-            trackLogMs = t;
-            writeDebugLog("TRACK: link=" + link + (on == null ? "" : " under=" + ((on.road.linkAttrs & RoadGraphSource.ATTR_UNDERPASS) != 0 ? 1 : 0)
-                    + " sure=" + (int) (on.sure * 100) + " off=" + (int) on.road.crossTrackErrorM
-                    + " end=" + (int) on.road.distanceToNodeToM + " route=" + (route == null ? 0 : 1)));
-        }
-        return on;
-    }
-
     /**
-     * Posted limit of the road being driven, from the stock ADAS layer, in the direction of travel. Two equal
-     * readings are needed to show or change it and three blank ones to clear it, so a single GPS jump onto a side
-     * road does not flash a wrong value. Logged on change and every 5 s (ROAD_LIMIT), never with coordinates.
+     * Smooths and logs the posted road limit returned from mapWorker. Two equal readings are needed to show
+     * or change it and three blank ones to clear it. Logged on change and every 5 s (ROAD_LIMIT), no coordinates.
      */
-    private int roadLimit(VehiclePose pose, long t, int speedKmh) {
-        HafAdasSpeedReader adas = roadLimitReader;
-        if (adas == null || !adas.isAvailable()) return 0;
-        HafAdasSpeedReader.Limit l;
-        try { l = adas.limitAt(pose); }
-        catch (RuntimeException e) { l = null; writeDebugLog("ROAD_LIMIT: error=" + e.getClass().getSimpleName()); }
-        int now = l != null && l.known() ? l.limitKmh : 0;
-        if (now == 0) {
+    private int applyRoadLimit(HafAdasSpeedReader.Limit l, String error, long t, int speedKmh) {
+        if (error != null) writeDebugLog("ROAD_LIMIT: error=" + error);
+        if (l == null && error == null) return 0;
+        int nowVal = l != null && l.known() ? l.limitKmh : 0;
+        if (nowVal == 0) {
             if (++roadLimitBlankCount >= 3) roadLimitShown = 0;
             roadLimitCandidateCount = 0;
         } else {
             roadLimitBlankCount = 0;
-            if (now == roadLimitCandidate) roadLimitCandidateCount++;
-            else { roadLimitCandidate = now; roadLimitCandidateCount = 1; }
-            if (roadLimitCandidateCount >= 2) roadLimitShown = now;
+            if (nowVal == roadLimitCandidate) roadLimitCandidateCount++;
+            else { roadLimitCandidate = nowVal; roadLimitCandidateCount = 1; }
+            if (roadLimitCandidateCount >= 2) roadLimitShown = nowVal;
         }
-        String line = "shown=" + roadLimitShown + " read=" + now + " reason=" + (l == null ? "error" : l.reason)
+        String line = "shown=" + roadLimitShown + " read=" + nowVal + " reason=" + (l == null ? "error" : l.reason)
                 + (l != null && !Double.isNaN(l.distanceM) ? " d=" + (int) l.distanceM : "")
                 + " n=" + (l == null ? 0 : l.candidates);
-        String key = roadLimitShown + "/" + now + "/" + (l == null ? "error" : l.reason);
+        String key = roadLimitShown + "/" + nowVal + "/" + (l == null ? "error" : l.reason);
         if (!key.equals(roadLimitLogged) || roadLimitLogMs < 0 || t - roadLimitLogMs >= 5000L) {
             roadLimitLogged = key;
             roadLimitLogMs = t;
@@ -2136,7 +2598,7 @@ public final class CoreService extends Service {
         long t = now();
         if (out == null && !cameraEverSent) return;
         boolean same = out == null ? lastCameraSent == null : id == lastCameraSentId && out.equals(lastCameraSent);
-        if (same && lastCameraSentMs >= 0 && t - lastCameraSentMs < 1000L) return;
+        if (same && lastCameraSentMs >= 0 && t - lastCameraSentMs < 900L) return;
         if (same && out == null) return;
         try {
             Intent intent = new Intent(ACTION_CAMERA);
@@ -2287,7 +2749,9 @@ public final class CoreService extends Service {
                 writeDebugLog("AA_IN: type=" + type + " icon=0x" + Integer.toHexString(icon) + " dist=" + dist
                         + " road=\"" + road + "\" desc=\"" + desc + "\"");
                 if (clear || dist < 0) {
-                    renderAaTbt(0, 0, -1, null);
+                    nextIoTag.set(Integer.valueOf(IO_TAG_AA_TBT));
+                    try { renderAaTbt(0, 0, -1, null); }
+                    finally { nextIoTag.remove(); }
                     return;
                 }
                 Maneuver m = new Maneuver();
@@ -2300,18 +2764,24 @@ public final class CoreService extends Service {
                 }
                 // The next icon has no road metadata here; preserve it as received.
                 int laneCount = intent.getIntExtra("lane_count", 0);
-                renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.tunnelAhead(icon, road, desc), m);
+                nextIoTag.set(Integer.valueOf(IO_TAG_AA_TBT));
+                try { renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.tunnelAhead(icon, road, desc), m); }
+                finally { nextIoTag.remove(); }
 
                 if (laneCount > 0) {
                     int[] dirs = intent.getIntArrayExtra("lane_dirs");
                     boolean[] rec = intent.getBooleanArrayExtra("lane_rec");
                     byte[] laneFrame = LaneFrame.encodeSimple(laneCount, dirs, rec, icon);
-                    renderAaLane(laneFrame);
+                    nextIoTag.set(Integer.valueOf(IO_TAG_AA_LANE));
+                    try { renderAaLane(laneFrame); }
+                    finally { nextIoTag.remove(); }
                 }
             } else if ("kr.gen5w.action.AA_LANE".equals(action)) {
                 byte[] raw = intent.getByteArrayExtra("lane_raw");
                 if (raw != null) {
-                    renderAaLane(raw);
+                    nextIoTag.set(Integer.valueOf(IO_TAG_AA_LANE));
+                    try { renderAaLane(raw); }
+                    finally { nextIoTag.remove(); }
                 } else {
                     int laneCount = intent.getIntExtra("lane_count", 0);
                     int[] dirs = intent.getIntArrayExtra("lane_dirs");
@@ -2466,7 +2936,7 @@ public final class CoreService extends Service {
                     kr.gen5w.diag.DebugTrace.event("aa.wire.invalid", frame.type, frame.payload.length);
                     return;
                 }
-                io.post(new Runnable() { public void run() { acceptModernAa(event); } });
+                io.post(new IoJob("aaModern", true) { public void run() { acceptModernAa(event); } });
                 return;
             }
             if (received == 4 && prefix[0]=='C' && prefix[1]=='P' && prefix[2]=='L' && prefix[3]=='1') {
@@ -2481,7 +2951,9 @@ public final class CoreService extends Service {
                 if (fields == null) return;
                 final long ticket = epoch.ticket();
                 if (ticket < 0) return;
-                deliverCarPlayFields(ticket, GuidanceParser.LANES, fields);
+                nextIoTag.set(Integer.valueOf(IO_TAG_CP_LANES));
+                try { deliverCarPlayFields(ticket, GuidanceParser.LANES, fields); }
+                finally { nextIoTag.remove(); }
                 return;
             }
             if (received == 4 && prefix[0]=='S' && prefix[1]=='L' && prefix[2]=='N' && prefix[3]=='1') {
@@ -2500,7 +2972,7 @@ public final class CoreService extends Service {
                 final byte[] frame = new byte[StockIdleLaneMerger.FRAME_LEN];
                 din.readFully(frame);
                 if (!StockIdleLaneMerger.isValidStockIdleFrame(frame)) return;
-                io.post(new Runnable() {
+                io.post(new IoJob("sln1", false) {
                     public void run() {
                         if (!stockIdleLaneEnabled) return;
                         long t = captureMs >= 0L ? captureMs : now();
@@ -2592,16 +3064,24 @@ public final class CoreService extends Service {
             }
             if (laneCount > 0) {
                 byte[] lf = LaneFrame.encodeSimple(laneCount, laneDirs, laneRec, icon > 0 ? icon : aaRoute.icon());
-                renderAaLane(lf);
+                nextIoTag.set(Integer.valueOf(IO_TAG_AA_LANE));
+                try { renderAaLane(lf); }
+                finally { nextIoTag.remove(); }
             }
             Maneuver parsed = new Maneuver();
             parsed.type = type; parsed.drivingSide = drivingSide; parsed.junctionType = junctionType;
             parsed.exitAngle = exitAngle; parsed.afterRoad = road; parsed.desc = desc; parsed.appSource = "AndroidAuto";
             if (clear || dist < 0) {
-                if (mediaTrack == null) renderAaTbt(0, 0, -1, null);
+                if (mediaTrack == null) {
+                    nextIoTag.set(Integer.valueOf(IO_TAG_AA_TBT));
+                    try { renderAaTbt(0, 0, -1, null); }
+                    finally { nextIoTag.remove(); }
+                }
             } else {
                 // The next icon has no road metadata here; preserve it as received.
-                renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.tunnelAhead(icon, road, desc), parsed);
+                nextIoTag.set(Integer.valueOf(IO_TAG_AA_TBT));
+                try { renderAaTbtWithTunnel(icon, second, dist, road, ClusterIcon.tunnelAhead(icon, road, desc), parsed); }
+                finally { nextIoTag.remove(); }
             }
         } catch (Throwable e) {
             kr.gen5w.diag.SafeDiagnostic.failure("core.aa.receive",e);
