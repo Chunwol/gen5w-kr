@@ -56,7 +56,7 @@ public final class HafAipCameraReader implements Closeable {
             this(lonU, latU, headingDeg, speedKmh, type, sub, grp, id, rear, 0);
         }
 
-        Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id, boolean rear, int linkId) {
+        public Camera(int lonU, int latU, int headingDeg, int speedKmh, int type, int sub, int grp, int id, boolean rear, int linkId) {
             this.lonU = lonU; this.latU = latU; this.headingDeg = headingDeg; this.speedKmh = speedKmh;
             this.type = type; this.sub = sub; this.grp = grp; this.id = id; this.rear = rear; this.linkId = linkId;
         }
@@ -73,7 +73,7 @@ public final class HafAipCameraReader implements Closeable {
         public final double distM;
         public final double bearingOffsetDeg;
 
-        Ahead(Camera camera, double distM, double bearingOffsetDeg) {
+        public Ahead(Camera camera, double distM, double bearingOffsetDeg) {
             this.camera = camera; this.distM = distM; this.bearingOffsetDeg = bearingOffsetDeg;
         }
     }
@@ -296,6 +296,182 @@ public final class HafAipCameraReader implements Closeable {
 
     /** Along-road distance (m) within which the cameras of the branches of one fork count as the same warning. */
     public static final double FORK_SAME_WARNING_M = 40.0;
+    /** Lateral bound (m) from the driven track for school-zone entry and opposite-exit records. */
+    public static final double ZONE_TRACK_MAX_M = 30.0;
+    /** Maximum heading difference (deg) for entry (vs car heading) and exit (vs opposite heading). */
+    public static final double ZONE_HEADING_TOL_DEG = 45.0;
+    /** Minimum heading difference (deg) for an opposite-direction exit record (~180 deg off; ignores +-90 deg side streets). */
+    public static final double ZONE_OPPOSITE_MIN_DEG = 180.0 - ZONE_HEADING_TOL_DEG;
+    /** Maximum plausible segment length (m) between two consecutive poses; longer steps are treated as GPS jumps. */
+    public static final double ZONE_MAX_SEG_M = 250.0;
+    /** Small endpoint tolerance (m) for HAF 0.31 m grid quantization right at the record. */
+    private static final double ZONE_PASS_TOL_M = 1.0;
+
+    /** Result of geometric track crossing checks for school-zone entry (same direction) and exit (opposite). */
+    public static final class SchoolZonePass {
+        public static final SchoolZonePass NONE = new SchoolZonePass(
+                false, Integer.MIN_VALUE, false, Integer.MIN_VALUE);
+        public final boolean entryPassed;
+        public final int entryId;
+        public final boolean exitPassed;
+        public final int exitId;
+
+        public SchoolZonePass(boolean entryPassed, int entryId, boolean exitPassed, int exitId) {
+            this.entryPassed = entryPassed;
+            this.entryId = entryId;
+            this.exitPassed = exitPassed;
+            this.exitId = exitId;
+        }
+    }
+
+    /** Precomputed local tangent-plane geometry for one movement segment {@code prev -> now}. */
+    private static final class TrackStep {
+        final double nowLonDeg, nowLatDeg, mLon, mLat;
+        final float bearingDeg;
+        final double fx, fy;
+        final boolean hasSeg;
+        final double p0x, p0y, ux, uy, segLen;
+
+        TrackStep(VehiclePose prev, VehiclePose now) {
+            this.nowLonDeg = now.lonDeg;
+            this.nowLatDeg = now.latDeg;
+            this.bearingDeg = now.bearingDeg;
+            double cosLat = Math.max(0.1, Math.cos(Math.toRadians(now.latDeg)));
+            this.mLon = 111320.0 * cosLat;
+            this.mLat = 111132.0;
+            double rad = Math.toRadians(now.bearingDeg);
+            this.fx = Math.sin(rad);
+            this.fy = Math.cos(rad);
+            boolean seg = false;
+            double x0 = 0.0, y0 = 0.0, uX = 0.0, uY = 0.0, len = 0.0;
+            if (prev != null && prev.isValidCoordinate()) {
+                x0 = (prev.lonDeg - now.lonDeg) * mLon;
+                y0 = (prev.latDeg - now.latDeg) * mLat;
+                double sx = -x0, sy = -y0;
+                len = Math.sqrt(sx * sx + sy * sy);
+                if (len >= 0.5 && len <= ZONE_MAX_SEG_M) {
+                    seg = true;
+                    uX = sx / len;
+                    uY = sy / len;
+                }
+            }
+            this.hasSeg = seg;
+            this.p0x = x0;
+            this.p0y = y0;
+            this.ux = uX;
+            this.uy = uY;
+            this.segLen = len;
+        }
+    }
+
+    /**
+     * Shared geometric crossing helper for school-zone entry ({@code opposite == false}, record heading within
+     * {@link #ZONE_HEADING_TOL_DEG} of car heading) and exit ({@code opposite == true}, record heading within
+     * {@link #ZONE_HEADING_TOL_DEG} of the opposite direction, i.e. >= {@link #ZONE_OPPOSITE_MIN_DEG}).
+     * Passes when perpendicular distance <= {@link #ZONE_TRACK_MAX_M} and either the closest point lies on the
+     * movement segment or the car moved from before the record to beyond it along its heading.
+     *
+     * @return along-segment progress (> 0) when passed, or {@code Double.NaN} otherwise
+     */
+    private static double passedOnSegment(Camera c, TrackStep step, boolean opposite) {
+        if (!step.hasSeg) return Double.NaN;
+        double diff = VehiclePose.angularDiffDeg(c.headingDeg, step.bearingDeg);
+        if (opposite ? diff < ZONE_OPPOSITE_MIN_DEG : diff > ZONE_HEADING_TOL_DEG) return Double.NaN;
+        double cx = (c.lonU / 360000.0 - step.nowLonDeg) * step.mLon;
+        double cy = (c.latU / 360000.0 - step.nowLatDeg) * step.mLat;
+        double vx = cx - step.p0x, vy = cy - step.p0y;
+        double alongSeg = vx * step.ux + vy * step.uy;
+        double crossSeg = Math.abs(vx * step.uy - vy * step.ux);
+        if (crossSeg > ZONE_TRACK_MAX_M) return Double.NaN;
+        if (alongSeg > 0.0 && alongSeg <= step.segLen + ZONE_PASS_TOL_M) {
+            return alongSeg;
+        }
+        double aheadPrev = vx * step.fx + vy * step.fy;
+        double aheadNow = cx * step.fx + cy * step.fy;
+        double crossNow = Math.abs(cx * step.fy - cy * step.fx);
+        if (crossNow <= ZONE_TRACK_MAX_M && aheadPrev > 0.0 && aheadNow <= ZONE_PASS_TOL_M
+                && (aheadPrev - aheadNow) >= 0.5) {
+            return Math.max(0.001, Math.min(step.segLen, alongSeg));
+        }
+        return Double.NaN;
+    }
+
+    /**
+     * Checks nearby records for a school-zone entry record (same heading within 45 deg) or opposite-direction
+     * exit record (opposite heading within 45 deg) geometrically passed on the step from {@code prev} to {@code now}.
+     * Ignores implausibly long segments (> {@link #ZONE_MAX_SEG_M}) and +-90 deg side-street records.
+     */
+    public synchronized SchoolZonePass schoolZonePass(VehiclePose prev, VehiclePose now, AheadFilter filter,
+            EntryRoad entryRoad) {
+        if (file == null || prev == null || !prev.isValidCoordinate()
+                || now == null || !now.isValidCoordinate() || !now.hasBearing()) {
+            return SchoolZonePass.NONE;
+        }
+        double moved = VehiclePose.haversineMeters(prev.latDeg, prev.lonDeg, now.latDeg, now.lonDeg);
+        if (moved < 0.5 || moved > ZONE_MAX_SEG_M) return SchoolZonePass.NONE;
+        double radius = moved + ZONE_TRACK_MAX_M + 15.0;
+        return schoolZonePass(camerasNear(now.lonDeg, now.latDeg, radius), prev, now, filter, entryRoad);
+    }
+
+    /**
+     * Which entry records belong to the driven road. Passing near a record is not enough: replaying the drives of
+     * 2026-12-24 and 12-28, a record of a road below the expressway and one of a side road both lay within 30 m of the
+     * track with a similar heading while the stock engine stayed silent. In every zone the stock engine did show, the
+     * record's road id was the driven road's id.
+     */
+    public static final class EntryRoad {
+        final int linkBefore, linkNow, agreedAheadId;
+
+        /**
+         * @param linkBefore record link id (HafMapReader.recordLinkId) of the road at the previous look, 0 = unknown
+         * @param linkNow the same for this look
+         * @param agreedAheadId id of the record last seen ahead on the driven road (a short link may be skipped
+         *        between two looks), {@code Integer.MIN_VALUE} = none
+         */
+        public EntryRoad(int linkBefore, int linkNow, int agreedAheadId) {
+            this.linkBefore = linkBefore; this.linkNow = linkNow; this.agreedAheadId = agreedAheadId;
+        }
+
+        boolean owns(Camera c) {
+            return (c.linkId != 0 && (c.linkId == linkNow || c.linkId == linkBefore))
+                    || (agreedAheadId != Integer.MIN_VALUE && c.id == agreedAheadId);
+        }
+    }
+
+    /** Pure track check against candidate records (unit tested without a map file). */
+    public static SchoolZonePass schoolZonePass(List<Camera> candidates, VehiclePose prev, VehiclePose now,
+            AheadFilter filter, EntryRoad entryRoad) {
+        if (candidates == null || candidates.isEmpty() || prev == null || !prev.isValidCoordinate()
+                || now == null || !now.isValidCoordinate() || !now.hasBearing()) {
+            return SchoolZonePass.NONE;
+        }
+        TrackStep step = new TrackStep(prev, now);
+        if (!step.hasSeg) return SchoolZonePass.NONE;
+        boolean entryPassed = false;
+        int entryId = Integer.MIN_VALUE;
+        double bestEntryAlong = -1.0;
+        boolean exitPassed = false;
+        int exitId = Integer.MIN_VALUE;
+        double bestExitAlong = -1.0;
+        for (int i = 0; i < candidates.size(); i++) {
+            Camera c = candidates.get(i);
+            if (filter != null && !filter.accepts(c, Double.NaN)) continue;
+            double entryAlong = entryRoad != null && entryRoad.owns(c) ? passedOnSegment(c, step, false) : Double.NaN;
+            if (!Double.isNaN(entryAlong) && entryAlong > bestEntryAlong) {
+                entryPassed = true;
+                entryId = c.id;
+                bestEntryAlong = entryAlong;
+            }
+            double exitAlong = passedOnSegment(c, step, true);
+            if (!Double.isNaN(exitAlong) && exitAlong > bestExitAlong) {
+                exitPassed = true;
+                exitId = c.id;
+                bestExitAlong = exitAlong;
+            }
+        }
+        if (!entryPassed && !exitPassed) return SchoolZonePass.NONE;
+        return new SchoolZonePass(entryPassed, entryId, exitPassed, exitId);
+    }
 
     /** A camera reached on one branch of an unresolved fork (HafMapReader.distanceOnApproachFork). */
     public static final class Forked {

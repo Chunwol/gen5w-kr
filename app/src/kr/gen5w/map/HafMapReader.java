@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,9 +23,9 @@ import kr.gen5w.hud.ClusterIcon;
 /**
  * On-device read-only OEM HAF v4 reader for /storage/navi(2)/navi (VIT_KOR_LE_3D.hafp*).
  * Pure Java 7 / Android API 18+ safe (no Android imports). Coordinates use OEM HAF
- * fixed-point units (1/360,000 degree). Uses a bounded 4-parcel LRU cache so memory
- * stays well under 2 MiB on LowFree=64 MiB units. Fails closed if files are unreadable
- * or malformed.
+ * fixed-point units (1/360,000 degree). Uses a bounded 6-parcel LRU cache shared across
+ * readers opened via {@link #openSeparate()} so memory stays bounded on LowFree=64 MiB units.
+ * Fails closed if files are unreadable or malformed.
  */
 public final class HafMapReader implements RoadGraphSource, Closeable {
     public static final double HAF_UNITS_PER_DEGREE = 360000.0;
@@ -43,8 +44,11 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private final File root;
+    private final File baseFile;
     private final String probeSummary;
     private final boolean available;
+    private final ParcelStore parcelStore;
+    private boolean closed;
 
     private final RandomAccessFile[] volumes;
     private final long[] volumeLengths;
@@ -58,21 +62,78 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     private final int normX, normY, t0TableOff;
     private final int trafficCpCount;
 
-    private int nextParcelSeq = 1;
-    /** Parcels read and decoded so far (MAPWORK log line). */
-    public volatile int parcelLoads;
-    private final LinkedHashMap<Long, DecodedParcel> parcelCache =
-            new LinkedHashMap<Long, DecodedParcel>(8, 0.75f, true) {
+    /**
+     * Thread-safe LRU store of immutable {@link DecodedParcel} objects shared by an original reader
+     * and any separate reader from {@link #openSeparate()}. The monitor is held only for map get/put
+     * and reader refcount updates, never during file I/O, inflating, or decoding.
+     */
+    private static final class ParcelStore {
+        final int capacity;
+        private final LinkedHashMap<Long, DecodedParcel> cache;
+        private int openReaders = 1;
+        private volatile long generation;
+
+        ParcelStore(final int capacity) {
+            this.capacity = Math.max(1, capacity);
+            this.cache = new LinkedHashMap<Long, DecodedParcel>(16, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<Long, DecodedParcel> eldest) {
-                    if (size() > PARCEL_CACHE_CAPACITY) {
-                        seqToParcelKey.remove(eldest.getValue().seq);
+                    return size() > ParcelStore.this.capacity;
+                }
+            };
+        }
+
+        long generation() {
+            return generation;
+        }
+
+        synchronized DecodedParcel get(long key) {
+            return cache.get(key);
+        }
+
+        synchronized DecodedParcel putIfAbsent(long key, DecodedParcel parcel) {
+            DecodedParcel existing = cache.get(key);
+            if (existing != null) return existing;
+            cache.put(key, parcel);
+            generation++;
+            return parcel;
+        }
+
+        synchronized boolean containsSame(long key, DecodedParcel parcel) {
+            return cache.get(key) == parcel;
+        }
+
+        synchronized boolean retain() {
+            if (openReaders <= 0) return false;
+            openReaders++;
+            return true;
+        }
+
+        synchronized void release() {
+            if (--openReaders <= 0) {
+                cache.clear();
+                generation++;
+            }
+        }
+    }
+
+    /** Per-reader parcel key <-> 14-bit seq bijection (stays valid across shared LRU eviction/reload). */
+    private static final int MAX_SEQ_MAP = 512;
+    private int nextParcelSeq = 1;
+    /** Parcels read and decoded from disk by this reader (MAPWORK log line, tests). */
+    public volatile int parcelLoads;
+    private final Map<Integer, Long> seqToParcelKey = new HashMap<Integer, Long>();
+    private final LinkedHashMap<Long, Integer> keyToSeq =
+            new LinkedHashMap<Long, Integer>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, Integer> eldest) {
+                    if (size() > MAX_SEQ_MAP) {
+                        seqToParcelKey.remove(eldest.getValue());
                         return true;
                     }
                     return false;
                 }
             };
-    private final Map<Integer, Long> seqToParcelKey = new HashMap<Integer, Long>();
 
     /**
      * The roads leaving the end of a road, kept until a parcel is loaded or dropped. Every camera ahead is measured by
@@ -80,13 +141,13 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
      * work took 2-4 s on the car and turn guidance waited behind it (2026-12-27 10:55).
      */
     private final Map<Long, ParcelOutgoing> outgoingAt = new HashMap<Long, ParcelOutgoing>();
+    private long outgoingStoreGen = -1L;
     private static final int MAX_OUTGOING_KEPT = 512;
     /** Junction scans done so far (MAPWORK log line, tests). */
     public volatile int outgoingScans;
 
     private static final class DecodedParcel {
         final long key;
-        final int seq;
         final int minLonU, minLatU, maxLonU, maxLatU;
         final int subCount;
         final int[] sNode;
@@ -111,17 +172,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         final int[][][] bwdLaneAngles;
         final Map<Integer, int[]> nodeAdj;
         /** Stock 25-bit link id (bucket<<21 | multiLink<<9 | subLink) per sub-link. */
-        int[] linkIds;
+        final int[] linkIds;
         /** Link ids the stock record layers use: per direction (cameras, limits) and per link (bumps, notices); 0 = none. */
-        int[] fwdRecordIds, bwdRecordIds, bothRecordIds;
+        final int[] fwdRecordIds, bwdRecordIds, bothRecordIds;
         /** Guide pairs {exitLinkId, value} for entering the link's eNode (fwd) or sNode (bwd); null = no data. */
-        int[][] fwdGuides, bwdGuides;
+        final int[][] fwdGuides, bwdGuides;
         /** Per guide pair: its record's number (one char), then the record's sign names. */
-        String[][] fwdSigns, bwdSigns;
+        final String[][] fwdSigns, bwdSigns;
 
         DecodedParcel(
                 long key,
-                int seq,
                 int minLonU,
                 int minLatU,
                 int maxLonU,
@@ -147,9 +207,16 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 int[] ptsLatU,
                 int[][][] fwdLaneAngles,
                 int[][][] bwdLaneAngles,
-                Map<Integer, int[]> nodeAdj) {
+                Map<Integer, int[]> nodeAdj,
+                int[] linkIds,
+                int[] fwdRecordIds,
+                int[] bwdRecordIds,
+                int[] bothRecordIds,
+                int[][] fwdGuides,
+                int[][] bwdGuides,
+                String[][] fwdSigns,
+                String[][] bwdSigns) {
             this.key = key;
-            this.seq = seq;
             this.minLonU = minLonU;
             this.minLatU = minLatU;
             this.maxLonU = maxLonU;
@@ -176,13 +243,23 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             this.fwdLaneAngles = fwdLaneAngles;
             this.bwdLaneAngles = bwdLaneAngles;
             this.nodeAdj = nodeAdj;
+            this.linkIds = linkIds;
+            this.fwdRecordIds = fwdRecordIds;
+            this.bwdRecordIds = bwdRecordIds;
+            this.bothRecordIds = bothRecordIds;
+            this.fwdGuides = fwdGuides;
+            this.bwdGuides = bwdGuides;
+            this.fwdSigns = fwdSigns;
+            this.bwdSigns = bwdSigns;
         }
     }
 
     private HafMapReader(File root, String summary) {
         this.root = root;
+        this.baseFile = null;
         this.probeSummary = summary;
         this.available = false;
+        this.parcelStore = null;
         this.volumes = new RandomAccessFile[0];
         this.volumeLengths = new long[0];
         this.formatVer = 0;
@@ -215,6 +292,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
     private HafMapReader(
             File root,
+            File baseFile,
             String summary,
             RandomAccessFile[] volumes,
             long[] volumeLengths,
@@ -243,10 +321,13 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             int normX,
             int normY,
             int t0TableOff,
-            int trafficCpCount) {
+            int trafficCpCount,
+            ParcelStore parcelStore) {
         this.root = root;
+        this.baseFile = baseFile;
         this.probeSummary = summary;
         this.available = true;
+        this.parcelStore = parcelStore;
         this.volumes = volumes;
         this.volumeLengths = volumeLengths;
         this.formatVer = formatVer;
@@ -294,6 +375,10 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     }
 
     public static HafMapReader probeReadOnly(File root) {
+        return probeReadOnly(root, PARCEL_CACHE_CAPACITY);
+    }
+
+    public static HafMapReader probeReadOnly(File root, int cacheCapacity) {
         if (root == null || !root.isDirectory()) {
             return new HafMapReader(root, "absent");
         }
@@ -427,12 +512,49 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             String summary = root.getPath() + ":ok(fmt=" + fmtVer + ",lv=" + bestLv + ",vols=" + numSplits
                     + (verStr.isEmpty() ? "" : ",ver=" + verStr) + ")";
             return new HafMapReader(
-                    root, summary, vols, volLens, fmtVer,
+                    root, base, summary, vols, volLens, fmtVer,
                     minLon, minLat, maxLon, maxLat, w, h,
                     idx, t0S, t1S,
                     nx0, ny0, nx1, ny1, nx2, ny2,
                     cx0, cy0, cx1, cy1, cx2, cy2,
-                    normX, normY, t0Off, trafficCpCount);
+                    normX, normY, t0Off, trafficCpCount, new ParcelStore(cacheCapacity));
+        } catch (SecurityException e) {
+            closeQuiet(vols);
+            return new HafMapReader(root, root.getPath() + ":sec_denied");
+        } catch (IOException e) {
+            closeQuiet(vols);
+            return new HafMapReader(root, root.getPath() + ":io_err");
+        }
+    }
+
+    /**
+     * Opens a separate reader for the same map files with its own file handles and per-reader edge numbering,
+     * sharing the immutable index buffer and the thread-safe decoded parcel LRU store. A parcel loaded by one
+     * reader is immediately reused by the other without re-reading or re-decoding, and closing one reader
+     * leaves the other usable.
+     */
+    public synchronized HafMapReader openSeparate() {
+        if (!available || closed || baseFile == null || parcelStore == null) {
+            return new HafMapReader(root, probeSummary);
+        }
+        RandomAccessFile[] vols = new RandomAccessFile[volumes.length];
+        try {
+            vols[0] = new RandomAccessFile(baseFile, "r");
+            for (int i = 1; i < vols.length; i++) {
+                File vf = new File(baseFile.getPath() + (i < 10 ? "0" + i : Integer.toString(i)));
+                vols[i] = new RandomAccessFile(vf, "r");
+            }
+            if (!parcelStore.retain()) {
+                closeQuiet(vols);
+                return new HafMapReader(root, probeSummary);
+            }
+            return new HafMapReader(
+                    root, baseFile, probeSummary, vols, volumeLengths, formatVer,
+                    minLonU, minLatU, maxLonU, maxLatU, totalWidthU, totalHeightU,
+                    idxBuf, t0Stride, t1Stride,
+                    nx0, ny0, nx1, ny1, nx2, ny2,
+                    cx0, cy0, cx1, cy1, cx2, cy2,
+                    normX, normY, t0TableOff, trafficCpCount, parcelStore);
         } catch (SecurityException e) {
             closeQuiet(vols);
             return new HafMapReader(root, root.getPath() + ":sec_denied");
@@ -479,10 +601,13 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
     @Override
     public synchronized void close() {
+        if (closed) return;
+        closed = true;
         closeQuiet(volumes);
-        parcelCache.clear();
         outgoingAt.clear();
+        keyToSeq.clear();
         seqToParcelKey.clear();
+        if (parcelStore != null) parcelStore.release();
     }
 
     @Override
@@ -695,13 +820,13 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                 parcel.ptsLonU[point], parcel.ptsLatU[point], parcel.key, sub).spokes;
         int exit = -1;
         double other = 0.0;
-        int id = encodeEdgeId(parcel.seq, sub, rev);
+        int id = encodeEdgeId(seqOf(parcel.key), sub, rev);
         RouteStep turn = route != null && route.source == this && route.approachEdgeId == id ? route
                 : before != null && before.source == this && before.approachEdgeId == id ? before : null;
         if (spokes.size() > 1 && turn != null) {
             for (int i = 0; i < spokes.size(); i++) {
                 SpokeCand c = spokes.get(i);
-                if (encodeEdgeId(c.parcel.seq, c.subIdx, c.rev) == turn.exitEdgeId) { exit = i; other = wrongExitCost; }
+                if (encodeEdgeId(seqOf(c.parcel.key), c.subIdx, c.rev) == turn.exitEdgeId) { exit = i; other = wrongExitCost; }
             }
         } else if (spokes.size() > 1 && end < passThroughM) {
             SpokeCand straight = straightThrough(spokes, rev ? parcel.bwdEndBrg[sub] : parcel.fwdEndBrg[sub], parcel.roadNames[sub]);
@@ -857,7 +982,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         for (int hop = firstHop; hop < MAX_WALK_HOPS; hop++) {
             long key = (edgeKey(parcel, sub) << 1) | (rev ? 1 : 0);
             if (!seen.add(key)) return Double.NaN;
-            if (target != null && encodeEdgeId(parcel.seq, sub, rev) == target.edgeId) {
+            if (target != null && encodeEdgeId(seqOf(parcel.key), sub, rev) == target.edgeId) {
                 double distance = endDistance - target.distanceToNodeToM;
                 return distance > 0 && distance <= limitM ? distance : Double.NaN;
             }
@@ -868,11 +993,11 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                     parcel.ptsLatU[point], parcel.key, sub);
             SpokeCand next = null;
             boolean routeJunction = !routeUsed && route != null && route.source == this
-                    && route.approachEdgeId == encodeEdgeId(parcel.seq, sub, rev);
+                    && route.approachEdgeId == encodeEdgeId(seqOf(parcel.key), sub, rev);
             if (routeJunction && route.roundabout) inRotary = true;
             if (inRotary || routeJunction) {
                 for (SpokeCand candidate : out.spokes) {
-                    if (encodeEdgeId(candidate.parcel.seq, candidate.subIdx, candidate.rev) == route.exitEdgeId) {
+                    if (encodeEdgeId(seqOf(candidate.parcel.key), candidate.subIdx, candidate.rev) == route.exitEdgeId) {
                         next = candidate;
                         routeUsed = true;
                         inRotary = false;
@@ -1135,10 +1260,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         // Callers always ask about one end of their own road, so the road and its end name the junction.
         int first = dp.polyOff[ignoreSubIdx];
         boolean atStart = dp.sNode[ignoreSubIdx] == nodeId && dp.ptsLonU[first] == lonU && dp.ptsLatU[first] == latU;
+        long storeGen = parcelStore.generation();
+        if (storeGen != outgoingStoreGen) {
+            outgoingAt.clear();
+            outgoingStoreGen = storeGen;
+        }
         Long key = edgeKey(dp, ignoreSubIdx) << 1 | (atStart ? 1L : 0L);
         ParcelOutgoing kept = outgoingAt.get(key);
         if (kept != null) return kept;
-        int loads = nextParcelSeq;
         outgoingScans++;
         List<SpokeCand> outgoing = collectOutgoing(dp, nodeId, lonU, latU, ignoreParcelKey, ignoreSubIdx);
         if (nearParcelEdge(dp, lonU, latU)) {
@@ -1151,8 +1280,12 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             }
         }
         ParcelOutgoing out = new ParcelOutgoing(dp, outgoing);
-        // A parcel loaded meanwhile may have pushed out one this answer points to; ask again next time.
-        if (loads == nextParcelSeq && parcelCache.get(dp.key) == dp) {
+        // A parcel loaded meanwhile (by either reader) may have pushed out one this answer points to; ask again next time.
+        long afterGen = parcelStore.generation();
+        if (afterGen != storeGen) {
+            outgoingAt.clear();
+            outgoingStoreGen = afterGen;
+        } else if (parcelStore.containsSame(dp.key, dp)) {
             if (outgoingAt.size() >= MAX_OUTGOING_KEPT) outgoingAt.clear();
             outgoingAt.put(key, out);
         }
@@ -1166,8 +1299,8 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return false;
     }
 
-    private static long edgeKey(DecodedParcel dp, int subIdx) {
-        return (((long) dp.seq) << 16) | (subIdx & 0xffffL);
+    private long edgeKey(DecodedParcel dp, int subIdx) {
+        return (((long) seqOf(dp.key)) << 16) | (subIdx & 0xffffL);
     }
 
     private NodeSpokes buildRotarySpokes(
@@ -1259,7 +1392,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                     ? (float) bearingHaf(centerLonU, centerLatU, exLon, exLat)
                     : c.outBearingDeg;
             names[i] = c.roadName;
-            eids[i] = encodeEdgeId(c.parcel.seq, c.subIdx, c.rev);
+            eids[i] = encodeEdgeId(seqOf(c.parcel.key), c.subIdx, c.rev);
             attrs[i] = c.linkAttrs;
         }
         return new NodeSpokes(
@@ -1389,7 +1522,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             SpokeCand c = outgoing.get(i);
             bearings[i] = c.outBearingDeg;
             names[i] = c.roadName;
-            eids[i] = encodeEdgeId(c.parcel.seq, c.subIdx, c.rev);
+            eids[i] = encodeEdgeId(seqOf(c.parcel.key), c.subIdx, c.rev);
             attrs[i] = c.linkAttrs;
         }
         return new NodeSpokes(nodeId, inHeading, bearings, names, eids, roundabout, walkedM, approach, attrs);
@@ -1433,7 +1566,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     private int guideIndex(DecodedParcel dp, int approachEdgeId, int exitEdgeId) {
         if (dp == null || dp.linkIds == null) return HafGuideCodes.NO_DATA;
         int exitSeq = (exitEdgeId >>> 17) & 0x3fff;
-        DecodedParcel xp = exitSeq == dp.seq ? dp : parcelBySeq(exitSeq);
+        DecodedParcel xp = exitSeq == seqOf(dp.key) ? dp : parcelBySeq(exitSeq);
         if (xp == null || xp.linkIds == null) return HafGuideCodes.NO_DATA;
         int in = (approachEdgeId >>> 1) & 0xffff;
         int out = (exitEdgeId >>> 1) & 0xffff;
@@ -1481,7 +1614,7 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             double distToEndM,
             double xteM,
             float conf) {
-        int eid = encodeEdgeId(dp.seq, si, rev);
+        int eid = encodeEdgeId(seqOf(dp.key), si, rev);
         int fromN = rev ? dp.eNode[si] : dp.sNode[si];
         int toN = rev ? dp.sNode[si] : dp.eNode[si];
         int[][] la = rev ? dp.bwdLaneAngles[si] : dp.fwdLaneAngles[si];
@@ -1516,11 +1649,28 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return ((seq & 0x3fff) << 17) | ((subIdx & 0xffff) << 1) | (rev ? 1 : 0);
     }
 
+    private int seqOf(long key) {
+        Integer existing = keyToSeq.get(key);
+        if (existing != null) return existing.intValue();
+        int seq;
+        do {
+            seq = nextParcelSeq++ & 0x3fff;
+            if (seq == 0) seq = nextParcelSeq++ & 0x3fff;
+        } while (seqToParcelKey.containsKey(seq));
+        keyToSeq.put(key, seq);
+        seqToParcelKey.put(seq, key);
+        return seq;
+    }
+
     private DecodedParcel parcelBySeq(int seq) {
+        if (closed || !available || parcelStore == null) return null;
         Long key = seqToParcelKey.get(seq);
         if (key == null) return null;
-        DecodedParcel cached = parcelCache.get(key);
-        if (cached != null) return cached;
+        DecodedParcel cached = parcelStore.get(key);
+        if (cached != null) {
+            keyToSeq.get(key);
+            return cached;
+        }
         int gx = (int) ((key >>> 32) & 0xffffffffL);
         int gy = (int) (key & 0xffffffffL);
         return loadParcelByGlobalCell(gx, gy);
@@ -1555,10 +1705,14 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
     }
 
     private DecodedParcel loadParcelByGlobalCell(int gx, int gy) {
-        if (gx < 0 || gx >= nx0 * nx1 * nx2 || gy < 0 || gy >= ny0 * ny1 * ny2) return null;
+        if (closed || !available || parcelStore == null
+                || gx < 0 || gx >= nx0 * nx1 * nx2 || gy < 0 || gy >= ny0 * ny1 * ny2) return null;
         long key = (((long) gx) << 32) | (gy & 0xffffffffL);
-        DecodedParcel cached = parcelCache.get(key);
-        if (cached != null) return cached;
+        DecodedParcel cached = parcelStore.get(key);
+        if (cached != null) {
+            seqOf(key);
+            return cached;
+        }
 
         int ix2 = gx % nx2;
         int rx = gx / nx2;
@@ -1615,18 +1769,21 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
             int pMinLon = parcelOrigin(gx, cx0, nx1, nx2, cx1, cx2, minLonU);
             int pMinLat = parcelOrigin(gy, cy0, ny1, ny2, cy1, cy2, minLatU);
-            int seq = (nextParcelSeq++ & 0x3fff);
-            if (seq == 0) seq = nextParcelSeq++ & 0x3fff;
 
             DecodedParcel decoded = decodeSection1(
-                    key, seq, sec, pMinLon, pMinLat, pMinLon + cx2, pMinLat + cy2);
+                    key, sec, pMinLon, pMinLat, pMinLon + cx2, pMinLat + cy2);
             if (decoded != null) {
-                outgoingAt.clear();
                 parcelLoads++;
-                parcelCache.put(key, decoded);
-                seqToParcelKey.put(seq, key);
+                DecodedParcel stored = parcelStore.putIfAbsent(key, decoded);
+                long gen = parcelStore.generation();
+                if (outgoingStoreGen != gen) {
+                    outgoingAt.clear();
+                    outgoingStoreGen = gen;
+                }
+                seqOf(key);
+                return stored;
             }
-            return decoded;
+            return null;
         } catch (IOException e) {
             return null;
         }
@@ -1660,7 +1817,6 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
 
     private DecodedParcel decodeSection1(
             long key,
-            int seq,
             byte[] sec,
             int pMinLon,
             int pMinLat,
@@ -1967,21 +2123,15 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
             nodeAdj.put(entry.getKey(), arr);
         }
 
-        DecodedParcel decoded = new DecodedParcel(
-                key, seq, pMinLon, pMinLat, pMaxLon, pMaxLat, subCount,
+        return new DecodedParcel(
+                key, pMinLon, pMinLat, pMaxLon, pMaxLat, subCount,
                 sNode, eNode, oneWay, lanes, hwyClass, linkAttrs, roadNames,
                 fwdIntersections, bwdIntersections, lengthM,
                 fwdStartBrg, fwdEndBrg, bwdStartBrg, bwdEndBrg,
-                polyOff, polyCnt, ptsLonU, ptsLatU, fwdLaneAngles, bwdLaneAngles, nodeAdj);
-        decoded.linkIds = linkIds;
-        decoded.fwdRecordIds = fwdRecordIds;
-        decoded.bwdRecordIds = bwdRecordIds;
-        decoded.bothRecordIds = bothRecordIds;
-        decoded.fwdGuides = fwdGuides;
-        decoded.bwdGuides = bwdGuides;
-        decoded.fwdSigns = fwdSigns;
-        decoded.bwdSigns = bwdSigns;
-        return decoded;
+                polyOff, polyCnt, ptsLonU, ptsLatU, fwdLaneAngles, bwdLaneAngles,
+                Collections.unmodifiableMap(nodeAdj),
+                linkIds, fwdRecordIds, bwdRecordIds, bothRecordIds,
+                fwdGuides, bwdGuides, fwdSigns, bwdSigns);
     }
 
     /** V039 GetIntersectionNameId uses RGFrame bit 15 and a halfword ID in the parcel string table. */

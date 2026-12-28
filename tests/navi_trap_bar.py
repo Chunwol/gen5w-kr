@@ -240,7 +240,22 @@ public class NaviTrapBarTest {
         awaitResend();
         Hook.call("updateTBTTrapInfoNew", nc, stockCam);
         check(nc.lastTrapWarningZone == 0 && nc.lastTrapCameraAlert == 0, "zone clear leaves the map-owned idle frame");
-        off.tsExtra = 35000L;
+        // School-zone active camera alerts: 1/2 -> 5 and 3 -> 6 pass NaviAdapters and trigger immediate resend.
+        android.os.SystemClock.nowMs = 35005L;
+        cam.tsExtra = 35001L; cam.camSpd = 5; cam.camAlert = 6; cam.camLimit = 30; cam.cameraId = 701;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        check(nc.lastTrapSpdInfo == 5 && nc.lastTrapCameraAlert == 6 && nc.lastTrapSpeedLimit == 30,
+                "school-zone camera alert 6 accepted and resent");
+        cam.tsExtra = 35002L; cam.camSpd = 1; cam.camAlert = 5; cam.camLimit = 30; cam.cameraId = 702;
+        c.registeredReceiver.onReceive(c, cam);
+        awaitResend();
+        check(nc.lastTrapSpdInfo == 1 && nc.lastTrapCameraAlert == 5 && nc.lastTrapSpeedLimit == 30,
+                "school-zone camera alert 5 accepted and resent");
+        camOff.tsExtra = 35003L;
+        c.registeredReceiver.onReceive(c, camOff);
+        awaitResend();
+        off.tsExtra = 35005L;
         c.registeredReceiver.onReceive(c, off);
         awaitResend();
         check(nc.lastTrapSpdInfo == 1 && nc.lastTrapSpeedLimit == 60,

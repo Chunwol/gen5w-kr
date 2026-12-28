@@ -4,7 +4,12 @@ import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.Deflater;
+import kr.gen5w.core.HudOptions;
+import kr.gen5w.core.MapLookHandover;
 import kr.gen5w.hud.Maneuver;
 import kr.gen5w.hud.StockIdleLaneMerger;
 import kr.gen5w.hud.StockTurn;
@@ -293,11 +298,38 @@ public class HafMapReaderTest {
             f = t.update(r, underPose(m, 9, ms), ms, null, 0);
             if (m >= 60) check(r.recordLinkId(f.road) == 0x800401 && f.sure > 0.8, "in the underpass at " + m + " sure=" + f.sure);
         }
+        // Route stop/start (epoch invalidates stale in-flight look without resetting RoadTracker): road memory survives.
+        MapLookHandover handover = new MapLookHandover();
+        MapLookHandover.Request staleRouteReq = handover.tryStart(
+                ms, underPose(400, 9, ms), true, true, HudOptions.defaults(), null, -1L, -1L, 0, false);
+        handover.invalidate();
+        check(!handover.acceptResult(staleRouteReq.seq, staleRouteReq.epoch, false),
+                "stale look result rejected by epoch on route stop");
+        ms += 1000;
+        MapLookHandover.Request resumedRouteReq = handover.tryStart(
+                ms, underPose(420, 9, ms), true, true, HudOptions.defaults(), null, -1L, -1L, 0, false);
+        check(resumedRouteReq != null && handover.acceptResult(resumedRouteReq.seq, resumedRouteReq.epoch, false),
+                "new look accepted after route restart");
+        f = t.update(r, underPose(420, 9, ms), ms, null, 0);
+        check(r.recordLinkId(f.road) == 0x800401 && f.sure > 0.8,
+                "road memory survives route stop/start sure=" + f.sure);
+
+        // Short pose loss (5 s <= MAX_GAP_MS, moving 100 m): stale look discarded, RoadTracker keeps underpass memory.
+        MapLookHandover.Request stalePoseReq = handover.tryStart(
+                ms, underPose(420, 9, ms), true, true, HudOptions.defaults(), null, -1L, -1L, 0, false);
+        handover.invalidate();
+        check(!handover.acceptResult(stalePoseReq.seq, stalePoseReq.epoch, false),
+                "stale look result rejected by epoch on pose loss");
+        ms += 5000;
+        f = t.update(r, underPose(520, 9, ms), ms, null, 0);
+        check(r.recordLinkId(f.road) == 0x800401 && f.sure > 0.8,
+                "road memory survives short 5 s pose loss sure=" + f.sure);
+
         ms += 90000;
-        f = t.update(r, underPose(405, 9, ms), ms, null, 0);
+        f = t.update(r, underPose(525, 9, ms), ms, null, 0);
         check(r.recordLinkId(f.road) == 0x800401 && f.sure > 0.8, "still there after a long red light");
         ms += 90000;
-        f = t.update(r, underPose(600, 11, ms), ms, null, 0);
+        f = t.update(r, underPose(720, 11, ms), ms, null, 0);
         check(r.recordLinkId(f.road) == 0x800219, "nothing is remembered across a long gap");
 
         // Without the phone nothing says which of the two it is: between them no road is sure.
@@ -478,6 +510,16 @@ public class HafMapReaderTest {
             VehiclePose poseVol0 = new VehiclePose(37.498, 126.95, 0.0f, 12.0f, 3.0f, 1000L);
             RoadGraphSource.EdgeMatch snap0 = haf.snap(poseVol0, 35.0, 45.0);
             check(snap0 != null && "강남대로".equals(snap0.roadName), "vol0 snap decoded UTF-16LE 강남대로: " + (snap0 == null ? "null" : snap0.roadName));
+            // Separate reader (map thread): shares decoded parcels with original reader, keeps its own file handles.
+            HafMapReader sep = haf.openSeparate();
+            check(sep.isAvailable(), "openSeparate reader available");
+            int loadsBefore = haf.parcelLoads;
+            RoadGraphSource.EdgeMatch sepSnap = sep.snap(poseVol0, 35.0, 45.0);
+            check(sepSnap != null && "강남대로".equals(sepSnap.roadName) && sep.parcelLoads == 0 && haf.parcelLoads == loadsBefore,
+                    "openSeparate reuses parcel already loaded by original reader without reloading");
+            sep.close();
+            sep.close(); // idempotent close must not over-release shared store
+            check(haf.snap(poseVol0, 35.0, 45.0) != null, "closing separate reader leaves original reader usable");
             RoadGraphSource.EdgeMatch ahead = new RoadGraphSource.EdgeMatch(snap0.edgeId,
                     snap0.nodeFrom, snap0.nodeTo, snap0.roadName, snap0.headingDeg,
                     snap0.distanceToNodeToM - 25, 0, 2, null, 1, 1);
@@ -726,11 +768,342 @@ public class HafMapReaderTest {
             check(nySnap != null, "asymmetric ny0 != ny1 parcel seam snaps cleanly");
             seamHaf.close();
 
+            // 7. Shared thread-safe 6-parcel LRU store: load reuse, eviction+reload ids, and two-thread equivalence.
+            sharedParcelStoreTests(tmp, okDir);
+
             haf.close();
             System.out.println("PASS HafMapReaderTest");
         } finally {
             deleteTree(tmp);
         }
+    }
+
+    private static VehiclePose parcelPose7(int i) {
+        return new VehiclePose(37.498, 126.05 + i * 0.10, 0.0f, 12.0f, 3.0f, 1000L);
+    }
+
+    private static void writeSevenParcelFixture(File dir) throws Exception {
+        final int count = 7;
+        int minLon = (int) HafMapReader.toHafUnit(126.00);
+        int minLat = (int) HafMapReader.toHafUnit(37.40);
+        int maxLon = (int) HafMapReader.toHafUnit(126.70);
+        int maxLat = (int) HafMapReader.toHafUnit(37.60);
+        Charset utf16 = Charset.forName("UTF-16LE");
+
+        byte[][] payloads = new byte[count][];
+        boolean[] compressed = new boolean[count];
+        for (int i = 0; i < count; i++) {
+            ByteArrayOutputStream strBos = new ByteArrayOutputStream();
+            byte[] mainB = ("도로" + i).getBytes(utf16);
+            int mainOff = 0;
+            strBos.write(mainB.length); strBos.write(0x02); strBos.write(mainB);
+            if ((strBos.size() & 1) != 0) strBos.write(0);
+            byte[] sideB = ("지선" + i).getBytes(utf16);
+            int sideOff = strBos.size();
+            strBos.write(sideB.length); strBos.write(0x02); strBos.write(sideB);
+            if ((strBos.size() & 1) != 0) strBos.write(0);
+            byte[] strTable = strBos.toByteArray();
+
+            byte[] m0 = withLinkId(0x800100 + i * 16, buildMultiLink(mainOff >> 1, new int[][]{
+                    {10, 20, 1, 1, 1500, 300, 1500, 1500},
+                    {20, 30, 1, 1, 1500, 1500, 1500, 2700},
+            }));
+            byte[] m1 = withLinkId(0x800200 + i * 16, buildMultiLink(sideOff >> 1, new int[][]{
+                    {20, 40, 0, 1, 1500, 1500, 2500, 1500},
+            }));
+
+            int rfOff = 0x2c;
+            int rfHdrLen = 4 + 5 * 6;
+            int b4Off = rfHdrLen;
+            int strBaseOff = rfOff + b4Off + 2 + m0.length + m1.length;
+            if ((strBaseOff & 1) != 0) strBaseOff++;
+
+            byte[] sec = new byte[strBaseOff + strTable.length];
+            ByteBuffer bb = ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN);
+            bb.putInt(0x00, 0x1f00);
+            bb.putInt(0x04, (rfOff >> 1) << 24);
+            bb.putInt(0x1c, strBaseOff >> 1);
+            bb.putInt(rfOff, 0x0000d400);
+            for (int bi = 0; bi < 4; bi++) bb.putInt(rfOff + 4 + bi * 6, -1);
+            bb.putInt(rfOff + 4 + 4 * 6, b4Off >> 1);
+            bb.putShort(rfOff + 4 + 4 * 6 + 4, (short) 2);
+            bb.putShort(rfOff + b4Off, (short) 0);
+            bb.position(rfOff + b4Off + 2);
+            bb.put(m0); bb.put(m1);
+            bb.position(strBaseOff);
+            bb.put(strTable);
+
+            compressed[i] = (i & 1) == 1;
+            payloads[i] = compressed[i] ? compressParcel(sec) : sec;
+        }
+
+        int idxOff = 0x400, t0Off = 0x20, t1Off = 0x60, idxLen = 0xa0;
+        int t2Base = 0x500, secBase = 0x600;
+        int[] secOffs = new int[count];
+        int cursor = secBase;
+        for (int i = 0; i < count; i++) {
+            cursor = (cursor + 3) & ~3;
+            secOffs[i] = cursor;
+            cursor += payloads[i].length;
+        }
+        byte[] vol0 = new byte[cursor + 16];
+        ByteBuffer v0 = ByteBuffer.wrap(vol0).order(ByteOrder.LITTLE_ENDIAN);
+        v0.put("FORMAT_VERSION_04.11.00\0".getBytes("US-ASCII"));
+        v0.position(0x40); v0.put("DATA_VERSION_2026.07.23.00\0".getBytes("US-ASCII"));
+        v0.putInt(0x80, minLon); v0.putInt(0x84, minLat); v0.putInt(0x88, maxLon); v0.putInt(0x8c, maxLat);
+        v0.putShort(0xa2, (short) 0);
+        v0.putInt(0x200, idxOff >> 2);
+        v0.putShort(0x204, (short) (idxLen >> 1));
+        v0.putShort(idxOff + 4, (short) 4); v0.putShort(idxOff + 6, (short) 3); v0.putShort(idxOff + 8, (short) 1);
+        v0.putShort(idxOff + 0x0c, (short) (7 << 11));
+        v0.put(idxOff + 0x0e, (byte) (count - 1)); // nx0 = 7
+        v0.put(idxOff + 0x0f, (byte) 0);           // ny0 = 1
+        v0.put(idxOff + 0x10, (byte) 0);
+        v0.put(idxOff + 0x11, (byte) 0);
+        v0.put(idxOff + 0x12, (byte) 0);
+        v0.put(idxOff + 0x13, (byte) 0);
+        v0.putShort(idxOff + 0x1a, (short) 3000); v0.putShort(idxOff + 0x1c, (short) 3000);
+        v0.putShort(idxOff + 0x1e, (short) (t0Off >> 1));
+
+        for (int i = 0; i < count; i++) {
+            v0.putShort(idxOff + t0Off + i * 8, (short) 0);
+            v0.putShort(idxOff + t0Off + i * 8 + 2, (short) ((t1Off + i * 6) >> 1));
+            v0.putShort(idxOff + t0Off + i * 8 + 6, (short) 8);
+
+            int t2Off = t2Base + i * 32;
+            v0.putShort(idxOff + t1Off + i * 6, (short) (t2Off >> 2));
+            v0.putShort(idxOff + t1Off + i * 6 + 4, (short) (32 >> 1));
+
+            v0.putShort(t2Off, (short) (1 << 1));
+            v0.putInt(t2Off + 4, secOffs[i] >> 2);
+            v0.putInt(t2Off + 8, payloads[i].length | (compressed[i] ? 0x01000000 : 0));
+
+            v0.position(secOffs[i]);
+            v0.put(payloads[i]);
+        }
+
+        File kor = new File(dir, "DATA/NATION/KOR");
+        kor.mkdirs();
+        writeFile(new File(kor, "MapDataVersion.bin"), "KOR.7P.TEST\n".getBytes("US-ASCII"));
+        writeFile(new File(kor, "VIT_KOR_LE_3D.hafp"), vol0);
+    }
+
+    private static String fixtureSignature(HafMapReader reader) {
+        VehiclePose poseVol0 = new VehiclePose(37.498, 126.95, 0.0f, 12.0f, 3.0f, 1000L);
+        VehiclePose poseVol1 = new VehiclePose(37.498, 127.05, 0.0f, 12.0f, 3.0f, 1000L);
+        VehiclePose poseRot = new VehiclePose(37.44733, 126.925, 0.0f, 10.0f, 3.0f, 1000L);
+        VehiclePose poseDiag = new VehiclePose(37.498, 126.98, 0.0f, 10.0f, 3.0f, 1000L);
+
+        RoadGraphSource.EdgeMatch s0 = reader.snap(poseVol0, 35.0, 45.0);
+        RoadGraphSource.EdgeMatch s1 = reader.snap(poseVol1, 35.0, 45.0);
+        RoadGraphSource.EdgeMatch sr = reader.snap(poseRot, 35.0, 45.0);
+        RoadGraphSource.EdgeMatch u = reader.snap(underPose(300, 0, 0), 20.0, 30.0);
+        HudMapMatcher matcher = new HudMapMatcher(reader);
+        Maneuver rightTurn = new Maneuver();
+        rightTurn.type = 2; rightTurn.exitAngle = 90; rightTurn.afterRoad = "테헤란로";
+        HudMapMatcher.MatchResult r0 = matcher.match(poseVol0, rightTurn, 0x43, 222L, 1200L);
+        HudMapMatcher.MatchResult r1 = matcher.match(poseVol1, rightTurn, 0x43, 222L, 1200L);
+        Maneuver rotEx2 = new Maneuver();
+        rotEx2.type = 6; rotEx2.junctionType = 1; rotEx2.roundaboutExit = 2;
+        HudMapMatcher.MatchResult rr = matcher.match(poseRot, rotEx2, 0x60, 185L, 1200L);
+        Maneuver diagMv = new Maneuver();
+        diagMv.type = 2; diagMv.drivingSide = 0;
+        HudMapMatcher.MatchResult rd = matcher.match(poseDiag, diagMv, 0x43, 222L, 1200L);
+        double tun = rr.routeStep == null ? Double.NaN : reader.tunnelOnApproach(sr, 1000, rr.routeStep, 0);
+        int uLink = u == null ? -1 : reader.recordLinkId(u);
+        return (s0 == null ? "null" : s0.roadName) + "|" + (s1 == null ? "null" : s1.roadName)
+                + "|" + r0.confident + ":" + r0.sideStreetMask + ":" + r0.exitRoadName
+                + "|" + r1.confident + ":" + r1.sideStreetMask
+                + "|" + rr.confident + ":" + rr.exitTunnel + ":" + rr.exitRoadName + ":" + Math.round(tun)
+                + "|" + rd.confident + ":" + rd.directionType
+                + "|" + Integer.toHexString(uLink);
+    }
+
+    private static void sharedParcelStoreTests(File tmp, File okDir) throws Exception {
+        File sevenDir = new File(tmp, "seven");
+        writeSevenParcelFixture(sevenDir);
+
+        // (a) Parcel loaded by one reader is reused by the other (count loads) + independent per-reader seq order.
+        HafMapReader r1 = HafMapReader.probeReadOnly(sevenDir);
+        HafMapReader r2 = r1.openSeparate();
+        check(r1.isAvailable() && r2.isAvailable(), "7-parcel shared readers open");
+
+        RoadGraphSource.EdgeMatch r1p0 = r1.snap(parcelPose7(0), 35.0, 45.0);
+        RoadGraphSource.EdgeMatch r1p1 = r1.snap(parcelPose7(1), 35.0, 45.0);
+        check(r1p0 != null && "도로0".equals(r1p0.roadName) && r1.recordLinkId(r1p0) == 0x800100, "r1 parcel 0");
+        check(r1p1 != null && "도로1".equals(r1p1.roadName) && r1.recordLinkId(r1p1) == 0x800110, "r1 parcel 1");
+        check(r1.parcelLoads == 2 && r2.parcelLoads == 0, "r1 loaded 2 parcels, r2 loaded 0");
+
+        // r2 accesses in reverse order (1 then 0): gets hits from shared store with 0 disk loads, own seq numbering.
+        RoadGraphSource.EdgeMatch r2p1 = r2.snap(parcelPose7(1), 35.0, 45.0);
+        RoadGraphSource.EdgeMatch r2p0 = r2.snap(parcelPose7(0), 35.0, 45.0);
+        check(r2.parcelLoads == 0 && r1.parcelLoads == 2,
+                "parcels loaded by r1 are not loaded again by r2 (r2.parcelLoads=" + r2.parcelLoads + ")");
+        check(r2p0 != null && "도로0".equals(r2p0.roadName) && r2.recordLinkId(r2p0) == 0x800100, "r2 parcel 0 match");
+        check(r2p1 != null && "도로1".equals(r2p1.roadName) && r2.recordLinkId(r2p1) == 0x800110, "r2 parcel 1 match");
+        check("도로0".equals(r1.edgeStart(r1p0.edgeId).roadName) && "도로1".equals(r1.edgeStart(r1p1.edgeId).roadName),
+                "r1 edgeIds map to their own parcels");
+        check("도로0".equals(r2.edgeStart(r2p0.edgeId).roadName) && "도로1".equals(r2.edgeStart(r2p1.edgeId).roadName),
+                "r2 edgeIds map to their own parcels even with opposite seq order");
+
+        // (b) Capacity-6 eviction + reload keeps edge ids right on both readers.
+        // Shared LRU currently holds {0 (oldest), 1 (most recent)} after r2.edgeStart(r2p1).
+        // Load 2, 3, 4, 5, 6 via r2 -> {1, 2, 3, 4, 5, 6} (capacity 6 holds 1..6; parcel 0 is evicted!).
+        RoadGraphSource.EdgeMatch[] r2Edges = new RoadGraphSource.EdgeMatch[7];
+        r2Edges[0] = r2p0;
+        r2Edges[1] = r2p1;
+        for (int i = 2; i < 7; i++) {
+            r2Edges[i] = r2.snap(parcelPose7(i), 35.0, 45.0);
+            check(r2Edges[i] != null && ("도로" + i).equals(r2Edges[i].roadName)
+                    && r2.recordLinkId(r2Edges[i]) == 0x800100 + i * 16, "r2 loaded parcel " + i);
+        }
+        check(r2.parcelLoads == 5, "r2 loaded only the 5 unseen parcels, got " + r2.parcelLoads);
+        // Parcel 1 is still in the 6-parcel store (0 loads on r1), proving capacity is 6.
+        int r1LoadsBeforeEvict = r1.parcelLoads;
+        RoadGraphSource.EdgeMatch r1p1Cached = r1.edgeStart(r1p1.edgeId);
+        check(r1p1Cached != null && r1p1Cached.edgeId == r1p1.edgeId
+                && "도로1".equals(r1p1Cached.roadName) && r1.parcelLoads == r1LoadsBeforeEvict,
+                "6th parcel (parcel 1) stays cached in capacity-6 store without reload");
+        // Now LRU order is {2 (oldest), 3, 4, 5, 6, 1}; parcel 0 was evicted.
+        // Touch parcel 0 via r1.edgeStart(old r1p0.edgeId) -> reloads parcel 0 (+1 load, evicts parcel 2) with same id!
+        RoadGraphSource.EdgeMatch r1p0Reloaded = r1.edgeStart(r1p0.edgeId);
+        check(r1p0Reloaded != null && r1p0Reloaded.edgeId == r1p0.edgeId
+                && "도로0".equals(r1p0Reloaded.roadName) && r1.recordLinkId(r1p0Reloaded) == 0x800100
+                && r1.parcelLoads == r1LoadsBeforeEvict + 1,
+                "evicted parcel 0 reloads cleanly via r1's pre-eviction edgeId without mixing ids");
+        // Parcel 0 is now back in the shared store; r2 reuses it with 0 loads and keeps its own edgeId!
+        int r2LoadsBeforeReuse = r2.parcelLoads;
+        RoadGraphSource.EdgeMatch r2p0Again = r2.edgeStart(r2p0.edgeId);
+        check(r2p0Again != null && r2p0Again.edgeId == r2p0.edgeId
+                && "도로0".equals(r2p0Again.roadName) && r2.recordLinkId(r2p0Again) == 0x800100
+                && r2.parcelLoads == r2LoadsBeforeReuse,
+                "r2 reuses reloaded parcel 0 with 0 disk loads and keeps its own edgeId");
+        // Parcel 2 was evicted when parcel 0 reloaded; r2 reloads parcel 2 by its old edgeId and keeps its id!
+        RoadGraphSource.EdgeMatch r2p2Reloaded = r2.edgeStart(r2Edges[2].edgeId);
+        check(r2p2Reloaded != null && r2p2Reloaded.edgeId == r2Edges[2].edgeId
+                && "도로2".equals(r2p2Reloaded.roadName) && r2.recordLinkId(r2p2Reloaded) == 0x800120
+                && r2.parcelLoads == r2LoadsBeforeReuse + 1,
+                "evicted parcel 2 reloads cleanly via r2's pre-eviction edgeId without mixing ids");
+        // Closing r2 leaves r1 able to read both cached and evicted parcels from its own file handles.
+        r2.close();
+        RoadGraphSource.EdgeMatch r1p6 = r1.snap(parcelPose7(6), 35.0, 45.0);
+        RoadGraphSource.EdgeMatch r1p2 = r1.snap(parcelPose7(2), 35.0, 45.0);
+        check(r1p6 != null && "도로6".equals(r1p6.roadName) && r1p2 != null && "도로2".equals(r1p2.roadName),
+                "closing r2 does not break r1 on cached or freshly loaded parcels");
+        r1.close();
+
+        // (c) Two readers on two threads over the multi-volume fixture give identical answers to one reader alone.
+        HafMapReader ref = HafMapReader.probeReadOnly(okDir);
+        final String expectedSig = fixtureSignature(ref);
+        ref.close();
+
+        final HafMapReader mainR = HafMapReader.probeReadOnly(okDir);
+        final HafMapReader bgR = mainR.openSeparate();
+        final CountDownLatch ready = new CountDownLatch(2);
+        final CountDownLatch go = new CountDownLatch(1);
+        final AtomicReference<Throwable> errA = new AtomicReference<Throwable>();
+        final AtomicReference<Throwable> errB = new AtomicReference<Throwable>();
+        Thread tA = new Thread(new Runnable() {
+            public void run() {
+                ready.countDown();
+                try {
+                    go.await(5, TimeUnit.SECONDS);
+                    for (int i = 0; i < 40; i++) {
+                        String sig = fixtureSignature(mainR);
+                        if (!expectedSig.equals(sig)) {
+                            throw new AssertionError("thread A mismatch: " + sig + " vs " + expectedSig);
+                        }
+                    }
+                } catch (Throwable t) { errA.set(t); }
+            }
+        }, "haf-test-a");
+        Thread tB = new Thread(new Runnable() {
+            public void run() {
+                ready.countDown();
+                try {
+                    go.await(5, TimeUnit.SECONDS);
+                    for (int i = 0; i < 40; i++) {
+                        String sig = fixtureSignature(bgR);
+                        if (!expectedSig.equals(sig)) {
+                            throw new AssertionError("thread B mismatch: " + sig + " vs " + expectedSig);
+                        }
+                    }
+                } catch (Throwable t) { errB.set(t); }
+            }
+        }, "haf-test-b");
+        tA.start(); tB.start();
+        check(ready.await(5, TimeUnit.SECONDS), "both fixture threads ready");
+        go.countDown();
+        tA.join(10000L); tB.join(10000L);
+        check(errA.get() == null && errB.get() == null,
+                "two readers on two threads match single reader identically: A=" + errA.get() + " B=" + errB.get());
+        // Multi-vol fixture has 2 parcels; even under cold-miss race, each reader loads at most 2, never on iterations 2..40.
+        check(mainR.parcelLoads <= 2 && bgR.parcelLoads <= 2 && mainR.parcelLoads + bgR.parcelLoads >= 2,
+                "cached parcels are reused across 40 concurrent iterations (loads=" + mainR.parcelLoads + "+" + bgR.parcelLoads + ")");
+        bgR.close();
+        mainR.close();
+
+        // (d) Concurrent eviction + reload across two threads on the 7-parcel fixture keeps every id right.
+        final HafMapReader evA = HafMapReader.probeReadOnly(sevenDir);
+        final HafMapReader evB = evA.openSeparate();
+        final CountDownLatch evReady = new CountDownLatch(2);
+        final CountDownLatch evGo = new CountDownLatch(1);
+        final AtomicReference<Throwable> evErrA = new AtomicReference<Throwable>();
+        final AtomicReference<Throwable> evErrB = new AtomicReference<Throwable>();
+        Thread eA = new Thread(new Runnable() {
+            public void run() {
+                evReady.countDown();
+                try {
+                    evGo.await(5, TimeUnit.SECONDS);
+                    RoadGraphSource.EdgeMatch[] first = new RoadGraphSource.EdgeMatch[7];
+                    for (int round = 0; round < 10; round++) {
+                        for (int i = 0; i < 7; i++) {
+                            RoadGraphSource.EdgeMatch m = evA.snap(parcelPose7(i), 35.0, 45.0);
+                            if (m == null || !("도로" + i).equals(m.roadName) || evA.recordLinkId(m) != 0x800100 + i * 16) {
+                                throw new AssertionError("evA snap mismatch at " + i);
+                            }
+                            if (first[i] == null) first[i] = m;
+                            else if (first[i].edgeId != m.edgeId) throw new AssertionError("evA edgeId drifted at " + i);
+                            RoadGraphSource.EdgeMatch back = evA.edgeStart(first[i].edgeId);
+                            if (back == null || !("도로" + i).equals(back.roadName) || evA.recordLinkId(back) != 0x800100 + i * 16) {
+                                throw new AssertionError("evA edgeStart mismatch at " + i);
+                            }
+                        }
+                    }
+                } catch (Throwable t) { evErrA.set(t); }
+            }
+        }, "haf-evict-a");
+        Thread eB = new Thread(new Runnable() {
+            public void run() {
+                evReady.countDown();
+                try {
+                    evGo.await(5, TimeUnit.SECONDS);
+                    RoadGraphSource.EdgeMatch[] first = new RoadGraphSource.EdgeMatch[7];
+                    for (int round = 0; round < 10; round++) {
+                        for (int i = 6; i >= 0; i--) {
+                            RoadGraphSource.EdgeMatch m = evB.snap(parcelPose7(i), 35.0, 45.0);
+                            if (m == null || !("도로" + i).equals(m.roadName) || evB.recordLinkId(m) != 0x800100 + i * 16) {
+                                throw new AssertionError("evB snap mismatch at " + i);
+                            }
+                            if (first[i] == null) first[i] = m;
+                            else if (first[i].edgeId != m.edgeId) throw new AssertionError("evB edgeId drifted at " + i);
+                            RoadGraphSource.EdgeMatch back = evB.edgeStart(first[i].edgeId);
+                            if (back == null || !("도로" + i).equals(back.roadName) || evB.recordLinkId(back) != 0x800100 + i * 16) {
+                                throw new AssertionError("evB edgeStart mismatch at " + i);
+                            }
+                        }
+                    }
+                } catch (Throwable t) { evErrB.set(t); }
+            }
+        }, "haf-evict-b");
+        eA.start(); eB.start();
+        check(evReady.await(5, TimeUnit.SECONDS), "both eviction threads ready");
+        evGo.countDown();
+        eA.join(10000L); eB.join(10000L);
+        check(evErrA.get() == null && evErrB.get() == null,
+                "concurrent eviction + reload keeps ids right: A=" + evErrA.get() + " B=" + evErrB.get());
+        evB.close();
+        evA.close();
     }
 
     private static void writeRgLaneFixture(File dir) throws Exception {

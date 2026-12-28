@@ -38,9 +38,10 @@ public final class CameraFrame {
         }
     }
 
-    /** Standard spdInfo-5 table entry. V039 changes 3 to 6 only when a
-     * separate priority Safety item has icon 0x76/0x7f in country 1. A TP
-     * camera record alone does not establish that condition. */
+    /** Standard spdInfo-5 table entry outside a school zone. Proven in V039
+     * libExSLNavi and car logs of four drives: while a school-zone item is active
+     * (after its entry record is passed), cameraSafetyAlert 1 or 2 becomes 5 and
+     * 3 becomes 6 ({@link #inSchoolZone}). */
     private static final int TYPE3_ALERT = 3;
 
     /** Proven TP grp-0 speed camera mappings from V039 libExSLNavi.so (GetAipKind -> MakeIconId ->
@@ -94,6 +95,26 @@ public final class CameraFrame {
     public static Out section(int limitKmh, boolean over) {
         if (limitKmh <= 0 || limitKmh > 255) return null;
         return new Out(1, 1, limitKmh, over ? 1 : 0);
+    }
+
+    /**
+     * Stock alert code inside an active school zone: 1 or 2 becomes 5, 3 becomes 6, everything else stays.
+     */
+    public static int schoolZoneAlert(int alert) {
+        if (alert == 1 || alert == 2) return 5;
+        if (alert == 3) return 6;
+        return alert;
+    }
+
+    /**
+     * Applies the stock school-zone cameraSafetyAlert mapping while the car is inside an active school zone
+     * (entry record passed, not the early warning before it). Nothing else in the frame changes.
+     */
+    public static Out inSchoolZone(Out frame, boolean active) {
+        if (frame == null || !active || frame.warningZone != 0) return frame;
+        int mapped = schoolZoneAlert(frame.cameraSafetyAlert);
+        if (mapped == frame.cameraSafetyAlert) return frame;
+        return new Out(frame.speedInfoType, mapped, frame.speedLimit, frame.overSpeedAlarm, frame.warningZone);
     }
 
     /**
