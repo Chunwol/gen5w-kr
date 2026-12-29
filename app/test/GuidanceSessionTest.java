@@ -183,6 +183,23 @@ public final class GuidanceSessionTest {
             eta.status(st);
             check("ETA epoch fills arrival time when TimeRemaining is absent", es.time >= 1700 && es.time <= 1800);
         }
+        {
+            // Standing in traffic the phone repeats the same duration later: the arrival clock is later.
+            Sink js = new Sink(); GuidanceSession jam = new GuidanceSession(js);
+            jam.maneuver(m(7, 1));
+            GuidanceParser.Status st = s(1, "지도 J", 7); st.hasTime = true; st.timeRemaining = 600;
+            jam.status(st);
+            int w = js.timeWrites;
+            jam.status(st);
+            check("same duration at the same moment is not resent", js.timeWrites == w);
+            java.lang.reflect.Field sentArrival = GuidanceSession.class.getDeclaredField("sentArrivalMs");
+            sentArrival.setAccessible(true);
+            sentArrival.setLong(jam, sentArrival.getLong(jam) - 300000L); // as if that send was five minutes ago
+            jam.status(st);
+            check("same duration received later moves the arrival clock", js.timeWrites == w + 1 && js.time == 600);
+            jam.invalidateOutput(); jam.retryOutput();
+            check("lost output resends the arrival clock", js.timeWrites == w + 2);
+        }
         Sink sink = new Sink(); GuidanceSession session = new GuidanceSession(sink);
         session.maneuver(m(7, 1));
         check("no output before route status", sink.writes == 0);

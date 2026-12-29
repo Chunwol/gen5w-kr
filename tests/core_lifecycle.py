@@ -226,7 +226,7 @@ public class CoreLifecycleTest {
     boolean cpTunnelWant, aaTunnelWant;
     boolean posTunnelWant; long posTunnelDist = -1L, posTunnelHoldUntil = -1L, posTunnelFixMs = -1L, posTunnelFixDist = -1L, posTunnelLogged = Long.MIN_VALUE;
     float posTunnelFixSpeed; static final long POS_TUNNEL_HOLD_MS = 600000L;
-    boolean posTollWant; long posTollDist = -1L;
+    boolean posTollWant; long posTollDist = -1L; int cpTollIcon; long cpTollMeters = -1L; boolean cpTollDrawn;
     long cpTunnelDist = -1L, aaTunnelDist = -1L;
     int currentIcon1, currentIcon2;
     long currentDist=-1; String currentRoadName;

@@ -69,10 +69,14 @@ public final class GuidanceSession {
      * TURN_HOLD_MS instead.
      */
     public static final long TURN_HOLD_MS = 5000L;
+    /** The arrival clock is rewritten when the received arrival moved this far from the one shown. */
+    static final long ARRIVAL_RESEND_MS = 60000L;
     private long turnHoldSinceMs = -1L;
     private long remaining = -1, sentRemaining = Long.MIN_VALUE;
     private String destination = "", sentDestination;
     private long timeLeft = -1, sentTimeMinute = Long.MIN_VALUE, timeLeftAtMs = System.currentTimeMillis();
+    /** Wall-clock arrival of the duration as received, and of the one last written (MIN_VALUE: none). */
+    private long timeArrivalMs = -1L, sentArrivalMs = Long.MIN_VALUE;
     private int sentIcon = Integer.MIN_VALUE, sentSecondIcon = Integer.MIN_VALUE;
     private long lastPhoneLaneAtMs = -1L;
     private byte[] stockIdleLanes;
@@ -223,13 +227,16 @@ public final class GuidanceSession {
             if (distance >= 0) { previousTurnDistance = -1; turnHoldSinceMs = -1L; }
         }
         if (update.hasRemaining && (update.distanceRemaining >= 0 || !phoneRoute)) remaining = update.distanceRemaining;
-        if (update.hasTime && (update.timeRemaining >= 0 || !phoneRoute)) { timeLeft = update.timeRemaining; timeLeftAtMs = System.currentTimeMillis(); }
+        if (update.hasTime && (update.timeRemaining >= 0 || !phoneRoute)) {
+            timeLeft = update.timeRemaining; timeLeftAtMs = System.currentTimeMillis();
+            timeArrivalMs = timeLeft < 0 ? -1L : timeLeftAtMs + timeLeft * 1000L;
+        }
         // Naver CarPlay sends no TimeRemaining (-1) but a valid EstimatedTimeOfArrival (id 5, Unix
         // seconds; 2026-11-26 car log: 19:28 start -> ETA 20:04, arrived 20:05). Use it only then.
         if ((!update.hasTime || update.timeRemaining < 0) && update.etaRaw > 0) {
             long now = System.currentTimeMillis();
             long left = update.etaRaw - now / 1000L;
-            if (left >= 0 && left <= 48L * 3600L) { timeLeft = left; timeLeftAtMs = now; }
+            if (left >= 0 && left <= 48L * 3600L) { timeLeft = left; timeLeftAtMs = now; timeArrivalMs = now + left * 1000L; }
         }
         if (update.hasDestination) destination = update.destination == null ? "" : update.destination;
         if (update.hasLaneIndex) {
@@ -418,8 +425,12 @@ public final class GuidanceSession {
         // Only new source data (or ownership/failure invalidation) causes a write.
         // The cluster displays an arrival clock, not a countdown needing minute ticks.
         long minute = seconds < 0 ? -1 : seconds / 60;
-        if (outputAllowed && sink instanceof TimeSink && minute != sentTimeMinute
-                && ((TimeSink)sink).timeRemaining(left)) sentTimeMinute = minute;
+        // Standing in traffic the phone repeats the same duration later: that is a later arrival.
+        long arrival = seconds < 0 ? -1L : timeArrivalMs;
+        boolean arrivalMoved = seconds >= 0 && arrival >= 0 && sentArrivalMs >= 0
+                && Math.abs(arrival - sentArrivalMs) >= ARRIVAL_RESEND_MS;
+        if (outputAllowed && sink instanceof TimeSink && (minute != sentTimeMinute || arrivalMoved)
+                && ((TimeSink)sink).timeRemaining(left)) { sentTimeMinute = minute; sentArrivalMs = arrival; }
     }
     private String desiredDestination;
     private void emitDestination(String name) {
@@ -552,7 +563,7 @@ public final class GuidanceSession {
         lastFrame = null; lastLanes = null;
         sentIcon = Integer.MIN_VALUE; sentSecondIcon = Integer.MIN_VALUE; sentDistance = Long.MIN_VALUE;
         sentManeuverSig = null;
-        sentRemaining = Long.MIN_VALUE; sentDestination = null; sentTimeMinute = Long.MIN_VALUE;
+        sentRemaining = Long.MIN_VALUE; sentDestination = null; sentTimeMinute = Long.MIN_VALUE; sentArrivalMs = Long.MIN_VALUE;
         sentTunnelBucket = Long.MIN_VALUE;
     }
     /** Re-evaluates and emits the active route with current display preferences. */

@@ -308,6 +308,7 @@ public final class CoreService extends Service {
                     }
                 }
                 long tollMeters = StockTurn.tollBeforeManeuver(posTollWant, posTollDist, icon, meters);
+                cpTollIcon = icon; cpTollMeters = meters; cpTollDrawn = tollMeters >= 0L;
                 if (tollMeters >= 0L) {
                     maneuver = null;
                     secondIcon = icon;
@@ -887,6 +888,10 @@ public final class CoreService extends Service {
     /** Map toll plaza ahead of the car on the phone route (stock guide code -> 0xb2); io thread only. */
     private boolean posTollWant;
     private long posTollDist = -1L;
+    /** io thread: the phone turn of the last CarPlay turn write, and whether the toll was drawn instead of it. */
+    private int cpTollIcon;
+    private long cpTollMeters = -1L;
+    private boolean cpTollDrawn;
     private long posTollLogged = Long.MIN_VALUE;
     static final double POS_TOLL_START_M = 1000.0;
 
@@ -913,7 +918,10 @@ public final class CoreService extends Service {
             writeDebugLog("TOLL_POS: " + (want ? "dist=" + bucket + "m via=" + why : "clear why=" + why));
         }
         posTollLogged = bucket;
-        if (session != null && session.hasPhoneRoute()) session.rerender();
+        if (session != null && session.hasPhoneRoute()) {
+            // A toll behind the phone turn is not drawn: car 12/29 08:42 rewrote every channel per 10 m for it.
+            if (StockTurn.tollRedrawNeeded(cpTollDrawn, posTollWant, posTollDist, cpTollIcon, cpTollMeters)) session.rerender();
+        }
         else if (isAaGuidanceActive()) { aaRoute.invalidateOutput(); writeAaRoute(); }
     }
 

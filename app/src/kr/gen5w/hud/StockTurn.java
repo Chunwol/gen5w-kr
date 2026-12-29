@@ -176,6 +176,11 @@ public final class StockTurn {
         return tollMeters;
     }
 
+    /** Whether a new toll distance changes what is drawn: the toll is drawn now, or was at the last turn write. */
+    public static boolean tollRedrawNeeded(boolean drawn, boolean want, long tollMeters, int phoneIcon, long phoneMeters) {
+        return drawn || tollBeforeManeuver(want, tollMeters, phoneIcon, phoneMeters) >= 0L;
+    }
+
     public static int displayType(Maneuver m) {
         return build(m, ClusterIcon.of(m), 0L, true).displayType;
     }
