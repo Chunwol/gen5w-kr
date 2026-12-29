@@ -13,6 +13,7 @@ public final class IoDelayWatch {
     private final String[] names = new String[HISTORY];
     private final long[] starts = new long[HISTORY];
     private final long[] ends = new long[HISTORY];
+    private final long[] cpus = new long[HISTORY];
     private int count;
     private int cursor;
     private String lastFinished = "none";
@@ -20,10 +21,19 @@ public final class IoDelayWatch {
 
     /** Records one completed io job using the same monotonic clock as {@link #checkGuidanceWait}. */
     public void recordJob(String name, long startMs, long endMs) {
+        recordJob(name, startMs, endMs, -1L);
+    }
+
+    /**
+     * @param cpuMs CPU time the io thread itself used in the job, or -1 when unknown. A job that took long
+     *              but used little CPU was waiting (for a core, a lock or another process), not working.
+     */
+    public void recordJob(String name, long startMs, long endMs, long cpuMs) {
         String safe = (name == null || name.isEmpty()) ? "unknown" : name;
         names[cursor] = safe;
         starts[cursor] = startMs;
         ends[cursor] = Math.max(startMs, endMs);
+        cpus[cursor] = cpuMs;
         cursor = (cursor + 1) % HISTORY;
         if (count < HISTORY) count++;
         lastFinished = safe;
@@ -34,7 +44,8 @@ public final class IoDelayWatch {
      *
      * @param queuedAtMs monotonic time when the guidance update was posted to io
      * @param handledAtMs monotonic time when io began handling it
-     * @return formatted {@code GUIDELATE: ms=<wait> last=<name>} line, or null if below threshold or rate-limited
+     * @return formatted {@code GUIDELATE: ms=<wait> last=<name>} line, with {@code job=<wall>/<cpu>} for that job
+     *         when its CPU time is known, or null if below threshold or rate-limited
      */
     public String checkGuidanceWait(long queuedAtMs, long handledAtMs) {
         if (queuedAtMs <= 0L || handledAtMs <= queuedAtMs) return null;
@@ -43,13 +54,16 @@ public final class IoDelayWatch {
         if (lastLogMs != Long.MIN_VALUE && handledAtMs >= lastLogMs && handledAtMs - lastLogMs < RATE_LIMIT_MS) {
             return null;
         }
-        String culprit = findCulprit(queuedAtMs, handledAtMs);
+        int idx = findCulprit(queuedAtMs, handledAtMs);
         lastLogMs = handledAtMs;
-        return "GUIDELATE: ms=" + waitMs + " last=" + culprit;
+        if (idx < 0) return "GUIDELATE: ms=" + waitMs + " last=" + lastFinished;
+        return "GUIDELATE: ms=" + waitMs + " last=" + names[idx]
+                + (cpus[idx] < 0L ? "" : " job=" + (ends[idx] - starts[idx]) + "/" + cpus[idx]);
     }
 
-    private String findCulprit(long queuedAtMs, long handledAtMs) {
-        String bestName = null;
+    /** @return history index of the job that overlapped the wait longest, or -1 */
+    private int findCulprit(long queuedAtMs, long handledAtMs) {
+        int best = -1;
         long bestOverlap = -1L;
         // Walk from oldest to newest so equal overlaps prefer the most recent job.
         int startIdx = count < HISTORY ? 0 : cursor;
@@ -61,9 +75,9 @@ public final class IoDelayWatch {
             long overlap = Math.min(e, handledAtMs) - Math.max(s, queuedAtMs);
             if (overlap >= bestOverlap) {
                 bestOverlap = overlap;
-                bestName = names[idx];
+                best = idx;
             }
         }
-        return bestName != null ? bestName : lastFinished;
+        return best;
     }
 }
