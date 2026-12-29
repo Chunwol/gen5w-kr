@@ -652,6 +652,48 @@ public final class GuidanceSessionTest {
             route.disconnect();
             check("disconnect clears the camera maneuver", route.cameraManeuver() == null);
         }
+        {
+            // A long route: the phone lists every maneuver up front (80 on a 45 minute drive, car log 2026-12-29).
+            // With more than the table held, the turns just ahead were the ones dropped.
+            for (int listed = 0; listed < 2; listed++) {
+                Sink output = new Sink();
+                final long[] now = {1000L};
+                GuidanceSession guidance = new GuidanceSession(output, new GuidanceSession.Clock() { public long nowMs() { return now[0]; } });
+                if (listed == 1) guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,900), n(13,0)));
+                for (int i = 0; i < 300; i++) guidance.maneuver(m(i, i % 2 == 0 ? 2 : 1));
+                guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,300), n(13,1)));
+                check("long route keeps the next turn (listed " + (listed == 0 ? "before" : "after") + " the first status)",
+                        output.tbtIcon == 0x46 && output.tbtDistance == 300);
+                guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,250), n(13,150)));
+                check("long route keeps a turn in the middle", output.tbtIcon == 0x43 && output.tbtDistance == 250);
+                guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,120), n(13,299)));
+                check("long route keeps the last turn", output.tbtIcon == 0x46 && output.tbtDistance == 120);
+            }
+        }
+        {
+            // Past the limit the table gives up what is behind the car first, then what is farthest ahead.
+            Sink output = new Sink();
+            final long[] now = {1000L};
+            GuidanceSession guidance = new GuidanceSession(output, new GuidanceSession.Clock() { public long nowMs() { return now[0]; } });
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,400), n(13,60), n(16,60), n(18,1)));
+            int listed = GuidanceSession.MAX_LISTED + 76, last = 60 + GuidanceSession.MAX_LISTED - 1;
+            for (int i = 0; i < listed; i++) {
+                guidance.maneuver(m(i, i % 2 == 0 ? 2 : 1));
+                Item lanes = new Item(); lanes.id = 2;
+                lanes.groups.add(Arrays.asList(n(0,0),n(1,2),n(2,0,90),n(3,90)));
+                if (i % 2 == 1) lanes.groups.add(Arrays.asList(n(0,1),n(1,2),n(2,0,90),n(3,90)));
+                guidance.message(GuidanceParser.LANES, Arrays.asList(n(0,1), n(1,i), lanes));
+            }
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,300), n(13,61), n(16,61), n(18,1)));
+            check("past the limit the turn just ahead stays", output.tbtIcon == 0x46 && output.tbtDistance == 300);
+            check("past the limit the lanes just ahead stay", output.lanes != null && output.lanes[1] == 2);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,250), n(13,62), n(16,62), n(18,1)));
+            check("past the limit the following turn stays", output.tbtIcon == 0x43 && output.tbtDistance == 250);
+            check("past the limit the following lanes stay", output.lanes != null && output.lanes[1] == 1);
+            guidance.message(GuidanceParser.STATUS, Arrays.asList(n(0,1), n(1,1), n(10,200), n(13,last), n(16,last), n(18,1)));
+            check("past the limit the table reaches as far ahead as it holds", output.tbtIcon == 0x46 && output.tbtDistance == 200);
+            check("past the limit the lane table reaches as far ahead as it holds", output.lanes != null && output.lanes[1] == 2);
+        }
         System.out.println("guidance session: " + passed + " passed");
     }
     static Item text(int id,String value) { Item it = new Item(); it.id=id; it.strings=new String[]{value}; return it; }

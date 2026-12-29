@@ -103,28 +103,51 @@ public final class GuidanceSession {
             GuidanceParser.Lanes old = address == null ? null : laneSets.get(key(address[0], address[1]));
             GuidanceParser.Lanes next = GuidanceParser.lanes(selected, old);
             if (next == null) { clearLaneState(); emitLanes(LaneFrame.clear()); return; }
-            if (laneSets.size() >= 128 && !laneSets.containsKey(key(next.component,next.index))) {
+            if (laneSets.size() >= MAX_LISTED && !laneSets.containsKey(key(next.component,next.index))) {
                 Long victim = null;
-                for (Long candidate : laneSets.keySet()) if (candidate.longValue() != key(component,laneIndex)) { victim = candidate; break; }
-                if (victim != null) laneSets.remove(victim);
+                int worst = Integer.MIN_VALUE;
+                for (Map.Entry<Long, GuidanceParser.Lanes> e : laneSets.entrySet()) {
+                    int rank = dropRank(e.getValue().component, e.getValue().index, laneIndex);
+                    if (rank > worst) { worst = rank; victim = e.getKey(); }
+                }
+                if (dropRank(next.component, next.index, laneIndex) >= worst) return;
+                laneSets.remove(victim);
             }
             laneSets.put(key(next.component,next.index), next);
             lastPhoneLaneAtMs = clock.nowMs();
             if (component >= 0) renderLanes();
         }
     }
+    /**
+     * The phone lists a whole route up front (80 maneuvers on a 45 minute drive, car log 2026-12-29), so the table
+     * must hold a long trip; the limit only bounds a phone that never stops listing.
+     */
+    public static final int MAX_LISTED = 1024;
+
+    /**
+     * Which listed entry to give up first when the table is full, highest first: another route component's, then
+     * one already behind the car (the oldest first), then the one farthest ahead. Never the turn being shown.
+     *
+     * @param here index the phone says is current, or -1 before it said
+     */
+    private int dropRank(int entryComponent, int index, int here) {
+        if (component >= 0 && entryComponent != component) return Integer.MAX_VALUE;
+        if (here >= 0 && index < here) return Integer.MAX_VALUE - 1 - index;
+        return index;
+    }
     public void maneuver(Maneuver m) {
         if (m == null) { disconnect(); return; }
         if (m.appSource == null) m.appSource = this.source;
         long newKey = key(m.component, m.index);
-        if (!maneuvers.containsKey(newKey) && maneuvers.size() >= 128) {
+        if (!maneuvers.containsKey(newKey) && maneuvers.size() >= MAX_LISTED) {
+            int here = current.length == 0 ? -1 : current[0];
             Long victim = null;
-            for (Long candidate : maneuvers.keySet()) {
-                boolean selected = false;
-                for (int index : current) if (candidate.longValue() == key(component, index)) selected = true;
-                if (!selected) { victim = candidate; break; }
+            int worst = Integer.MIN_VALUE;
+            for (Map.Entry<Long, Maneuver> e : maneuvers.entrySet()) {
+                int rank = dropRank(e.getValue().component, e.getValue().index, here);
+                if (rank > worst) { worst = rank; victim = e.getKey(); }
             }
-            if (victim == null) return;
+            if (dropRank(m.component, m.index, here) >= worst) return;
             maneuvers.remove(victim);
         }
         maneuvers.put(newKey, m);

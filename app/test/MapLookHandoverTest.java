@@ -3,6 +3,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import kr.gen5w.core.HudOptions;
+import kr.gen5w.core.CpuShare;
 import kr.gen5w.core.IoDelayWatch;
 import kr.gen5w.core.MapLookHandover;
 import kr.gen5w.hud.CameraFrame;
@@ -171,6 +172,27 @@ public final class MapLookHandoverTest {
         String line2 = watch.checkGuidanceWait(8050L, 8900L);
         check("logs again after rate limit window", "GUIDELATE: ms=850 last=outputRetry".equals(line2));
         check("GUIDELATE line contains no coordinates", !line.contains("lat") && !line.contains("lon"));
+        // A job that took 3 s but used 120 ms of CPU was waiting, not working: both numbers are logged.
+        watch.recordJob("cpStatus", 20000L, 23000L, 120L);
+        check("culprit job's wall and CPU time are logged when known",
+                "GUIDELATE: ms=2900 last=cpStatus job=3000/120".equals(watch.checkGuidanceWait(20100L, 23000L)));
+
+        // 7. CpuShare: scheduler group and whole-unit load from /proc text.
+        check("background group", CpuShare.BG.equals(CpuShare.groupOf("2:cpu:/apps/bg_non_interactive\n1:cpuacct:/uid/10042\n")));
+        check("foreground group", CpuShare.FG.equals(CpuShare.groupOf("2:cpu:/apps\n1:cpuacct:/uid/10042\n")));
+        check("root group counts as foreground", CpuShare.FG.equals(CpuShare.groupOf("2:cpu:/\n")));
+        check("joined controllers", CpuShare.BG.equals(CpuShare.groupOf("3:cpu,cpuacct:/apps/bg_non_interactive\n")));
+        check("cpuacct alone is not the scheduler group",
+                CpuShare.UNKNOWN.equals(CpuShare.groupOf("1:cpuacct:/bg_non_interactive\n")));
+        check("unreadable", CpuShare.UNKNOWN.equals(CpuShare.groupOf(null)) && CpuShare.UNKNOWN.equals(CpuShare.groupOf("")));
+        check("busy share over all cores",
+                CpuShare.busyPercent("cpu  100 0 100 800 0 0 0 0 0 0", "cpu  400 0 200 900 100 0 0 0 0 0") == 66);
+        check("all idle", CpuShare.busyPercent("cpu  1 0 1 100 0 0 0", "cpu  1 0 1 500 0 0 0") == 0);
+        check("no time passed or unreadable gives -1",
+                CpuShare.busyPercent("cpu  1 0 1 100 0 0 0", "cpu  1 0 1 100 0 0 0") == -1
+                        && CpuShare.busyPercent(null, "cpu  1 0 1 100 0 0 0") == -1
+                        && CpuShare.busyPercent("cpu0 1 0 1 100", "cpu  1 0 1 100 0 0 0") == -1
+                        && CpuShare.busyPercent("cpu  9 0 9 900 0 0 0", "cpu  1 0 1 100 0 0 0") == -1);
 
         if (failures != 0) {
             System.out.println("== MapLookHandoverTest: " + failures + " failed");

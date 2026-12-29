@@ -92,6 +92,11 @@ public final class CoreService extends Service {
         IoJob(String name, boolean guidance) { this.name = name; this.guidance = guidance; }
     }
     private volatile boolean stopping;
+    /** Per-thread state of {@link #keepCpuShare}; used only on the thread it describes. */
+    private static final class ShareState { long checkedMs = Long.MIN_VALUE; String seen; int failed; }
+    private static final long CPU_SHARE_CHECK_MS = 5000L;
+    private final ShareState ioShare = new ShareState(), mapShare = new ShareState();
+    private String statOlder, statNewer; // io thread only: first line of /proc/stat at the last two checks
     private boolean switchedOff; // set once in onCreate; nothing else is initialised then
     private boolean bound;
     private boolean registered;
@@ -218,17 +223,25 @@ public final class CoreService extends Service {
             }
             @Override public void dispatchMessage(android.os.Message msg) {
                 long startMs = android.os.SystemClock.uptimeMillis();
+                long cpu0 = android.os.Debug.threadCpuTimeNanos();
                 Runnable cb = msg.getCallback();
                 String name = ioJobName(cb, msg.arg1);
                 if (isGuidanceIoJob(cb, msg.arg1) && msg.getWhen() > 0L) {
                     String late = ioDelayWatch.checkGuidanceWait(msg.getWhen(), startMs);
-                    if (late != null) writeDebugLog(late);
+                    if (late != null) writeDebugLog(late + cpuShareNote());
                 }
                 try {
                     super.dispatchMessage(msg);
                 } finally {
-                    ioDelayWatch.recordJob(name, startMs, android.os.SystemClock.uptimeMillis());
+                    long endMs = android.os.SystemClock.uptimeMillis();
+                    long cpu1 = android.os.Debug.threadCpuTimeNanos();
+                    ioDelayWatch.recordJob(name, startMs, endMs,
+                            cpu0 < 0L || cpu1 < cpu0 ? -1L : (cpu1 - cpu0) / 1000000L);
                     syncMapLookState();
+                    if (keepCpuShare("io", ioShare, endMs)) {
+                        statOlder = statNewer;
+                        statNewer = firstLine(readSmallFile("/proc/stat", 256));
+                    }
                 }
             }
         };
@@ -1852,6 +1865,73 @@ public final class CoreService extends Service {
 
     private long now() { return android.os.SystemClock.elapsedRealtime(); }
 
+    /**
+     * Runs on the thread it is about and keeps that thread out of the background CPU group (see {@link CpuShare}).
+     * Android puts the whole process back there whenever it re-ranks it, so this looks again every few seconds.
+     * A thread that returns from background priority is moved to the foreground group by the platform itself;
+     * nothing else about the process changes. Gives up after three moves that did not take.
+     *
+     * @return true when a check was done now
+     */
+    private boolean keepCpuShare(String who, ShareState st, long uptimeMs) {
+        if (st.checkedMs != Long.MIN_VALUE && uptimeMs >= st.checkedMs && uptimeMs - st.checkedMs < CPU_SHARE_CHECK_MS) {
+            return false;
+        }
+        st.checkedMs = uptimeMs;
+        int tid = Process.myTid();
+        String was = readCpuGroup(tid), now = was;
+        if (!CpuShare.FG.equals(was) && st.failed < 3) {
+            try {
+                Process.setThreadPriority(tid, Process.THREAD_PRIORITY_BACKGROUND);
+                Process.setThreadPriority(tid, Process.THREAD_PRIORITY_DEFAULT);
+            } catch (RuntimeException e) {
+                kr.gen5w.diag.SafeDiagnostic.failure("core.cpu.share", e);
+            } finally {
+                // Never leave the thread at background priority, whatever the group move did.
+                try {
+                    if (Process.getThreadPriority(tid) != Process.THREAD_PRIORITY_DEFAULT) {
+                        Process.setThreadPriority(tid, Process.THREAD_PRIORITY_DEFAULT);
+                    }
+                } catch (RuntimeException ignored) { }
+            }
+            now = readCpuGroup(tid);
+            st.failed = CpuShare.FG.equals(now) ? 0 : st.failed + 1;
+        }
+        if (st.seen == null || !was.equals(st.seen) || !now.equals(was)) {
+            writeDebugLog("CPUSHARE: thread=" + who + " was=" + was + " now=" + now);
+        }
+        st.seen = now;
+        return true;
+    }
+    private static String readCpuGroup(int tid) {
+        return CpuShare.groupOf(readSmallFile("/proc/self/task/" + tid + "/cgroup", 256));
+    }
+    /** io thread: the group this thread is in now and how busy all cores were since the check before last. */
+    private String cpuShareNote() {
+        int busy = CpuShare.busyPercent(statOlder != null ? statOlder : statNewer,
+                firstLine(readSmallFile("/proc/stat", 256)));
+        return " grp=" + readCpuGroup(Process.myTid()) + (busy < 0 ? "" : " busy=" + busy);
+    }
+    private static String firstLine(String text) {
+        if (text == null) return null;
+        int end = text.indexOf('\n');
+        return end < 0 ? text : text.substring(0, end);
+    }
+    /** At most {@code max} bytes of a small /proc file, or null. */
+    private static String readSmallFile(String path, int max) {
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(path);
+            byte[] buf = new byte[max];
+            int n = in.read(buf);
+            return n <= 0 ? null : new String(buf, 0, n, "US-ASCII");
+        } catch (java.io.IOException e) {
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (java.io.IOException ignored) { }
+        }
+    }
+
     private String ioJobName(Runnable cb, int tag) {
         if (cb instanceof IoJob) return ((IoJob) cb).name;
         if (cb == outputRetry) return "outputRetry";
@@ -1986,6 +2066,8 @@ public final class CoreService extends Service {
         final HafAipCameraReader.SchoolZonePass schoolPass;
         final boolean hasNoticeReader, hasHumpReader;
         final HafAdasSpeedReader.Limit roadLimit;
+        /** CPU time the look itself used; set on mapWorker before the result is posted, -1 unknown. */
+        long cpuMs = -1L;
 
         MapLookResult(MapLookHandover.Request req, long tookMs, boolean hasRoadStats, int scans, int loads,
                 boolean onRoad, boolean roadConfident, boolean underpass, boolean hasRoute, int roadLinkId,
@@ -2183,7 +2265,9 @@ public final class CoreService extends Service {
         boolean hasRoads = roads != null && roads.isAvailable();
         int scans0 = hasRoads ? roads.outgoingScans : 0;
         int loads0 = hasRoads ? roads.parcelLoads : 0;
+        keepCpuShare("map", mapShare, android.os.SystemClock.uptimeMillis());
         long beginMs = now();
+        long cpu0 = android.os.Debug.threadCpuTimeNanos();
         MapLookResult result;
         try {
             HafAipCameraReader cam = cameraReader;
@@ -2326,6 +2410,8 @@ public final class CoreService extends Service {
                     e.getClass().getSimpleName(), null, null, null, HafAipCameraReader.SchoolZonePass.NONE,
                     false, false, null);
         }
+        long cpu1 = android.os.Debug.threadCpuTimeNanos();
+        if (cpu0 >= 0L && cpu1 >= cpu0) result.cpuMs = (cpu1 - cpu0) / 1000000L;
         final MapLookResult out = result;
         if (!stopping && io != null) {
             io.post(new IoJob("mapApply", false) {
@@ -2337,7 +2423,7 @@ public final class CoreService extends Service {
     /** io thread: applies a completed map look if still fresh/current, adjusting distances for look latency. */
     private void applyMapLookResult(MapLookResult res) {
         if (!stopping && res.tookMs >= SLOW_MAP_WORK_MS) {
-            writeDebugLog("MAPWORK: ms=" + res.tookMs + (res.hasRoadStats
+            writeDebugLog("MAPWORK: ms=" + res.tookMs + (res.cpuMs < 0L ? "" : " cpu=" + res.cpuMs) + (res.hasRoadStats
                     ? " scans=" + res.scans + " loads=" + res.loads : ""));
         }
         if (!mapLook.acceptResult(res.req.seq, res.req.epoch, stopping)) return;
