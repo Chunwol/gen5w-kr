@@ -8,7 +8,7 @@ module=ast.parse((ROOT/'tests/dipo_relay_runtime.py').read_text())
 STUBS=ast.literal_eval(next(n.value for n in module.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='STUBS' for t in n.targets)))
 STUBS.update({
 'android/net/LocalSocketAddress.java':'''package android.net;public class LocalSocketAddress{public final String name;public LocalSocketAddress(String n){this.name=n;}}''',
-'android/net/LocalSocket.java':'''package android.net;public class LocalSocket{public static final java.util.List<byte[]> sent=new java.util.ArrayList<byte[]>();public void setSoTimeout(int ms){}public void connect(LocalSocketAddress a){}public java.io.OutputStream getOutputStream(){return new java.io.ByteArrayOutputStream(){public void flush(){sent.add(toByteArray());reset();}};}public void close(){}}''',
+'android/net/LocalSocket.java':'''package android.net;public class LocalSocket{public static final java.util.List<byte[]> sent=new java.util.ArrayList<byte[]>();boolean connected;public void setSoTimeout(int ms)throws java.io.IOException{if(!connected)throw new java.io.IOException("socket not created");}public void connect(LocalSocketAddress a){connected=true;}public java.io.OutputStream getOutputStream(){return new java.io.ByteArrayOutputStream(){public void flush(){sent.add(toByteArray());reset();}};}public void close(){}}''',
 'android/content/ContentResolver.java':'''package android.content;public class ContentResolver{}''',
 'android/provider/Settings.java':'''package android.provider;public final class Settings{public static final class System{public static final java.util.Map<String,Integer> VALUES=new java.util.HashMap<String,Integer>();public static int getInt(android.content.ContentResolver r,String name,int def){Integer v=VALUES.get(name);return v!=null?v.intValue():def;}}}''',
 'com/hkmc/userprofile/UserProfileManager.java':'''package com.hkmc.userprofile;public class UserProfileManager{public int userType;public int getUserType(){return userType;}}''',
@@ -85,6 +85,13 @@ public class AdapterTest {
   Hook.call("dropOneArg",nc,new com.hkmc.cluster.NavigationCluster.CrossroadName());
   Hook.call("dropOneArg",nc,new byte[]{1});
   check(nc.tbtCalls==1&&nc.subCalls==0&&nc.sub2cCalls==0&&nc.remainCalls==0&&nc.crossCalls==0&&nc.laneCalls==0,"idle stock TBT calls suppressed while phone guiding");
+  // Code review 2026-12-29: the stub accepted setSoTimeout() before connect(), the car does not.
+  byte[] idleLane=new byte[81]; idleLane[0]=(byte)0xf1; idleLane[1]=1; idleLane[0x13]=1;
+  Hook.call("dropOneArg",nc,idleLane);
+  for(int waited=0;waited<2000&&android.net.LocalSocket.sent.isEmpty();waited+=20)Thread.sleep(20);
+  check(android.net.LocalSocket.sent.size()==1&&android.net.LocalSocket.sent.get(0).length==97
+      &&android.net.LocalSocket.sent.get(0)[0]=='S'&&android.net.LocalSocket.sent.get(0)[3]=='1'
+      &&(android.net.LocalSocket.sent.get(0)[16]&255)==0xf1&&nc.laneCalls==0,"dropped stock idle lane frame is forwarded to the core");
   Hook.call("dropPe00",nc,0,0,0,0,0,0);
   check(nc.pe00Calls==0,"unrelated stock tunnel packet suppressed during phone route");
   Hook.call("dropPe00",nc,0,0,0,1,0,0);

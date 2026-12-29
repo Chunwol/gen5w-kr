@@ -14,6 +14,16 @@ public final class SwitchRequest {
 
     private SwitchRequest() { }
 
+    /**
+     * The removal token to put in a request. Once the script has taken the removal (its state starts with the
+     * token) the token is left out: the script returns right after a removal request, so with the token in every
+     * later request "save diagnosis" and the switches did nothing until the screen was reopened.
+     */
+    public static String removeToSend(String token, String removedState, boolean blocked) {
+        if (blocked || token == null) return null;
+        return removedState != null && removedState.startsWith(token + ":") ? null : token;
+    }
+
     public static boolean validProjectionKey(String key) {
         return ProjectionSettings.KEY_CP_SPLIT.equals(key)
                 || ProjectionSettings.KEY_AA_SPLIT.equals(key)

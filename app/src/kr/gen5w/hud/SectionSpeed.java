@@ -39,11 +39,15 @@ public final class SectionSpeed {
      */
     public void tick(int id, int grp, int type, int sub, int limitKmh, double distM, String roadName, double movedM) {
         String here = roadName == null ? "" : roadName;
+        boolean wasActive = active;
         if (lastId != NONE && id != lastId && lastDistM <= PASS_DISTANCE_M) {
             passed(lastId, lastGrp, lastType, lastSub, lastLimit, lastRoad);
         }
         if (active) {
-            sinceStartM += Math.max(0.0, movedM);
+            // The tick that opens the section was driven before the start camera and has no time counted yet:
+            // adding it doubled the average of the first second (184 for 92 km/h) and it stayed above a
+            // 100 km/h limit for about 11 s. A distance that is not a number would spoil the sum for good.
+            if (wasActive && movedM > 0.0 && !Double.isInfinite(movedM)) sinceStartM += movedM;
             if (sinceStartM > MAX_SECTION_M) active = false;
             if (!road.isEmpty() && !here.isEmpty()) {
                 offRoad = road.equals(here) ? 0 : offRoad + 1;

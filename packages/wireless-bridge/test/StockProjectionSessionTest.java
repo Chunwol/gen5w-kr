@@ -677,6 +677,10 @@ public final class StockProjectionSessionTest {
         oemConnectingRetainsOwnershipWithoutAcceptedRequest();
         oemConnectingDoesNotDiagnoseMissingCredentials();
         lateBootstrapInspectionCannotDispatchConnect();
+        // Code review 2026-12-29: a second phone's state acted on a live wireless CarPlay session.
+        check(StockProjectionSession.concernsRelay(false, false), "without a CarPlay session any candidate's state counts");
+        check(StockProjectionSession.concernsRelay(true, true), "the session's own phone still counts");
+        check(!StockProjectionSession.concernsRelay(true, false), "another phone's state does not touch a live CarPlay session");
         System.out.println("PASS StockProjectionSessionTest");
     }
 }

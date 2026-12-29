@@ -158,6 +158,14 @@ public final class ApPresence {
         return peers(procTcp, procTcp6, CARPLAY_PORT);
     }
 
+    /**
+     * Whether a periodic check is due. {@code lastMs == Long.MIN_VALUE} means it never ran: subtracting that
+     * overflows to a negative number, which kept the wireless AA phone check from ever starting on its own.
+     */
+    public static boolean due(long nowMs, long lastMs, long everyMs) {
+        return lastMs == Long.MIN_VALUE || nowMs - lastMs >= everyMs;
+    }
+
     /** Remote address keys of ESTABLISHED sockets whose local port is localPort. */
     public static Set<String> peers(String procTcp, String procTcp6, int localPort) {
         Set<String> out = new HashSet<String>();

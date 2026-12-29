@@ -67,6 +67,15 @@ public final class SwitchRequestTest {
                 "12345678-1234-1234-1234-123456789abc", "evil", true));
         flagWriter.close();
         target.delete();
+        // Code review 2026-12-29: the removal token rode along with every later request.
+        check("a new removal is requested", "4711".equals(SwitchRequest.removeToSend("4711", "none", false)));
+        check("no token, no removal", SwitchRequest.removeToSend(null, "4711:done", false) == null);
+        check("a blocked screen requests nothing", SwitchRequest.removeToSend("4711", "none", true) == null);
+        check("a removal the script took is not requested again",
+                SwitchRequest.removeToSend("4711", "4711:working", false) == null
+                        && SwitchRequest.removeToSend("4711", "4711:failed:step", false) == null
+                        && SwitchRequest.removeToSend("4711", "4711:done", false) == null);
+        check("an older removal's state does not hide a new one", "4712".equals(SwitchRequest.removeToSend("4712", "4711:done", false)));
         if (failures != 0) { System.out.println("== SwitchRequest: " + failures + " failed"); System.exit(1); }
         System.out.println("== SwitchRequest: all passed");
     }

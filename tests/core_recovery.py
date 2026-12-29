@@ -220,6 +220,7 @@ public class HudHealthTest {
     Handler io=new Handler(); Session session=new Session();
     long now() { return 0; }
     boolean stopping; String ownerState="UNKNOWN";
+    static final long HUD_HEALTH_WRITE_MS=3000L; String hudHealthOwner; long hudHealthAtMs=-1L;
     java.io.File folder;
     java.io.File getFilesDir() { return folder; }
     void refreshOwnership() {}
@@ -241,11 +242,21 @@ public class HudHealthTest {
         service.ownerState="STOCK"; service.outputRetry.run();
         result=new String(java.nio.file.Files.readAllBytes(status.toPath()),"US-ASCII");
         if(!result.equals("123 STOCK\n")) throw new AssertionError("heartbeat must replace ownership atomically");
+        // An unchanged owner is written every 3 s, not every second (each write is an fsync on the guidance thread).
+        status.delete(); android.os.SystemClock.now=125999; service.outputRetry.run();
+        if(status.exists()) throw new AssertionError("unchanged heartbeat rewritten within 3 s");
+        android.os.SystemClock.now=126000; service.outputRetry.run();
+        result=new String(java.nio.file.Files.readAllBytes(status.toPath()),"US-ASCII");
+        if(!result.equals("126 STOCK\n")) throw new AssertionError("unchanged heartbeat not refreshed after 3 s");
+        android.os.SystemClock.now=123000; service.ownerState="AA";
+        java.nio.file.Files.write(status.toPath(),"123 STOCK\n".getBytes("US-ASCII"));
         new java.io.File(service.folder,"hud-health.status.tmp").mkdir();
         java.io.ByteArrayOutputStream diagnostics=new java.io.ByteArrayOutputStream();java.io.PrintStream original=System.err;
         try {System.setErr(new java.io.PrintStream(diagnostics));service.outputRetry.run();}finally{System.setErr(original);}
         if(!diagnostics.toString("UTF-8").contains("core.hud.heartbeat.write"))throw new AssertionError("heartbeat write failure lost");
         if(!new String(java.nio.file.Files.readAllBytes(status.toPath()),"US-ASCII").equals("123 STOCK\n"))throw new AssertionError("failed heartbeat corrupted last observation");
+        new java.io.File(service.folder,"hud-health.status.tmp").delete(); service.outputRetry.run();
+        if(!new String(java.nio.file.Files.readAllBytes(status.toPath()),"US-ASCII").equals("123 AA\n"))throw new AssertionError("failed heartbeat not retried at the next tick");
         System.out.println("PASS periodic HUD ownership heartbeat");
     }
 '''
@@ -254,7 +265,7 @@ with tempfile.TemporaryDirectory(prefix='gen5w-health-') as tmp:
     path.write_text(harness+methods+'\n}', encoding='utf-8')
     clock=Path(tmp)/'android/os/SystemClock.java'
     clock.parent.mkdir(parents=True)
-    clock.write_text('package android.os; public class SystemClock { public static long elapsedRealtime() { return 123000; } }',encoding='utf-8')
+    clock.write_text('package android.os; public class SystemClock { public static long now = 123000; public static long elapsedRealtime() { return now; } }',encoding='utf-8')
     atomic=Path(tmp)/'android/util/AtomicFile.java'
     atomic.parent.mkdir(parents=True)
     atomic.write_text('''package android.util;
