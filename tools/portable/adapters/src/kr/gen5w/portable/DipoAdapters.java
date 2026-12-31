@@ -617,6 +617,7 @@ public final class DipoAdapters {
       throws Throwable {
     kr.gen5w.diag.DebugTrace.event("cp.session.finalized", reason);
     SCREEN_RECOVERY.finalized();
+    LocationFeed.finalized();
     setMaskedMode(null);
     DipoAutoLaunch.finalized(receiver);
     long[] finalizeTicket = new long[1];
@@ -689,8 +690,10 @@ public final class DipoAdapters {
   }
   public static void binderNotify(Object receiver, int what, int arg1, int arg2,
                                   Object message, int handle) throws Throwable {
-    if (!RelayBridge.dropListenerNotify(what))
+    boolean dropped = RelayBridge.dropListenerNotify(what);
+    if (!dropped)
       Hook.original(handle, receiver, new Object[] {what, arg1, arg2, message});
+    LocationFeed.notified(receiver, what, dropped, message);
   }
   public static void localConnected(Object receiver, int component, Object name,
                                     int handle) throws Throwable {

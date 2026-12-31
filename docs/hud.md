@@ -101,6 +101,15 @@ CarPlay 상태 알림의 `DistanceRemaing`(id 7, 미터)을 `NavigationCluster.u
 
 고속도로 전용 `updateTPHighwayMode` 경로는 앱 입력과 V039 실제 출력이 연결됐다는 증거가 없어 호출하지 않습니다. 순정 과속·카메라 경고는 별도 순정 채널이며 이 앱이 생성하지 않습니다. Android Auto 회전 정보가 갱신되면 순정 Google Projection(GPM)과 같은 "경고 없음" 트랩 패킷(`updateTBTTrapInfo`)을 회전 갱신마다 보내므로, 그 순간 순정 내비가 표시 중이던 경고는 지워질 수 있습니다(순정 내비 안내 중에는 보내지 않습니다).
 
+### 현재 도로
+
+카메라·방지턱·보호구역·터널·요금소와 교차로 찾기는 모두 "지금 달리는 도로"에서 시작합니다. 0.3.194부터 순정 내비 엔진이 판정한 도로를 먼저 씁니다.
+
+- `com.mnsoft.navi` 안의 `StockRoadForwarder`가 폰 안내 중에만 0.25초마다 엔진의 표시 위치(`CService::GetVehiclePosition`)를 읽어 도로 번호·구역 번호·진행 방향을 코어로 보냅니다. 엔진 코드 18곳의 SHA-256이 확인한 판과 다르면 읽지 않습니다.
+- `HafMapReader.stockEdge`가 그 번호의 도로를 우리 지도에서 찾습니다. 값은 2.5초까지 쓰고, 그동안 달린 거리만큼 앞으로 옮깁니다.
+- 쓸 수 없으면 `RoadTracker`의 추정을 씁니다. 엔진 값을 쓰는 동안에도 세 번에 한 번 추정해 `TRACK: ... src=stock own= same=`에 남깁니다.
+- 교차로 찾기(`HudMapMatcher.match`)는 지도 스레드에서만 돕니다(`JunctionLook`). 확실한 답은 1초, 아니면 0.5초마다 다시 찾고, 답이 바뀌면 화면을 다시 그립니다.
+
 JVM 검사는 파싱·상태·V039 분기표·프레임 변환을 검증하고 APK 빌드는 Android 4.4 호환 코드를 확인합니다. 네이버지도·티맵·카카오내비의 Android/iPhone 실차 표시 성공, 순정 경고와의 동시 표출, 차선의 물리적 좌우 순서, 고속도로 전용 화면은 [실차 검증](validation.md)이 끝나기 전까지 지원 확정으로 표시하지 않습니다.
 
 ## 2026-11-26 stock-source audit (source edits only)

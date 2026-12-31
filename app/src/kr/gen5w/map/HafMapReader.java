@@ -867,6 +867,79 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
         return best;
     }
 
+    /** The engine puts its place on the road itself; farther off the number means another road than ours. */
+    static final double STOCK_MAX_M = 12.0;
+    /** Without the number: the only road this close to the engine's place, with the next one this much farther. */
+    static final double STOCK_ALONE_M = 3.0, STOCK_ALONE_GAP_M = 4.0;
+
+    /**
+     * The road the stock engine has the car on, {@code drivenM} further along (driven since the engine was asked), or
+     * null when our map has no such road there. Found by the link's number, else by the place alone.
+     */
+    public synchronized EdgeMatch stockEdge(StockRoad at, double drivenM) {
+        if (!available || at == null || at.status != StockRoad.OK) return null;
+        if (at.lonU < minLonU || at.lonU >= maxLonU || at.latU < minLatU || at.latU >= maxLatU) return null;
+        DecodedParcel home = loadParcelByGlobalCell(globalCellX(at.lonU), globalCellY(at.latU));
+        if (home == null) return null;
+        StockHits hits = new StockHits();
+        stockEdgeIn(home, at, hits);
+        if (nearParcelEdge(home, at.lonU, at.latU)) {
+            for (DecodedParcel next : findNeighborParcels(home, at.lonU, at.latU)) stockEdgeIn(next, at, hits);
+        }
+        EdgeMatch found = hits.named != null ? hits.named
+                : hits.nearestM <= STOCK_ALONE_M && hits.secondM - hits.nearestM >= STOCK_ALONE_GAP_M ? hits.nearest : null;
+        if (found == null) return null;
+        DecodedParcel parcel = parcelBySeq((found.edgeId >>> 17) & 0x3fff);
+        return parcel == null ? null : makeEdgeMatch(parcel, (found.edgeId >>> 1) & 0xffff, (found.edgeId & 1) != 0,
+                found.headingDeg, Math.max(0.0, found.distanceToNodeToM - Math.max(0.0, drivenM)),
+                found.crossTrackErrorM, 1f);
+    }
+
+    /** The nearest road with the engine's number, and the nearest of any number with how far the next one is. */
+    private static final class StockHits {
+        EdgeMatch named, nearest;
+        double nearestM = Double.MAX_VALUE, secondM = Double.MAX_VALUE;
+    }
+
+    private void stockEdgeIn(DecodedParcel dp, StockRoad at, StockHits hits) {
+        if (dp == null || dp.linkIds == null) return;
+        double cosLat = Math.max(0.1, Math.cos(Math.toRadians(at.latU / HAF_UNITS_PER_DEGREE)));
+        double scaleLatM = 111194.9 / HAF_UNITS_PER_DEGREE, scaleLonM = scaleLatM * cosLat;
+        int wanted = at.linkId();
+        for (int si = 0; si < dp.subCount; si++) {
+            int base = dp.polyOff[si], cnt = dp.polyCnt[si] & 0xffff;
+            double nearest = STOCK_MAX_M, along = 0.0, before = 0.0, heading = 0.0;
+            boolean found = false;
+            for (int k = 0; k + 1 < cnt; k++) {
+                double ax = (dp.ptsLonU[base + k] - at.lonU) * scaleLonM, ay = (dp.ptsLatU[base + k] - at.latU) * scaleLatM;
+                double vx = (dp.ptsLonU[base + k + 1] - at.lonU) * scaleLonM - ax;
+                double vy = (dp.ptsLatU[base + k + 1] - at.latU) * scaleLatM - ay;
+                double len = Math.sqrt(vx * vx + vy * vy);
+                double t = len <= 1e-6 ? 0.0 : Math.max(0.0, Math.min(1.0, -(ax * vx + ay * vy) / (len * len)));
+                double cx = ax + t * vx, cy = ay + t * vy, d = Math.sqrt(cx * cx + cy * cy);
+                if (d < nearest) {
+                    nearest = d; along = before + t * len; found = true;
+                    heading = bearingHaf(dp.ptsLonU[base + k], dp.ptsLatU[base + k], dp.ptsLonU[base + k + 1], dp.ptsLatU[base + k + 1]);
+                }
+                before += len;
+            }
+            if (!found) continue;
+            // A one-way road is only driven its way, whatever the record says.
+            int way = dp.oneWay[si] & 0xff;
+            boolean rev = way == 2 || way != 1 && !at.forward;
+            boolean named = dp.linkIds[si] == wanted;
+            if (!named && nearest > STOCK_ALONE_M + STOCK_ALONE_GAP_M) continue;
+            EdgeMatch edge = makeEdgeMatch(dp, si, rev, (float) (rev ? VehiclePose.normalize360(heading + 180.0) : heading),
+                    rev ? along : Math.max(0.0, dp.lengthM[si] - along), nearest, 1f);
+            if (named && (hits.named == null || nearest < hits.named.crossTrackErrorM)) hits.named = edge;
+            if (nearest < hits.nearestM) {
+                hits.secondM = hits.nearestM; hits.nearestM = nearest; hits.nearest = edge;
+            } else {
+                hits.secondM = Math.min(hits.secondM, nearest);
+            }
+        }
+    }
+
     private EdgeMatch recordEdgeIn(DecodedParcel dp, int lonU, int latU, float headingDeg, int linkId, boolean directed,
             EdgeMatch best) {
         if (dp == null || dp.bothRecordIds == null) return best;

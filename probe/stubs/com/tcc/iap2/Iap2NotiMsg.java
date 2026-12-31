@@ -13,6 +13,7 @@ public class Iap2NotiMsg implements android.os.Parcelable {
 
     public class Iap2ObjGroup {
         public int getItemCnt() { throw new RuntimeException("stub"); }
+        public void addObject(int id) { throw new RuntimeException("stub"); }
         public Iap2ObjItem getObjItem(int i) { throw new RuntimeException("stub"); }
     }
 

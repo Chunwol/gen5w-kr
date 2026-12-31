@@ -286,6 +286,9 @@ public final class I18n {
         add("폰이 따로 알리지 않는 톨게이트를 지도로 찾아 먼저 안내합니다.", "Finds toll plazas the phone does not announce on the map and announces them first.");
         add("도착 예정 시각", "Arrival time");
         add("남은 거리와 함께 목적지 도착 예정 시각을 표시합니다.", "Shows the arrival time at the destination with the remaining distance.");
+        add("순정 내비 도로 판정 사용", "Use the stock navigation's road");
+        add("지금 달리는 도로를 순정 내비가 판정한 대로 씁니다. 지하차도 옆이나 나란한 도로에서 더 정확합니다. 끄면 GPS 위치로 직접 찾습니다.",
+                "The road you are on is taken from the stock navigation. More exact beside underpasses and on parallel roads. Off: found from the GPS position.");
         add("폰 안내 우선", "Phone guidance first");
         add("순정 내비 목적지가 남아 있어도 CarPlay·Android Auto 안내가 시작되면 HUD에 폰 안내를 표시합니다. 폰 안내가 끝나면 순정 안내로 돌아갑니다.", "When CarPlay or Android Auto guidance starts, the HUD shows it even if a stock navigation destination is still set. It returns to stock guidance when the phone guidance ends.");
         add("HUD 경고 시작 거리", "HUD warning distances");

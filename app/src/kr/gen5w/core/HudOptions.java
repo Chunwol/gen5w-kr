@@ -21,6 +21,8 @@ public final class HudOptions {
             BUMP = "bump", TUNNEL = "tunnel", TOLL = "toll", ARRIVAL = "arrival";
     /** Phone (CarPlay/AA) guidance takes the HUD even while a stock navigation route is still set. */
     public static final String PHONE_FIRST = "phone_first";
+    /** The road the stock navigation engine has the car on is used instead of our own estimate. */
+    public static final String STOCK_ROAD = "stock_road";
     /** Start distances in metres. A stored camera distance of 0 ("stock", up to 0.3.180) falls back to the default. */
     public static final String CAMERA_M = "camera_m", SCHOOL_M = "school_m", BUMP_M = "bump_m",
             TUNNEL_M = "tunnel_m", TOLL_M = "toll_m";
@@ -32,20 +34,20 @@ public final class HudOptions {
     public static final int[] TUNNEL_CHOICES = {300, 500, 1000};
     public static final int[] TOLL_CHOICES = {300, 500, 1000};
 
-    static final String[] FLAGS = {LANES, CAMERA, SECTION, SCHOOL, BUMP, TUNNEL, TOLL, ARRIVAL, PHONE_FIRST};
+    static final String[] FLAGS = {LANES, CAMERA, SECTION, SCHOOL, BUMP, TUNNEL, TOLL, ARRIVAL, PHONE_FIRST, STOCK_ROAD};
     static final String[] DISTANCES = {CAMERA_M, SCHOOL_M, BUMP_M, TUNNEL_M, TOLL_M};
 
-    public final boolean lanes, camera, section, school, bump, tunnel, toll, arrival, phoneFirst;
+    public final boolean lanes, camera, section, school, bump, tunnel, toll, arrival, phoneFirst, stockRoad;
     public final int cameraM, schoolM, bumpM, tunnelM, tollM;
 
     private HudOptions(boolean[] f, int[] d) {
         lanes = f[0]; camera = f[1]; section = f[2]; school = f[3];
-        bump = f[4]; tunnel = f[5]; toll = f[6]; arrival = f[7]; phoneFirst = f[8];
+        bump = f[4]; tunnel = f[5]; toll = f[6]; arrival = f[7]; phoneFirst = f[8]; stockRoad = f[9];
         cameraM = d[0]; schoolM = d[1]; bumpM = d[2]; tunnelM = d[3]; tollM = d[4];
     }
 
     public static HudOptions defaults() {
-        return new HudOptions(new boolean[] {true, true, true, true, true, true, true, true, true},
+        return new HudOptions(new boolean[] {true, true, true, true, true, true, true, true, true, true},
                 new int[] {500, 150, 100, 1000, 1000});
     }
 
@@ -153,7 +155,7 @@ public final class HudOptions {
         return false;
     }
 
-    private boolean[] flags() { return new boolean[] {lanes, camera, section, school, bump, tunnel, toll, arrival, phoneFirst}; }
+    private boolean[] flags() { return new boolean[] {lanes, camera, section, school, bump, tunnel, toll, arrival, phoneFirst, stockRoad}; }
 
     private int[] distances() { return new int[] {cameraM, schoolM, bumpM, tunnelM, tollM}; }
 

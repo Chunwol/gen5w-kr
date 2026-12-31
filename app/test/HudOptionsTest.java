@@ -17,6 +17,9 @@ public final class HudOptionsTest {
         check("defaults: phone guidance first", d.phoneFirst);
         check("phone_first=off is kept", !HudOptions.parse("phone_first=off\n").phoneFirst && !d.with(HudOptions.PHONE_FIRST, "off").phoneFirst);
         check("an older options file without phone_first keeps it on", HudOptions.parse("lanes=on\ncamera=on\n").phoneFirst);
+        check("defaults: the stock navigation's road", d.stockRoad && HudOptions.parse("lanes=on\n").stockRoad);
+        check("stock_road=off is kept", !HudOptions.parse("stock_road=off\n").stockRoad
+                && !HudOptions.parse(d.with(HudOptions.STOCK_ROAD, "off").format()).stockRoad);
         check("defaults: distances", d.cameraM == 500 && d.schoolM == 150 && d.bumpM == 100 && d.tunnelM == 1000 && d.tollM == 1000);
         check("defaults match the old constants", d.schoolM == (int) ZoneWarning.SCHOOL_START_M && d.bumpM == (int) ZoneWarning.BUMP_START_M);
 

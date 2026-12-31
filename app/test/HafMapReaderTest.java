@@ -263,6 +263,54 @@ public class HafMapReaderTest {
         return new VehiclePose(lat, X0 + right * Y_PER_M / Math.cos(Math.toRadians(lat)), 0f, 20f, 5f, ms);
     }
 
+    /** The stock engine's record for a place {@code north} m after the fork, {@code right} m right of the underpass line. */
+    private static kr.gen5w.map.StockRoad stockRoad(double north, double right, long link, boolean forward, long atMs) throws Exception {
+        VehiclePose p = underPose(north, right, atMs);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
+        out.writeLong(atMs); out.writeInt(0);
+        long[] v = {HafMapReader.toHafUnit(p.lonDeg), HafMapReader.toHafUnit(p.latDeg), 0, 0, 7, link, forward ? 1 : 0, 0, 0, 0, 0, 1, 0, 0};
+        for (long x : v) out.writeLong(x);
+        return kr.gen5w.map.StockRoad.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray())), 12 + 8 * v.length);
+    }
+
+    /** The road the stock engine names is ours, however near another one is. */
+    private static void stockEngineRoad(HafMapReader r, int firstExtra) throws Exception {
+        long under = 4L << 21 | (long) (firstExtra + 6) << 9 | 1, surface = 4L << 21 | (long) (firstExtra + 7) << 9 | 1;
+        RoadGraphSource.EdgeMatch e = r.stockEdge(stockRoad(300, 0, under, true, 1000), 0);
+        check(e != null && r.recordLinkId(e) == 0x800401 && (e.linkAttrs & RoadGraphSource.ATTR_UNDERPASS) != 0
+                && e.crossTrackErrorM < 1 && e.confidence == 1f, "engine: in the underpass");
+        double end = e.distanceToNodeToM;
+        check(Math.abs(end - (400 * 7.4 - 300)) < 40, "engine: metres to the end of the road " + end);
+        check(Math.abs(r.stockEdge(stockRoad(300, 0, under, true, 1000), 25).distanceToNodeToM - (end - 25)) < 0.01,
+                "engine: moved on by what was driven since");
+        check(r.stockEdge(stockRoad(300, 0, under, true, 1000), 99999).distanceToNodeToM == 0.0, "engine: never past the end");
+        e = r.stockEdge(stockRoad(300, 9, under, true, 1000), 0);
+        check(e != null && r.recordLinkId(e) == 0x800401, "engine: its number wins over a nearer surface lane");
+        e = r.stockEdge(stockRoad(300, 11.8, surface, true, 1000), 0);
+        check(e != null && r.recordLinkId(e) == 0x800219, "engine: on the surface lane");
+        e = r.stockEdge(stockRoad(300, 0, under, false, 1000), 0);
+        check(e != null && Math.abs(VehiclePose.angularDiffDeg(e.headingDeg, 180)) < 5 && Math.abs(e.distanceToNodeToM - 300) < 10,
+                "engine: driving the other way");
+        e = r.stockEdge(stockRoad(300, 11.8, surface, false, 1000), 0);
+        check(e != null && VehiclePose.angularDiffDeg(e.headingDeg, 0) < 5, "engine: a one-way road keeps its way");
+        e = r.stockEdge(stockRoad(300, 0.5, 99, true, 1000), 0);
+        check(e != null && r.recordLinkId(e) == 0x800401, "engine: unknown number, only road at the place");
+        check(r.stockEdge(stockRoad(300, 6, 99, true, 1000), 0) == null, "engine: unknown number between two roads names none");
+        check(r.stockEdge(stockRoad(300, 40, under, true, 1000), 0) == null, "engine: a number far from its road is refused");
+        kr.gen5w.map.StockRoad at = stockRoad(300, 0, under, true, 5000);
+        check(at.fresh(5000) && at.fresh(7500) && !at.fresh(7501) && !at.fresh(4999), "engine: only a new record counts");
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        new java.io.DataOutputStream(bytes).writeLong(9); new java.io.DataOutputStream(bytes).writeInt(-3);
+        at = kr.gen5w.map.StockRoad.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray())), 12);
+        check(at != null && !at.fresh(9) && at.statusName().equals("not_ready") && r.stockEdge(at, 0) == null, "engine: a state names no road");
+        check(kr.gen5w.map.StockRoad.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(new byte[200])), 40) == null,
+                "engine: another length is refused");
+        // The phone's fork is searched from the engine's road: beside the surface lane our own start could be either.
+        RoadTracker.Fix fix = RoadTracker.Fix.known(r.stockEdge(stockRoad(300, 0, under, true, 1000), 0));
+        check(fix.sure == 1.0 && r.recordLinkId(fix.road) == 0x800401, "engine: taken as certain");
+    }
+
     /** Car 2026-12-27 10:49: the underpass was driven beside its surface lane, whose speed bump was then shown. */
     private static void roadTracking(HafMapReader r) {
         int bumpLon = (int) HafMapReader.toHafUnit(X0) + 3, bumpLat = (int) HafMapReader.toHafUnit(underPose(300, 0, 0).latDeg);
@@ -503,6 +551,7 @@ public class HafMapReaderTest {
             check(haf.isAvailable(), "synthetic HAF v4 multi-vol available: " + haf.getProbeSummary());
 
             roadTracking(haf);
+            stockEngineRoad(haf, 4);
 
             // Volume 0 (uncompressed parcel at [126.90..127.00, 37.40..37.60]):
             // Center intersection is at x=1500/3000 -> lon = 126.95, y=1500/3000 -> lat = 37.50

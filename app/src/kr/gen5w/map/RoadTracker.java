@@ -37,6 +37,12 @@ public final class RoadTracker {
     public static final class Fix {
         public final RoadGraphSource.EdgeMatch road;
         public final double sure;
+
+        /** A road known from elsewhere (the stock engine): no other one is possible. */
+        public static Fix known(RoadGraphSource.EdgeMatch road) {
+            return new Fix(road, 1.0, new RoadGraphSource.EdgeMatch[] {road}, new double[] {1.0});
+        }
+
         /** Every road still possible, {@link #road} first, and the share of each; the shares add up to 1. */
         final RoadGraphSource.EdgeMatch[] roads;
         final double[] shares;

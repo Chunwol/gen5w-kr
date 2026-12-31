@@ -53,8 +53,39 @@ public final class NaviAdapters {
         }
       }
       resendLatestTrap();
+      restoreSubInfo();
     }
   };
+
+  /**
+   * The stock sub-info frame held back last while the phone guided (heading of the cluster compass), null when the
+   * latest one went through. Our own clear carries no heading, and the stock engine sends the next one only when the
+   * car has turned: 14 of 22 route ends had none for 5 s and more, so the frame it had meant to show is sent then.
+   */
+  private static Object[] heldSubInfo;
+  private static Object heldSubReceiver;
+  private static int heldSubHandle;
+  /** The core clears the phone's frames after it gives up the lease, later still when the unit is busy. */
+  private static final long[] SUB_RESTORE_MS = {700L, 2500L};
+
+  private static void restoreSubInfo() {
+    for (int i = 0; i < SUB_RESTORE_MS.length; i++) {
+      final boolean last = i == SUB_RESTORE_MS.length - 1;
+      TRAP_RESEND_EXEC.schedule(new Runnable() {
+        public void run() { sendHeldSubInfo(last); }
+      }, SUB_RESTORE_MS[i], java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+  }
+
+  static void sendHeldSubInfo(boolean last) {
+    synchronized (OUTPUT_LOCK) {
+      if (heldSubInfo == null || isPhoneGuidingLocked()) return;
+      try {
+        Hook.original(heldSubHandle, heldSubReceiver, heldSubInfo);
+      } catch (Throwable ignored) {}
+      if (last) { heldSubInfo = null; heldSubReceiver = null; }
+    }
+  }
 
   private static void scheduleGuidingExpiryLocked() {
     if (guidingExpiryQueued) return;
@@ -153,6 +184,7 @@ public final class NaviAdapters {
 
   /** Full-value record of every stock cluster call (on change per method) for stock-vs-phone comparison. */
   static void rawLog(String method, Object... args) {
+    StockRoadForwarder.engineSeen();
     try {
       StringBuilder b = new StringBuilder();
       for (int i = 0; i < args.length; i++) { if (i > 0) b.append(' '); dumpValue(b, args[i], 0); }
@@ -228,11 +260,12 @@ public final class NaviAdapters {
 
   static void setPhoneGuiding(boolean active, long sentAtMs, int barGraphLevel, boolean priority) {
     long now = SystemClock.elapsedRealtime();
-    boolean resendNeeded = false;
+    boolean resendNeeded = false, released = false;
     synchronized (STATE_LOCK) {
       if (sentAtMs < 0L || sentAtMs > now + MAX_CLOCK_SKEW_MS) return;
       if (lastSentAtMs > 0L && sentAtMs < lastSentAtMs) return;
       if (!active) {
+        released = guidingUntilMs > 0L;
         boolean hadPhoneBar = phoneBarAtMs > 0L || guidingUntilMs > 0L;
         lastSentAtMs = sentAtMs;
         guidingUntilMs = 0L;
@@ -258,6 +291,7 @@ public final class NaviAdapters {
       }
     }
     if (resendNeeded) scheduleTrapResend();
+    if (released) restoreSubInfo();
   }
 
   static void setCamera(boolean active, long sentAtMs, int spd, int alert, int limit, int over, int id) {
@@ -519,6 +553,9 @@ public final class NaviAdapters {
                       intent.getLongExtra("ts", -1L),
                       intent.getIntExtra("bar", 0),
                       intent.getBooleanExtra("priority", false));
+                  boolean road = intent.getBooleanExtra("road", false) && isPhoneGuidingLocked();
+                  StockRoadForwarder.want(appContext,
+                      road ? intent.getLongExtra("ts", -1L) + LEASE_MS : 0L, intent.getIntExtra("build", 0));
                 }
                 if (intent != null && ACTION_CAMERA.equals(intent.getAction())) {
                   setCamera(
@@ -807,13 +844,17 @@ public final class NaviAdapters {
       boolean drop = isPhoneGuidingLocked();
       driveLog(KIND_SUB, drop, distanceErr, (long) distance);
       rawLog("updateTBTSubInfo10", distance, distanceErr, unit, hours, minutes, timeType, timeFormat, compassDegree, compassDegreeErr, estPointType);
-      if (drop) return;
-      Hook.original(handle, receiver, new Object[] {
+      Object[] frame = {
           Float.valueOf(distance), Integer.valueOf(distanceErr),
           Integer.valueOf(unit), Integer.valueOf(hours), Integer.valueOf(minutes),
           Integer.valueOf(timeType), Integer.valueOf(timeFormat),
           Float.valueOf(compassDegree), Integer.valueOf(compassDegreeErr),
-          Integer.valueOf(estPointType)});
+          Integer.valueOf(estPointType)};
+      heldSubInfo = drop ? frame : null;
+      heldSubReceiver = drop ? receiver : null;
+      heldSubHandle = handle;
+      if (drop) return;
+      Hook.original(handle, receiver, frame);
     }
   }
 
