@@ -298,6 +298,10 @@ public class HafMapReaderTest {
         check(e != null && r.recordLinkId(e) == 0x800401, "engine: unknown number, only road at the place");
         check(r.stockEdge(stockRoad(300, 6, 99, true, 1000), 0) == null, "engine: unknown number between two roads names none");
         check(r.stockEdge(stockRoad(300, 40, under, true, 1000), 0) == null, "engine: a number far from its road is refused");
+        VehiclePose north = new VehiclePose(37.4, 126.9, 10f, 20f, 5f, 0L), slow = new VehiclePose(37.4, 126.9, 10f, 4f, 5f, 0L);
+        check(kr.gen5w.map.StockRoad.against(190, north) && kr.gen5w.map.StockRoad.against(140, north) && !kr.gen5w.map.StockRoad.against(100, north)
+                && !kr.gen5w.map.StockRoad.against(350, north) && !kr.gen5w.map.StockRoad.against(190, slow) && !kr.gen5w.map.StockRoad.against(190, null),
+                "engine: a road the car drives against is not taken");
         kr.gen5w.map.StockRoad at = stockRoad(300, 0, under, true, 5000);
         check(at.fresh(5000) && at.fresh(7500) && !at.fresh(7501) && !at.fresh(4999), "engine: only a new record counts");
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();

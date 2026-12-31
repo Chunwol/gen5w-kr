@@ -313,17 +313,19 @@ harness = r'''public class LeaseRecoveryTest {
     static class Session { int invalidations; void invalidateOutput() { invalidations++; } }
     Session session=new Session();
     static class DriveLog { static void core(int event,long a,long b,long c,long d,long e,long f) {} }
+    static class Io { int waiting; void postDelayed(Runnable r,long ms) { check(ms==1000); waiting++; } void removeCallbacks(Runnable r) { waiting=0; } }
+    Io io=new Io(); final Runnable repeatOutput=new Runnable() { public void run() {} };
     static class Intent { Intent(String action) {} void setPackage(String pkg) {} void putExtra(String key,boolean value) {} void putExtra(String key,int value) {} void putExtra(String key,long value) {} }
     int broadcasts; void sendBroadcast(Intent intent) { broadcasts++; }
     static void check(boolean value) { if(!value) throw new AssertionError("lease recovery"); }
     public static void main(String[] args) {
         LeaseRecoveryTest t=new LeaseRecoveryTest();
-        t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==1 && t.broadcasts==1);
-        t.clock+=2000; t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==1 && t.broadcasts==2);
+        t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==1 && t.broadcasts==1 && t.io.waiting==1); t.io.waiting=0;
+        t.clock+=2000; t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==1 && t.broadcasts==2 && t.io.waiting==0);
         t.clock+=15000; t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==2 && t.lastPe00Bucket==Long.MIN_VALUE);
-        t.notifyNaviPhoneGuiding(false); t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==3);
+        t.notifyNaviPhoneGuiding(false); check(t.io.waiting==0); t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==3 && t.io.waiting==1);
         t.stopping=true; t.clock+=20000; t.notifyNaviPhoneGuiding(true); check(t.session.invalidations==3);
-        System.out.println("PASS production lease reacquisition invalidates outputs once; renewals do not");
+        System.out.println("PASS production lease reacquisition invalidates outputs once and repeats them once; renewals do not");
     }
 '''
 with tempfile.TemporaryDirectory(prefix='gen5w-lease-') as tmp:

@@ -24,13 +24,25 @@ public final class LocationFeed {
 
   /** Mirrors the stock feed: only a start, a stop or the end of a session changes it. */
   private static boolean running;
+  /** The running feed was started here, so the phone may still ask for its own. */
+  private static boolean ours;
   private static Iap2NotiMsg asked;
   private static long checkedSession = -1L;
 
   private LocationFeed() {}
 
   /** The stock code ends the feed with the session. */
-  static synchronized void finalized() { running = false; }
+  static synchronized void finalized() { running = false; ours = false; }
+
+  /**
+   * The phone asks although the feed started here is running. The stock start does not expect that: it would add its
+   * vehicle listener a second time and take only one away at the end, so that feed has to be stopped first.
+   */
+  static synchronized boolean stopsFirst(int what, Object message) {
+    if (what != START || message == null || !running || !ours) return false;
+    ours = false;
+    return true;
+  }
 
   /** Every notification for DiPO's listener, after the stock code has had it. */
   static void notified(final Object listener, int what, boolean dropped, Object message) {
@@ -41,6 +53,7 @@ public final class LocationFeed {
         // The stock handler ignores a start without a message.
         if (what == START && message == null) return;
         running = what == START;
+        if (!running) ours = false;
         if (running) asked = (Iap2NotiMsg)message;
       }
       log(what == START ? "started" : "stopped");
@@ -66,6 +79,7 @@ public final class LocationFeed {
       Iap2NotiMsg request;
       synchronized (LocationFeed.class) {
         if (running) { log("kept"); return; }
+        ours = true;
         request = asked;
       }
       log(request == null ? "resume-default" : "resume-asked");

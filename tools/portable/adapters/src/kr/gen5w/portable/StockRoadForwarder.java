@@ -40,6 +40,11 @@ final class StockRoadForwarder {
     }
   }
 
+  /** The engine is starting or has ended (the unit goes off, the map card dropped out): it gets its settle time again. */
+  static void engineGone() {
+    synchronized (LOCK) { engineSeenMs = -1L; }
+  }
+
   /** The core's lease: ask the engine until {@code untilMs}; 0 stops. */
   static void want(final Context context, long untilMs, final int build) {
     synchronized (LOCK) {
@@ -62,7 +67,13 @@ final class StockRoadForwarder {
     RandomAccessFile file = null;
     try {
       file = new RandomAccessFile(new File(context.getFilesDir(), "gen5wkr-stock-road"), "rw");
-      if (file.length() != NOTE_BYTES) file.setLength(NOTE_BYTES);
+      if (file.length() != NOTE_BYTES) {
+        // Written, not only made longer: on a full disk that fails here, the first write into a mapped hole would
+        // kill the process (SIGBUS).
+        file.setLength(0);
+        file.write(new byte[NOTE_BYTES]);
+        file.getFD().sync();
+      }
       MappedByteBuffer note = file.getChannel().map(FileChannel.MapMode.READ_WRITE, 0, NOTE_BYTES);
       checkNote(note, build);
       return note;
@@ -104,6 +115,7 @@ final class StockRoadForwarder {
           sentStatus = status;
           sent = ok ? now.clone() : null;
         }
+        if (status == NaviPosition.NOT_READY) engineGone();
         Thread.sleep(ended ? STATUS_REPEAT_MS : POLL_MS);
       } catch (UnsatisfiedLinkError old) {
         ended = true;

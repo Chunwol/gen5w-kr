@@ -105,10 +105,11 @@ CarPlay 상태 알림의 `DistanceRemaing`(id 7, 미터)을 `NavigationCluster.u
 
 카메라·방지턱·보호구역·터널·요금소와 교차로 찾기는 모두 "지금 달리는 도로"에서 시작합니다. 0.3.194부터 순정 내비 엔진이 판정한 도로를 먼저 씁니다.
 
-- `com.mnsoft.navi` 안의 `StockRoadForwarder`가 폰 안내 중에만 0.25초마다 엔진의 표시 위치(`CService::GetVehiclePosition`)를 읽어 도로 번호·구역 번호·진행 방향을 코어로 보냅니다. 엔진 코드 18곳의 SHA-256이 확인한 판과 다르면 읽지 않습니다.
+- `com.mnsoft.navi` 안의 `StockRoadForwarder`가 폰 안내 중에만 0.25초마다 엔진의 표시 위치(`CService::GetVehiclePosition`)를 읽어 도로 번호·구역 번호·진행 방향을 코어로 보냅니다. 엔진 코드 22곳의 SHA-256이 확인한 판과 다르거나 엔진이 시작·종료 중이면 읽지 않습니다.
 - `HafMapReader.stockEdge`가 그 번호의 도로를 우리 지도에서 찾습니다. 값은 2.5초까지 쓰고, 그동안 달린 거리만큼 앞으로 옮깁니다.
+- 그 도로의 진행 방향이 GPS와 반대면(120도 초과, 시속 18 km 이상) 쓰지 않습니다.
 - 쓸 수 없으면 `RoadTracker`의 추정을 씁니다. 엔진 값을 쓰는 동안에도 세 번에 한 번 추정해 `TRACK: ... src=stock own= same=`에 남깁니다.
-- 교차로 찾기(`HudMapMatcher.match`)는 지도 스레드에서만 돕니다(`JunctionLook`). 확실한 답은 1초, 아니면 0.5초마다 다시 찾고, 답이 바뀌면 화면을 다시 그립니다.
+- 교차로 찾기(`HudMapMatcher.match`)는 지도 스레드에서만 돕니다(`JunctionLook`). 확실한 답은 1초, 아니면 0.5초마다 다시 찾고, 답이 바뀌면 화면을 다시 그립니다. 답은 같은 회전에만 씁니다. 거리가 10 m 넘게 늘거나 차가 달릴 수 있는 것보다 많이 줄면 다른 회전입니다.
 
 JVM 검사는 파싱·상태·V039 분기표·프레임 변환을 검증하고 APK 빌드는 Android 4.4 호환 코드를 확인합니다. 네이버지도·티맵·카카오내비의 Android/iPhone 실차 표시 성공, 순정 경고와의 동시 표출, 차선의 물리적 좌우 순서, 고속도로 전용 화면은 [실차 검증](validation.md)이 끝나기 전까지 지원 확정으로 표시하지 않습니다.
 

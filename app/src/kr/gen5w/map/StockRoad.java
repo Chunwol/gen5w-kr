@@ -62,6 +62,13 @@ public final class StockRoad {
         return status == OK && nowMs >= captureMs && nowMs - captureMs <= MAX_AGE_MS;
     }
 
+    /** The car clearly drives against the road's way: then its direction, or the road, is not what we take it for. A turn
+     * or a bend that the satellite heading follows late stays well below this. */
+    public static boolean against(double roadDeg, VehiclePose pose) {
+        return pose != null && pose.hasBearing() && pose.hasSpeed() && pose.speedMps >= 5f
+                && VehiclePose.angularDiffDeg(roadDeg, pose.bearingDeg) > 120.0;
+    }
+
     /** The link's number inside its parcel: bucket << 21 | road << 9 | piece, as HafMapReader counts them. */
     int linkId() { return link >>> 25 != 0L ? -1 : (int) link; }
 

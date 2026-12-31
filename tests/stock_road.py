@@ -1,4 +1,4 @@
-"""The road of the stock navigation engine on its way to the core: engine record, crash note, sending, compass."""
+"""The road of the stock navigation engine on its way to the core: engine record, crash note, sending."""
 import ast
 from pathlib import Path
 import os
@@ -42,11 +42,19 @@ int main(void) {
     r[NP_RECORD + 5] = 0; CHECK(np_decode(r, v) == NP_OVERRUN);
     { /* the component list: {vtable, list, not-single}, {_, next, prev}, {next, prev, component} */
         uintptr_t node[3], list[3], c[3] = {1, 0, 0};
-        CHECK(!np_component_exists(0) && !np_component_exists(c));
-        c[1] = (uintptr_t)list; list[1] = list[2] = (uintptr_t)(list + 1); CHECK(!np_component_exists(c));
-        list[1] = list[2] = (uintptr_t)node; node[0] = node[1] = (uintptr_t)(list + 1); node[2] = 0; CHECK(!np_component_exists(c));
-        node[2] = 5; CHECK(np_component_exists(c));
-        c[2] = 1; CHECK(!np_component_exists(c));
+        CHECK(!np_component(0) && !np_component(c));
+        c[1] = (uintptr_t)list; list[1] = list[2] = (uintptr_t)(list + 1); CHECK(!np_component(c));
+        list[1] = list[2] = (uintptr_t)node; node[0] = node[1] = (uintptr_t)(list + 1); node[2] = 0; CHECK(!np_component(c));
+        node[2] = (uintptr_t)r; CHECK(np_component(c) == r);
+        c[2] = 1; CHECK(!np_component(c));
+    }
+    { /* a component whose position object is being built or taken down is not asked */
+        static uint8_t manager[0x20], info[0x200]; uintptr_t p = (uintptr_t)info, source = 1;
+        CHECK(!np_running(0) && !np_running(manager));
+        memcpy(manager + 0xc, &p, sizeof(p)); CHECK(!np_running(manager));
+        info[0x4a] = 1; CHECK(!np_running(manager));
+        memcpy(info + 0x1b4, &source, sizeof(source)); CHECK(np_running(manager));
+        info[0x4a] = 0; CHECK(!np_running(manager));
     }
     { /* only the very code that was read is ever run */
         static uint8_t copy[NP_CODE_BYTES]; uint8_t *image = calloc(1, 0x2d80000); CHECK(image);
@@ -116,22 +124,18 @@ public class StockRoadProbe {
     Thread.sleep(600); int calls = NaviPosition.calls; Thread.sleep(600);
     check(NaviPosition.calls == calls, "guidance over, no more questions");
 
-    // The heading the stock engine had for the compass while the phone guided is shown when the phone is done.
-    final com.hkmc.cluster.NavigationCluster cluster = nc;
-    android.os.SystemClock.nowMs = 40000L; on.activeExtra = true; on.roadExtra = false; on.tsExtra = 40000L; c.registeredReceiver.onReceive(c, on);
-    final int sub = nc.subCalls;
-    Hook.call("dropTbtSubInfo10", nc, 0f, -3, 15, 255, 255, 3, 3, 210f, 0, 255);
-    check(nc.subCalls == sub, "held back while the phone guides");
-    on.activeExtra = false; on.tsExtra = 40001L; c.registeredReceiver.onReceive(c, on);
-    waitFor(new java.util.concurrent.Callable<Boolean>() { public Boolean call() { return cluster.subCalls == sub + 2; } }, "compass restored twice");
-    check(nc.lastCompass == 210f && nc.lastCompassErr == 0, "the stock heading, not north");
-    Thread.sleep(300); check(nc.subCalls == sub + 2, "and no more after that");
-    on.activeExtra = true; on.tsExtra = 40002L; c.registeredReceiver.onReceive(c, on);
-    Hook.call("dropTbtSubInfo10", nc, 0f, -3, 15, 255, 255, 3, 3, 30f, 0, 255);
-    on.activeExtra = false; on.tsExtra = 40003L; c.registeredReceiver.onReceive(c, on);
-    Hook.call("dropTbtSubInfo10", nc, 0f, -3, 15, 255, 255, 3, 3, 45f, 0, 255);
-    int now = nc.subCalls; Thread.sleep(2900);
-    check(nc.subCalls == now && nc.lastCompass == 45f, "a newer stock heading is left alone");
+    // The engine went away or is not up yet: it gets its settle time again, from the first call it makes.
+    android.os.SystemClock.nowMs = 40000L; NaviPosition.status = NaviPosition.NOT_READY;
+    on.activeExtra = true; on.roadExtra = true; on.tsExtra = 40000L; c.registeredReceiver.onReceive(c, on);
+    final int first = calls;
+    waitFor(new java.util.concurrent.Callable<Boolean>() { public Boolean call() { return NaviPosition.calls > first; } }, "asked again");
+    NaviPosition.status = NaviPosition.OK;
+    Thread.sleep(1300); check(NaviPosition.calls == first + 1, "not asked while the engine is away");
+    Hook.call("dropTbtSubInfo10", nc, 0f, -3, 15, 255, 255, 3, 3, 90f, 0, 255);
+    android.os.SystemClock.nowMs = 54000L; on.tsExtra = 54000L; c.registeredReceiver.onReceive(c, on);
+    Thread.sleep(400); check(NaviPosition.calls == first + 1, "nor right after it is back");
+    android.os.SystemClock.nowMs = 55100L; on.tsExtra = 55100L; c.registeredReceiver.onReceive(c, on);
+    waitFor(new java.util.concurrent.Callable<Boolean>() { public Boolean call() { return NaviPosition.calls > first + 1; } }, "asked again later");
     System.out.println("stock road adapter: ok");
     System.exit(0);
   }
@@ -156,10 +160,6 @@ def main():
             subprocess.run([str(binary)], check=True, timeout=30)
         else:
             print('SKIP engine record (no C compiler)')
-        cluster = 'com/hkmc/cluster/NavigationCluster.java'
-        old = 'int tf,float c,int ce,int ep){subCalls++;}'
-        assert STUBS[cluster].count(old) == 1
-        STUBS[cluster] = STUBS[cluster].replace(old, 'int tf,float c,int ce,int ep){lastCompass=c;lastCompassErr=ce;subCalls++;}public volatile float lastCompass;public volatile int lastCompassErr;')
         sources = []
         for name, content in dict(STUBS, **{'kr/gen5w/portable/StockRoadProbe.java': PROBE}).items():
             path = tmp / 'src' / name
@@ -170,7 +170,8 @@ def main():
         sources += [ROOT / name for name in (
             'shared/src/kr/gen5w/diag/DebugTrace.java', 'shared/src/kr/gen5w/net/ApPresence.java',
             'tools/v039-relay/dipo-src/kr/gen5w/dipo/Iap2LaneTap.java', 'tools/v039-relay/dipo-src/kr/gen5w/dipo/RelayBridge.java',
-            'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java', 'app/src/kr/gen5w/map/StockRoad.java')]
+            'tools/v039-relay/gpm-src/kr/gen5w/gpm/GpmUsbGuard.java', 'app/src/kr/gen5w/map/StockRoad.java',
+            'app/src/kr/gen5w/map/VehiclePose.java')]
         (tmp / 'files').mkdir()
         subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-encoding', 'UTF-8', '-d', str(tmp / 'classes'), *map(str, sources)], check=True)
         subprocess.run(['java', '-cp', str(tmp / 'classes'), 'kr.gen5w.portable.StockRoadProbe', str(tmp / 'files')], check=True, timeout=60)

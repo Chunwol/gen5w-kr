@@ -691,8 +691,11 @@ public final class DipoAdapters {
   public static void binderNotify(Object receiver, int what, int arg1, int arg2,
                                   Object message, int handle) throws Throwable {
     boolean dropped = RelayBridge.dropListenerNotify(what);
-    if (!dropped)
+    if (!dropped) {
+      if (LocationFeed.stopsFirst(what, message))
+        Hook.original(handle, receiver, new Object[] {LocationFeed.STOP, 0, 0, null});
       Hook.original(handle, receiver, new Object[] {what, arg1, arg2, message});
+    }
     LocationFeed.notified(receiver, what, dropped, message);
   }
   public static void localConnected(Object receiver, int component, Object name,

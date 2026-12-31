@@ -148,6 +148,8 @@ public final class CoreService extends Service {
     private int ownRoadSkipped; // mapWorker thread only
     /** The junction of the phone's turn as last found on mapWorker, for the warnings along the same route. */
     private String foundRouteKey; // mapWorker thread only
+    private boolean stockAgainstGps; // mapWorker thread only: the last stockEdge ran against the car
+    private long foundRouteM; // mapWorker thread only: the distance it was found at
     private long foundRouteMs;
     private RoadGraphSource.RouteStep foundRoute;
     /** The road the stock engine has the car on, as last sent from com.mnsoft.navi. */
@@ -322,6 +324,8 @@ public final class CoreService extends Service {
                     if (resolved != null) {
                         maneuver = resolved;
                         icon = ClusterIcon.of(resolved);
+                    } else if (rotaryPending) {
+                        return false; // not known yet is not "no turn": what is shown stays until applyJunction draws it
                     }
                 }
                 long tollMeters = StockTurn.tollBeforeManeuver(posTollWant, posTollDist, icon, meters);
@@ -1639,11 +1643,16 @@ public final class CoreService extends Service {
         if ((!java.util.Arrays.equals(held, next) || featureChanged) && aaRoute.updateDerivedLanes(next)) writeAaLanes(next);
     }
 
+    /** The last resolveMapRoundabout has no answer yet; io thread. */
+    private boolean rotaryPending;
+
     private Maneuver resolveMapRoundabout(Maneuver maneuver, long meters) {
+        rotaryPending = false;
         if (meters < 0 || !mapMatchEnabled || mapMatcher == null || poseTracker == null
                 || !ClusterIcon.isRoundabout(maneuver) || maneuver.drivingSide != 0) return null;
         try {
             HudMapMatcher.MatchResult rotary = junction(rotaryJunction, poseTracker.latestPose(), maneuver, 0, meters, now(), "CP");
+            rotaryPending = rotary == null && rotaryJunction.pending(now());
             if (rotary == null || !rotary.confident || !rotary.roundabout) return null;
             Maneuver resolved = maneuver.copy();
             resolved.junctionType = 1;
@@ -1660,6 +1669,7 @@ public final class CoreService extends Service {
         matchedMapTunnel = -1;
         matchedErrM = Double.NaN;
         matchedOnRoute = false;
+        matchPending = false;
         if (poseTracker == null || mapMatcher == null || base == null) return base;
         boolean junctionType = base.displayType == StockTurn.DISPLAY_TURN
                 || base.displayType == StockTurn.DISPLAY_FORK
@@ -1677,7 +1687,11 @@ public final class CoreService extends Service {
         if (poseLine != null) writeDebugLog(poseLine);
         VehiclePose pose = poseTracker.latestPose();
         HudMapMatcher.MatchResult res = junction("AA".equals(tag) ? aaJunction : cpJunction, pose, maneuver, displayIcon, dist, t, tag);
-        if (res == null) { lastMapMatchedLanes = null; return base; } // asked; drawn again when the answer is here
+        if (res == null) { // asked; drawn again when the answer is here
+            matchPending = true;
+            lastMapMatchedLanes = null;
+            return base;
+        }
         if (res.confident) {
             matchedErrM = res.distanceErrorM;
             matchedOnRoute = res.routeConfirmed;
@@ -1750,8 +1764,17 @@ public final class CoreService extends Service {
     /** io: asks for the turn's junction when due and returns the last answer for this turn, null while there is none. */
     private HudMapMatcher.MatchResult junction(JunctionLook look, VehiclePose pose, Maneuver maneuver, int icon, long dist,
                                                long t, String tag) {
-        startJunction(look, look.ask(t, pose, maneuver, icon, dist, hudOpts.stockRoad ? stockRoad : null), tag);
-        return look.answer(maneuver, icon, t);
+        long since = "AA".equals(tag) ? aaRoute.distanceUpdatedAt() : session == null ? -1L : session.cameraDistanceUpdatedAt();
+        startJunction(look, look.ask(t, pose, maneuver, icon, dist, drivenOn(dist, since, pose, t),
+                hudOpts.stockRoad ? stockRoad : null), tag);
+        return look.answer();
+    }
+
+    /** The phone's distance less what the car has driven since: a turn drawn again long after it came is searched from
+     * where the car is now. */
+    private static long drivenOn(long dist, long sinceMs, VehiclePose pose, long t) {
+        if (dist <= 0L || sinceMs < 0L || t <= sinceMs || pose == null || !pose.hasSpeed() || Float.isInfinite(pose.speedMps)) return dist;
+        return Math.max(0L, dist - Math.round(Math.max(0f, pose.speedMps) * Math.min(5000L, t - sinceMs) / 1000.0));
     }
 
     private void startJunction(final JunctionLook look, final JunctionLook.Ask ask, final String tag) {
@@ -1777,6 +1800,7 @@ public final class CoreService extends Service {
         if (look != rotaryJunction) {
             foundRouteKey = ask.key;
             foundRouteMs = ask.askedMs;
+            foundRouteM = ask.distanceM;
             foundRoute = found.confident ? found.routeStep : null;
         }
         final HudMapMatcher.MatchResult out = found;
@@ -1790,10 +1814,13 @@ public final class CoreService extends Service {
     }
 
     /** mapWorker: the engine's road in our map, moved on by what the car has driven since; null = not usable. */
-    private static RoadGraphSource.EdgeMatch stockEdge(HafMapReader roads, StockRoad at, VehiclePose pose, long t) {
+    private RoadGraphSource.EdgeMatch stockEdge(HafMapReader roads, StockRoad at, VehiclePose pose, long t) {
+        stockAgainstGps = false;
         if (at == null || !at.fresh(t)) return null;
         double mps = pose != null && pose.hasSpeed() && !Float.isInfinite(pose.speedMps) ? Math.max(0f, pose.speedMps) : 0.0;
-        return roads.stockEdge(at, mps * (t - at.captureMs) / 1000.0);
+        RoadGraphSource.EdgeMatch road = roads.stockEdge(at, mps * (t - at.captureMs) / 1000.0);
+        stockAgainstGps = road != null && StockRoad.against(road.headingDeg, pose);
+        return stockAgainstGps ? null : road;
     }
 
     private void applyJunction(JunctionLook look, JunctionLook.Ask ask, HudMapMatcher.MatchResult found, String tag,
@@ -1818,10 +1845,13 @@ public final class CoreService extends Service {
     private double matchedErrM = Double.NaN;
     /** That result was confirmed by the phone's next maneuver; io thread. */
     private boolean matchedOnRoute;
+    /** The last applyMapMatch had no answer yet; io thread. */
+    private boolean matchPending;
 
     private StockTurn.Frame latchMapFrame(MapFrameLatch latch, StockTurn.Frame base, StockTurn.Frame mapped,
                                           String key, long dist, String tag) {
-        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist, matchedErrM, matchedOnRoute);
+        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist, matchedErrM, matchedOnRoute,
+                matchPending);
         lastMapMatchedLanes = latch.lanes();
         String log = MapFrameLatch.sameFrame(shown, mapped) ? "" : tag + "|" + key + "|" + frameText(shown) + "|" + frameText(mapped);
         if (!log.equals(lastLatchLog)) {
@@ -2149,7 +2179,9 @@ public final class CoreService extends Service {
         lastMapHudOpts = opts;
         lastMapMatchEnabled = mm;
         mapLook.invalidate();
-        cpJunction.reset(); aaJunction.reset(); rotaryJunction.reset();
+        // Not at the start of a route: that would throw away the search its first turn has just asked for.
+        if (optsChanged || !guiding || !cpActive) { cpJunction.reset(); rotaryJunction.reset(); }
+        if (optsChanged || !guiding || !aaActive) aaJunction.reset();
         if (!guiding) {
             resetZoneWithLog("off");
             setPositionTunnel(false, -1L, now(), "off");
@@ -2423,6 +2455,7 @@ public final class CoreService extends Service {
                         - Math.round(req.pose.speedMps * (req.capturedMs - req.routeUpdatedMs) / 1000.0));
                 passThroughM = Math.max(0.0, remaining - PASS_THROUGH_MARGIN_M);
                 if (foundRouteKey != null && req.capturedMs >= foundRouteMs && req.capturedMs - foundRouteMs <= 1500L
+                        && JunctionLook.follows(foundRouteM, foundRouteMs, remaining, req.capturedMs)
                         && foundRouteKey.equals(JunctionLook.key(req.routeManeuver, req.routeIcon))) {
                     route = foundRoute; // the junction shown for this turn, found a moment ago
                 } else try {
@@ -2441,6 +2474,7 @@ public final class CoreService extends Service {
             if (hasRoads) {
                 try {
                     engine = stockEdge(roads, req.stockRoad, req.pose, req.capturedMs);
+                    if (stockAgainstGps) trackError = "stock:against_gps";
                 } catch (RuntimeException e) {
                     trackError = "stock:" + e.getClass().getSimpleName();
                 }
@@ -2886,6 +2920,22 @@ public final class CoreService extends Service {
         } catch (RuntimeException ignored) { }
     }
 
+    /**
+     * com.mnsoft.navi hears of the lease by broadcast and writes its sub-info every 0.6 s until then (one came 136 ms
+     * after the lease, car log 2026-12-31): remaining distance and arrival time written first are blank under it until
+     * they change, up to 46 s. So all is written once more a second later.
+     */
+    private final Runnable repeatOutput = new IoJob("repeat", false) {
+        public void run() {
+            if (stopping || !lastPhoneGuidingSent || !refreshOwnership()) return;
+            if (session != null && session.hasPhoneRoute()) session.rerender();
+            else if (isAaGuidanceActive()) {
+                aaRoute.invalidateOutput();
+                writeAaRoute();
+            }
+        }
+    };
+
     /** Broadcast active phone guidance lease to wrapped com.mnsoft.navi on io thread. */
     private void notifyNaviPhoneGuiding(boolean active) {
         notifyNaviPhoneGuiding(active, active ? lastPhoneBarLevel : 0);
@@ -2907,7 +2957,13 @@ public final class CoreService extends Service {
             lastPe00Bucket = Long.MIN_VALUE;
         }
         // 37: stock-navigation suppression lease changed (renewals are not logged).
-        if (active != lastPhoneGuidingSent) DriveLog.core(37, active ? 1 : 0, 0, 0, 0, 0, 0);
+        if (active != lastPhoneGuidingSent) {
+            DriveLog.core(37, active ? 1 : 0, 0, 0, 0, 0, 0);
+            if (io != null) {
+                io.removeCallbacks(repeatOutput);
+                if (active) io.postDelayed(repeatOutput, 1000L);
+            }
+        }
         lastPhoneGuidingSent = active;
         lastPhonePrioritySent = active && hudOpts.phoneFirst;
         lastPhoneBarLevel = active ? boundedBar : 0;

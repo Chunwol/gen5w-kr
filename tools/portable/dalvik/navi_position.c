@@ -3,7 +3,8 @@
  * One call into libExSLNavi.so: Navi::VI::CService::GetVehiclePosition(), the engine's own way to copy its position.
  * It takes the position lock, copies the record and lets go, and the engine calls it from several threads itself.
  * The facts below (offsets, field layout, what the call does) were read from the V039 260902 engine; the code that
- * is run is compared byte for byte first, so any other engine is left alone. Nothing is loaded, created or written.
+ * is run is compared byte for byte first, so any other engine is left alone. Nothing is loaded or created. The one
+ * thing the call keeps in the engine is when it saw the position change, for the engine's own smooth display.
  * The idea to ask the engine is from HMG_Phone_Projection_TBT by ch0iiih (AGPL-3.0); none of its code is used. */
 #include <stdint.h>
 #include <stddef.h>
@@ -18,17 +19,19 @@
 #define NP_NO_ROAD (-4)
 #define NP_OVERRUN (-5)
 
-/* Navi::VI::CService::GetVehiclePosition and everything of the engine's it runs. */
+/* Navi::VI::CService::GetVehiclePosition, what it runs of the engine's own position code, and the end of that code's
+ * life (CPositionInfo::Finalize), whose order np_running relies on. */
 #define NP_GET_POSITION 0x2d775d8u
 #define NP_GET_CONSTRUCTOR 0x2451380u
 #define NP_LIFECYCLE_INSTANCE 0x463aaa4u
 #define NP_POSITION_COMPONENT 0x7200u
-#define NP_CODE_BYTES 2616u
+#define NP_CODE_BYTES 4364u
 static const struct { uint32_t at, size; } np_code[] = {
     {0x2d775d8, 66}, {0x24c518c, 936}, {0x24c42dc, 6}, {0x24c5534, 18}, {0x24c4e1a, 660}, {0x24bb9ac, 236},
     {0x24513dc, 32}, {0x24513a8, 52}, {0x2451430, 36}, {0x24513fc, 50}, {0x2451380, 40}, {0x2d3dc30, 252},
-    {0x2d3dd2c, 124}, {0x24c469a, 12}, {0x24c46a6, 12}, {0x24c46b2, 10}, {0x24c478a, 26}, {0x24512d0, 48}};
-static const char np_code_sha256[] = "112603b93d9d25fbb027c0888928cacb5915569a436d3f72a4ead57fc94b54e0";
+    {0x2d3dd2c, 124}, {0x24c469a, 12}, {0x24c46a6, 12}, {0x24c46b2, 10}, {0x24c478a, 26}, {0x24512d0, 48},
+    {0x29920b8, 8}, {0x24b0ef8, 192}, {0x24b0fb8, 648}, {0x24b5124, 900}};
+static const char np_code_sha256[] = "7312cfb62e510adc42c3d69aee219a126f1a1546a79a09809b25fb3f9cd6141f";
 
 /* The engine writes 0x123 bytes; the guard behind the record shows whether it ever writes more. */
 #define NP_RECORD 0x140
@@ -65,14 +68,29 @@ static int np_decode(const uint8_t *r, int64_t out[NP_VALUES]) {
 
 /* CConstructor keeps its component in a list: {vtable, list, not-single}, list {_, next, prev}, node {next, prev,
  * component}. Asking for one that is not there yet would create it, so only an existing single one is asked for. */
-static int np_component_exists(const uintptr_t *constructor) {
+static const uint8_t *np_component(const uintptr_t *constructor) {
     const uintptr_t *list, *head, *node;
     if (!constructor || (constructor[2] & 0xffffffffu)) return 0;
     list = (const uintptr_t *)constructor[1];
     if (!list) return 0;
     head = list + 1;
     node = (const uintptr_t *)head[0];
-    return node && node != head && node[2];
+    return node && node != head ? (const uint8_t *)node[2] : 0;
+}
+
+/* The component (CPositionInfoManager) exists before its position object works and after it has stopped working, and the
+ * getter then runs into a null pointer: the app ends its engine when the unit goes off or the map card drops out, and
+ * may start it again in the same process. CPositionInfo sets 0x4a when its thread starts, after everything the getter
+ * reads has been made. Finalize takes it back first and then waits for the thread in steps of 100 ms before it frees
+ * anything, far longer than one query takes. 0x1b4 is the pointer the getter does not check itself. */
+static int np_running(const uint8_t *manager) {
+    const uint8_t *info;
+    uintptr_t source;
+    if (!manager) return 0;
+    memcpy(&info, manager + 0xc, sizeof(info));
+    if (!info || !info[0x4a]) return 0;
+    memcpy(&source, info + 0x1b4, sizeof(source));
+    return source != 0;
 }
 
 static int np_same_code(uintptr_t base, uint8_t *copy) {
@@ -134,8 +152,8 @@ JNIEXPORT jint JNICALL Java_kr_gen5w_portable_NaviPosition_query(JNIEnv *env, jc
     instance = *(uintptr_t *)(np_base + NP_LIFECYCLE_INSTANCE);
     if (!instance) return NP_NOT_READY;
     constructor = ((uintptr_t (*)(uintptr_t, uint32_t))(np_base + NP_GET_CONSTRUCTOR + 1u))(instance, NP_POSITION_COMPONENT);
-    if (!np_component_exists((const uintptr_t *)constructor)) return NP_NOT_READY;
     memset(record.bytes, NP_FILL, sizeof(record.bytes));
+    if (!np_running(np_component((const uintptr_t *)constructor))) return NP_NOT_READY;
     /* CVehiclePosition CService::GetVehiclePosition(): the result's address comes first, the object is not used. */
     ((void (*)(void *, void *))(np_base + NP_GET_POSITION + 1u))(record.bytes, 0);
     status = np_decode(record.bytes, out);

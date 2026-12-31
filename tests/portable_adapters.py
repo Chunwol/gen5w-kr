@@ -349,7 +349,7 @@ public class LocationFeedTest{
  static void check(boolean b,String m){if(!b)throw new AssertionError(m);}
  /** Stands for DiPO's listener, whose notify() is the hooked one on the car. */
  static class Listener extends IIap2Listener.Stub{final List<Integer> got=new ArrayList<Integer>();Iap2NotiMsg last;public void connected(int c,String s){}public void disconnected(int c){}
-  public void notify(int w,int a,int b,Iap2NotiMsg m){boolean dropped=RelayBridge.dropListenerNotify(w);if(!dropped){got.add(w);last=m;}LocationFeed.notified(this,w,dropped,m);}}
+  public void notify(int w,int a,int b,Iap2NotiMsg m){boolean dropped=RelayBridge.dropListenerNotify(w);if(!dropped){if(LocationFeed.stopsFirst(w,m))got.add(11);got.add(w);last=m;}LocationFeed.notified(this,w,dropped,m);}}
  static CarPlayService car;static Listener l;
  static void begin(int transport){car=new CarPlayService();l=new Listener();android.os.Handler.pending.clear();RelayBridge.sessionCreated(car);RelayBridge.sessionStarted(car,transport);}
  static void end(){LocationFeed.finalized();RelayBridge.sessionFinalized(car);}
@@ -367,6 +367,9 @@ public class LocationFeedTest{
   begin(1);l.notify(10,0,0,mine);l.notify(11,0,0,null);l.notify(0,0,0,new Iap2NotiMsg());android.os.Handler.flush();check(l.got.equals(Arrays.asList(10,11,10))&&l.last==mine&&logged("resume-asked"),"cancelled request repeated once");end();
   // A start without a message does nothing in the stock code, so it does not count as running.
   begin(1);l.notify(10,0,0,null);l.notify(0,0,0,new Iap2NotiMsg());android.os.Handler.flush();check(starts()==2,"empty start is not a running feed");end();
+  // The phone asks after all: the feed started here is stopped first, the phone's own one is then like any other.
+  begin(1);l.notify(0,0,0,new Iap2NotiMsg());android.os.Handler.flush();l.notify(10,0,0,mine);check(l.got.equals(Arrays.asList(10,11,10))&&l.last==mine,"never two feeds");
+  l.notify(10,0,0,mine);check(l.got.equals(Arrays.asList(10,11,10,10)),"only the feed started here");l.notify(11,0,0,null);end();
   // The session ended, or another one began, before the check.
   begin(1);l.notify(0,0,0,new Iap2NotiMsg());end();android.os.Handler.flush();check(starts()==0&&logged("session-over"),"nothing after the session");
   begin(1);l.notify(0,0,0,new Iap2NotiMsg());Runnable old=android.os.Handler.pending.get(0);Listener first=l;end();begin(1);old.run();check(first.got.isEmpty()&&starts()==0,"a stale check cannot act on the next session");end();

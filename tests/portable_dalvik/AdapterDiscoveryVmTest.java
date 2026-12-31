@@ -15,7 +15,7 @@ public final class AdapterDiscoveryVmTest {
         Class<?> plan = AppLocalLoader.loadWith(adapters, "kr.gen5w.portable.DipoAdapters");
         Object count = AppLocalLoader.invoke(plan.getMethod("validate", android.content.Context.class), null,
             new Object[]{new AppContext(owner, "com.daudio.app.dipo", "/system/app/HKMC_DiPO.apk")});
-        if (!Integer.valueOf(32).equals(count)) throw new AssertionError("DiPO discovery count=" + count);
+        if (!Integer.valueOf(34).equals(count)) throw new AssertionError("DiPO discovery count=" + count);
         // Check the actual reviewed boundaries, not just a growing hook count.
         java.lang.reflect.Method discover = plan.getDeclaredMethod("dipo",android.content.Context.class);
         discover.setAccessible(true);

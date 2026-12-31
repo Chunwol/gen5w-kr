@@ -36,6 +36,11 @@ public final class HookVmTest {
     public static void main(String[] args) throws Throwable {
         if (System.getenv("GEN5W_ENGINE_JAR") == null) System.load(args[0]);
         System.err.println("VM stage: load");
+        // The stock navigation engine is not in this process: the query must say so and touch nothing.
+        long[] position = new long[kr.gen5w.portable.NaviPosition.VALUES];
+        position[0] = 7;
+        int asked = kr.gen5w.portable.NaviPosition.query(position);
+        if (asked != kr.gen5w.portable.NaviPosition.NOT_LOADED || position[0] != 7) throw new AssertionError("engine query " + asked);
         HookVmTest self = new HookVmTest();
         Method target = HookVmTest.class.getMethod("sum", Integer.TYPE, Long.TYPE, Object.class);
         Method replacement = HookVmTest.class.getMethod("replacement", HookVmTest.class, Integer.TYPE, Long.TYPE, Object.class, Integer.TYPE);
