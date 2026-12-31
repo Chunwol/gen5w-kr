@@ -16,7 +16,9 @@ public class HardwareRenderer {public static boolean software;
  public static void disable(boolean system){if(system)throw new AssertionError("system renderer");software=true;}
 }"""
 ctx = 'android/content/Context.java'
-BOUNDARIES[ctx] = BOUNDARIES[ctx].replace('package android.content;', 'package android.content;import java.io.File;').replace(
+shared_files = 'public java.io.File getFilesDir(){return files;}'  # this test has its own below
+assert BOUNDARIES[ctx].count(shared_files) == 1
+BOUNDARIES[ctx] = BOUNDARIES[ctx].replace(shared_files, '').replace('package android.content;', 'package android.content;import java.io.File;').replace(
  'public class Context{', '''public class Context{public File root;
  public File getFilesDir(){File f=new File(root,"files");f.mkdirs();return f;}
  public File getDir(String name,int mode){File f=new File(root,"app_"+name);f.mkdirs();return f;}
