@@ -51,6 +51,7 @@ import kr.gen5w.map.HafMapReader;
 import kr.gen5w.map.HudMapMatcher;
 import kr.gen5w.map.RoadGraphSource;
 import kr.gen5w.map.RoadTracker;
+import kr.gen5w.map.StockRoad;
 import kr.gen5w.map.VehiclePose;
 import kr.gen5w.probe.Convert;
 import kr.gen5w.probe.Item;
@@ -142,6 +143,22 @@ public final class CoreService extends Service {
     /** Stock notice (school zones) and hump (speed bumps) layers; same record layout as the TP cameras. */
     private HafAipCameraReader noticeReader, humpReader;
     private final RoadTracker roadTracker = new RoadTracker(); // mapWorker thread only
+    /** Our own estimate is only kept up for comparison and as a fallback while the engine names the road. */
+    private static final int OWN_ROAD_EVERY = 3;
+    private int ownRoadSkipped; // mapWorker thread only
+    /** The junction of the phone's turn as last found on mapWorker, for the warnings along the same route. */
+    private String foundRouteKey; // mapWorker thread only
+    private boolean stockAgainstGps; // mapWorker thread only: the last stockEdge ran against the car
+    private long foundRouteM; // mapWorker thread only: the distance it was found at
+    private long foundRouteMs;
+    private RoadGraphSource.RouteStep foundRoute;
+    /** The road the stock engine has the car on, as last sent from com.mnsoft.navi. */
+    private volatile StockRoad stockRoad;
+    private String stockRoadLogged = "";
+    private long stockRoadLogMs = -1L;
+    private int versionCode; // set in onCreate
+    private final JunctionLook cpJunction = new JunctionLook(), aaJunction = new JunctionLook(),
+            rotaryJunction = new JunctionLook(); // io thread only
     private VehiclePose prevMapTrackPose; // mapWorker thread only
     private int prevMapLinkId, agreedSchoolId = Integer.MIN_VALUE; // mapWorker thread only: EntryRoad
     private final ZoneWarning zoneWarning = new ZoneWarning();
@@ -270,6 +287,8 @@ public final class CoreService extends Service {
         mapHandler = new Handler(mapWorker.getLooper());
         scheduleStarKeyChecks();
         poseTracker = new VehiclePoseTracker(getApplicationContext(), worker.getLooper());
+        try { versionCode = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; }
+        catch (Throwable e) { Log.i(TAG, "own version unavailable"); }
         try {
             ApplicationInfo navi = getPackageManager().getApplicationInfo("com.mnsoft.navi", 0);
             if ((navi.flags & ApplicationInfo.FLAG_SYSTEM) != 0) stockLaneUid = navi.uid;
@@ -283,12 +302,12 @@ public final class CoreService extends Service {
                         new java.io.File("/data/nemesis/gen5wkr/map-pack.g5m"));
                 final HafMapReader haf = HafMapReader.probeDefault();
                 hafMapReader = haf;
-                mapMatcher = new HudMapMatcher(haf, pack);
+                final CompactMapPackReader fallback = pack;
                 mapMatchInitSummary = "MAPMATCH_INIT: haf=" + haf.getProbeSummary() + " pack=" + pack.getStatus();
                 writeDebugLog(mapMatchInitSummary);
                 if (!stopping && mapHandler != null) {
                     mapHandler.post(new Runnable() {
-                        public void run() { initMapWorkerReaders(haf); }
+                        public void run() { initMapWorkerReaders(haf, fallback); }
                     });
                 }
             }
@@ -305,6 +324,8 @@ public final class CoreService extends Service {
                     if (resolved != null) {
                         maneuver = resolved;
                         icon = ClusterIcon.of(resolved);
+                    } else if (rotaryPending) {
+                        return false; // not known yet is not "no turn": what is shown stays until applyJunction draws it
                     }
                 }
                 long tollMeters = StockTurn.tollBeforeManeuver(posTollWant, posTollDist, icon, meters);
@@ -1622,13 +1643,17 @@ public final class CoreService extends Service {
         if ((!java.util.Arrays.equals(held, next) || featureChanged) && aaRoute.updateDerivedLanes(next)) writeAaLanes(next);
     }
 
+    /** The last resolveMapRoundabout has no answer yet; io thread. */
+    private boolean rotaryPending;
+
     private Maneuver resolveMapRoundabout(Maneuver maneuver, long meters) {
+        rotaryPending = false;
         if (meters < 0 || !mapMatchEnabled || mapMatcher == null || poseTracker == null
                 || !ClusterIcon.isRoundabout(maneuver) || maneuver.drivingSide != 0) return null;
         try {
-            HudMapMatcher.MatchResult rotary = mapMatcher.match(
-                    poseTracker.latestPose(), maneuver, 0, meters, now());
-            if (!rotary.confident || !rotary.roundabout) return null;
+            HudMapMatcher.MatchResult rotary = junction(rotaryJunction, poseTracker.latestPose(), maneuver, 0, meters, now(), "CP");
+            rotaryPending = rotary == null && rotaryJunction.pending(now());
+            if (rotary == null || !rotary.confident || !rotary.roundabout) return null;
             Maneuver resolved = maneuver.copy();
             resolved.junctionType = 1;
             resolved.exitAngle = rotary.mainExitAngleDeg;
@@ -1644,6 +1669,7 @@ public final class CoreService extends Service {
         matchedMapTunnel = -1;
         matchedErrM = Double.NaN;
         matchedOnRoute = false;
+        matchPending = false;
         if (poseTracker == null || mapMatcher == null || base == null) return base;
         boolean junctionType = base.displayType == StockTurn.DISPLAY_TURN
                 || base.displayType == StockTurn.DISPLAY_FORK
@@ -1660,11 +1686,10 @@ public final class CoreService extends Service {
         String poseLine = poseTracker.pollPoseLogLine(t);
         if (poseLine != null) writeDebugLog(poseLine);
         VehiclePose pose = poseTracker.latestPose();
-        HudMapMatcher.MatchResult res;
-        try { res = mapMatcher.match(pose, maneuver, displayIcon, dist, t); }
-        catch (RuntimeException e) {
+        HudMapMatcher.MatchResult res = junction("AA".equals(tag) ? aaJunction : cpJunction, pose, maneuver, displayIcon, dist, t, tag);
+        if (res == null) { // asked; drawn again when the answer is here
+            matchPending = true;
             lastMapMatchedLanes = null;
-            writeDebugLog("MAPMATCH[" + tag + "]: reject=exception:" + e.getClass().getSimpleName());
             return base;
         }
         if (res.confident) {
@@ -1736,6 +1761,83 @@ public final class CoreService extends Service {
         return new StockTurn.Frame(outDisplayType, outMask, outDir, base.combiSideStreet, true);
     }
 
+    /** io: asks for the turn's junction when due and returns the last answer for this turn, null while there is none. */
+    private HudMapMatcher.MatchResult junction(JunctionLook look, VehiclePose pose, Maneuver maneuver, int icon, long dist,
+                                               long t, String tag) {
+        long since = "AA".equals(tag) ? aaRoute.distanceUpdatedAt() : session == null ? -1L : session.cameraDistanceUpdatedAt();
+        startJunction(look, look.ask(t, pose, maneuver, icon, dist, drivenOn(dist, since, pose, t),
+                hudOpts.stockRoad ? stockRoad : null), tag);
+        return look.answer();
+    }
+
+    /** The phone's distance less what the car has driven since: a turn drawn again long after it came is searched from
+     * where the car is now. */
+    private static long drivenOn(long dist, long sinceMs, VehiclePose pose, long t) {
+        if (dist <= 0L || sinceMs < 0L || t <= sinceMs || pose == null || !pose.hasSpeed() || Float.isInfinite(pose.speedMps)) return dist;
+        return Math.max(0L, dist - Math.round(Math.max(0f, pose.speedMps) * Math.min(5000L, t - sinceMs) / 1000.0));
+    }
+
+    private void startJunction(final JunctionLook look, final JunctionLook.Ask ask, final String tag) {
+        final Handler h = mapHandler;
+        if (ask == null || h == null) return;
+        h.post(new Runnable() { public void run() { runJunction(look, ask, tag); } });
+    }
+
+    /** mapWorker thread only. */
+    private void runJunction(final JunctionLook look, final JunctionLook.Ask ask, final String tag) {
+        if (stopping) return;
+        long beginMs = now(), cpu0 = android.os.Debug.threadCpuTimeNanos();
+        HudMapMatcher.MatchResult found;
+        HudMapMatcher matcher = mapMatcher;
+        try {
+            HafMapReader roads = mapRoads;
+            RoadGraphSource.EdgeMatch stock = roads == null ? null : stockEdge(roads, ask.stockRoad, ask.pose, ask.askedMs);
+            found = matcher == null ? HudMapMatcher.MatchResult.failed("no_map")
+                    : matcher.match(ask.pose, ask.maneuver, ask.icon, ask.distanceM, ask.askedMs, roads, stock);
+        } catch (RuntimeException e) {
+            found = HudMapMatcher.MatchResult.failed("exception:" + e.getClass().getSimpleName());
+        }
+        if (look != rotaryJunction) {
+            foundRouteKey = ask.key;
+            foundRouteMs = ask.askedMs;
+            foundRouteM = ask.distanceM;
+            foundRoute = found.confident ? found.routeStep : null;
+        }
+        final HudMapMatcher.MatchResult out = found;
+        final long tookMs = now() - beginMs, cpu1 = android.os.Debug.threadCpuTimeNanos();
+        final long cpuMs = cpu0 < 0L || cpu1 < cpu0 ? -1L : (cpu1 - cpu0) / 1000000L;
+        if (!stopping && io != null) {
+            io.post(new IoJob("junction", false) {
+                public void run() { applyJunction(look, ask, out, tag, tookMs, cpuMs); }
+            });
+        }
+    }
+
+    /** mapWorker: the engine's road in our map, moved on by what the car has driven since; null = not usable. */
+    private RoadGraphSource.EdgeMatch stockEdge(HafMapReader roads, StockRoad at, VehiclePose pose, long t) {
+        stockAgainstGps = false;
+        if (at == null || !at.fresh(t)) return null;
+        double mps = pose != null && pose.hasSpeed() && !Float.isInfinite(pose.speedMps) ? Math.max(0f, pose.speedMps) : 0.0;
+        RoadGraphSource.EdgeMatch road = roads.stockEdge(at, mps * (t - at.captureMs) / 1000.0);
+        stockAgainstGps = road != null && StockRoad.against(road.headingDeg, pose);
+        return stockAgainstGps ? null : road;
+    }
+
+    private void applyJunction(JunctionLook look, JunctionLook.Ask ask, HudMapMatcher.MatchResult found, String tag,
+                               long tookMs, long cpuMs) {
+        if (tookMs >= SLOW_MAP_WORK_MS && !stopping) writeDebugLog("JUNCTION: ms=" + tookMs + " cpu=" + cpuMs + " " + found.diagnostic);
+        JunctionLook.Done done = look.done(ask, found, now());
+        if (stopping) return;
+        startJunction(look, done.next, tag);
+        if (!done.changed) return;
+        if (session != null && session.hasPhoneRoute()) {
+            if (look != aaJunction) session.rerender();
+        } else if (look == aaJunction && isAaGuidanceActive()) {
+            aaRoute.invalidateOutput();
+            writeAaRoute();
+        }
+    }
+
     /** One drawn junction per maneuver (see MapFrameLatch); io thread only. */
     private final MapFrameLatch cpFrameLatch = new MapFrameLatch(), aaFrameLatch = new MapFrameLatch();
     private String lastLatchLog = "";
@@ -1743,10 +1845,13 @@ public final class CoreService extends Service {
     private double matchedErrM = Double.NaN;
     /** That result was confirmed by the phone's next maneuver; io thread. */
     private boolean matchedOnRoute;
+    /** The last applyMapMatch had no answer yet; io thread. */
+    private boolean matchPending;
 
     private StockTurn.Frame latchMapFrame(MapFrameLatch latch, StockTurn.Frame base, StockTurn.Frame mapped,
                                           String key, long dist, String tag) {
-        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist, matchedErrM, matchedOnRoute);
+        StockTurn.Frame shown = latch.choose(key, base, mapped, lastMapMatchedLanes, dist, matchedErrM, matchedOnRoute,
+                matchPending);
         lastMapMatchedLanes = latch.lanes();
         String log = MapFrameLatch.sameFrame(shown, mapped) ? "" : tag + "|" + key + "|" + frameText(shown) + "|" + frameText(mapped);
         if (!log.equals(lastLatchLog)) {
@@ -2003,7 +2108,7 @@ public final class CoreService extends Service {
     }
 
     /** mapWorker thread: opens its own readers (and separate HafMapReader sharing the decoded parcel store). */
-    private void initMapWorkerReaders(HafMapReader baseHaf) {
+    private void initMapWorkerReaders(HafMapReader baseHaf, CompactMapPackReader pack) {
         if (stopping) return;
         HafMapReader roads = baseHaf != null && baseHaf.isAvailable()
                 ? baseHaf.openSeparate() : null;
@@ -2011,6 +2116,8 @@ public final class CoreService extends Service {
             mapRoads = roads;
             mapRouteMatcher = new HudMapMatcher(roads);
         }
+        // Searched on this thread only, over the same reader the warnings use, so both name roads alike.
+        mapMatcher = roads != null && roads.isAvailable() ? new HudMapMatcher(roads, pack) : new HudMapMatcher(baseHaf, pack);
         HafAipCameraReader cam = HafAipCameraReader.openDefault();
         cameraReader = cam;
         writeDebugLog("CAMERA_INIT: tp=" + cam.getStatus());
@@ -2072,6 +2179,9 @@ public final class CoreService extends Service {
         lastMapHudOpts = opts;
         lastMapMatchEnabled = mm;
         mapLook.invalidate();
+        // Not at the start of a route: that would throw away the search its first turn has just asked for.
+        if (optsChanged || !guiding || !cpActive) { cpJunction.reset(); rotaryJunction.reset(); }
+        if (optsChanged || !guiding || !aaActive) aaJunction.reset();
         if (!guiding) {
             resetZoneWithLog("off");
             setPositionTunnel(false, -1L, now(), "off");
@@ -2117,6 +2227,8 @@ public final class CoreService extends Service {
         final HafAdasSpeedReader.Limit roadLimit;
         /** CPU time the look itself used; set on mapWorker before the result is posted, -1 unknown. */
         long cpuMs = -1L;
+        /** Who named the road, and how our own estimate compares; for the log. Set like cpuMs. */
+        String roadSource = "none";
 
         MapLookResult(MapLookHandover.Request req, long tookMs, boolean hasRoadStats, int scans, int loads,
                 boolean onRoad, boolean roadConfident, boolean underpass, boolean hasRoute, int roadLinkId,
@@ -2186,7 +2298,8 @@ public final class CoreService extends Service {
         }
         final MapLookHandover.Request req = mapLook.tryStart(
                 t, pose, lastPhoneGuidingSent, mapMatchEnabled, hudOpts,
-                maneuver, routeDist, routeUpdated, routeIcon, zoneWarning.schoolActive());
+                maneuver, routeDist, routeUpdated, routeIcon, zoneWarning.schoolActive(),
+                hudOpts.stockRoad ? stockRoad : null);
         if (req != null && mapHandler != null) {
             mapHandler.post(new Runnable() {
                 public void run() { runMapLook(req); }
@@ -2341,23 +2454,43 @@ public final class CoreService extends Service {
                 long remaining = Math.max(0L, req.routeDistanceM
                         - Math.round(req.pose.speedMps * (req.capturedMs - req.routeUpdatedMs) / 1000.0));
                 passThroughM = Math.max(0.0, remaining - PASS_THROUGH_MARGIN_M);
-                try {
-                    HudMapMatcher.MatchResult mr = mapRouteMatcher.match(
-                            req.pose, req.routeManeuver, req.routeIcon, remaining, req.capturedMs);
+                if (foundRouteKey != null && req.capturedMs >= foundRouteMs && req.capturedMs - foundRouteMs <= 1500L
+                        && JunctionLook.follows(foundRouteM, foundRouteMs, remaining, req.capturedMs)
+                        && foundRouteKey.equals(JunctionLook.key(req.routeManeuver, req.routeIcon))) {
+                    route = foundRoute; // the junction shown for this turn, found a moment ago
+                } else try {
+                    HudMapMatcher.MatchResult mr = mapRouteMatcher.match(req.pose, req.routeManeuver, req.routeIcon, remaining,
+                            req.capturedMs, roads, hasRoads ? stockEdge(roads, req.stockRoad, req.pose, req.capturedMs) : null);
                     if (mr.confident) route = mr.routeStep;
                 } catch (RuntimeException e) {
                     routeError = e.getClass().getSimpleName();
                 }
             }
 
+            // The stock engine's road first; our own estimate only without it, and now and then to compare.
             RoadTracker.Fix on = null;
-            String trackError = null;
+            String trackError = null, ownRoad = "";
+            RoadGraphSource.EdgeMatch engine = null;
             if (hasRoads) {
                 try {
-                    on = roadTracker.update(roads, pose, req.capturedMs, route, req.mapMatchEnabled ? passThroughM : 0.0);
+                    engine = stockEdge(roads, req.stockRoad, req.pose, req.capturedMs);
+                    if (stockAgainstGps) trackError = "stock:against_gps";
                 } catch (RuntimeException e) {
-                    roadTracker.reset();
-                    trackError = e.getClass().getSimpleName();
+                    trackError = "stock:" + e.getClass().getSimpleName();
+                }
+                if (engine != null) on = RoadTracker.Fix.known(engine);
+                if (engine == null || ++ownRoadSkipped >= OWN_ROAD_EVERY) {
+                    ownRoadSkipped = 0;
+                    try {
+                        RoadTracker.Fix own = roadTracker.update(roads, pose, req.capturedMs, route,
+                                req.mapMatchEnabled ? passThroughM : 0.0);
+                        if (engine == null) on = own;
+                        else ownRoad = own == null ? " own=none" : " own=" + Integer.toHexString(roads.recordLinkId(own.road))
+                                + " same=" + (own.road.edgeId == engine.edgeId ? 1 : 0) + " ownsure=" + (int) (own.sure * 100);
+                    } catch (RuntimeException e) {
+                        roadTracker.reset();
+                        trackError = e.getClass().getSimpleName();
+                    }
                 }
             }
             boolean onRoad = on != null && on.road != null;
@@ -2452,6 +2585,9 @@ public final class CoreService extends Service {
                     zoneError, roadLimitError, null,
                     camAhead, schoolAhead, bumpAhead, schoolPass,
                     nt != null, hm != null, roadLimit);
+            result.roadSource = (engine != null ? "stock" : req.stockRoad == null ? "own"
+                    : req.stockRoad.fresh(req.capturedMs) ? "own:not_in_map" : req.stockRoad.status == StockRoad.OK ? "own:old"
+                    : "own:" + req.stockRoad.statusName()) + ownRoad;
         } catch (RuntimeException e) {
             long tookMs = now() - beginMs;
             int scans = hasRoads ? roads.outgoingScans - scans0 : 0;
@@ -2509,13 +2645,15 @@ public final class CoreService extends Service {
             String pose1Hz = poseTracker.pollPoseLogLine(t);
             if (pose1Hz != null) writeDebugLog(pose1Hz);
             String link = !res.onRoad ? "none" : Integer.toHexString(res.roadLinkId);
-            if (!link.equals(trackLogged) || trackLogMs < 0 || t - trackLogMs >= 5000L) {
+            boolean differs = res.roadSource.indexOf(" same=0") >= 0;
+            if (!link.equals(trackLogged) || differs || trackLogMs < 0 || t - trackLogMs >= 5000L) {
                 trackLogged = link;
                 trackLogMs = t;
                 writeDebugLog("TRACK: link=" + link + (!res.onRoad ? "" : " under=" + (res.underpass ? 1 : 0)
                         + " sure=" + (int) (res.sure * 100) + " off=" + (int) res.crossTrackErrorM
-                        + " end=" + (int) res.distToNodeToM + " route=" + (res.hasRoute ? 1 : 0)));
+                        + " end=" + (int) res.distToNodeToM + " route=" + (res.hasRoute ? 1 : 0)) + " src=" + res.roadSource);
             }
+            logStockRoad(res.req.stockRoad, t);
         }
 
         applyPositionTunnel(res.hasRoadStats, res.roadConfident,
@@ -2702,6 +2840,19 @@ public final class CoreService extends Service {
     /** A school zone or bump is shown only when the roads the car could be on agree on it to this share. */
     private static final double ZONE_MIN_SHARE = 0.8;
 
+    /** io: what the engine said, on a change of its road or state and every 5 s; no place, only numbers of roads. */
+    private void logStockRoad(StockRoad at, long t) {
+        if (at == null) return;
+        String key = at.statusName() + (at.status == StockRoad.OK ? "|" + at.parcel + "|" + at.link + "|" + at.forward : "");
+        if (key.equals(stockRoadLogged) && stockRoadLogMs >= 0L && t - stockRoadLogMs < 5000L) return;
+        stockRoadLogged = key;
+        stockRoadLogMs = t;
+        writeDebugLog("STOCKROAD: " + at.statusName() + (at.status != StockRoad.OK ? "" : " p=" + Long.toHexString(at.parcel)
+                + " l=" + Long.toHexString(at.link) + " fwd=" + (at.forward ? 1 : 0) + " under=" + (at.underpass ? 1 : 0)
+                + " over=" + (at.overpass ? 1 : 0) + " pt=" + at.positionType + " rt=" + at.roadType + " lt=" + at.linkType
+                + " hd=" + at.heading + " sp=" + at.speed) + " age=" + (t - at.captureMs));
+    }
+
     private String trackLogged = "";
     private long trackLogMs = -1L;
 
@@ -2769,6 +2920,22 @@ public final class CoreService extends Service {
         } catch (RuntimeException ignored) { }
     }
 
+    /**
+     * com.mnsoft.navi hears of the lease by broadcast and writes its sub-info every 0.6 s until then (one came 136 ms
+     * after the lease, car log 2026-12-31): remaining distance and arrival time written first are blank under it until
+     * they change, up to 46 s. So all is written once more a second later.
+     */
+    private final Runnable repeatOutput = new IoJob("repeat", false) {
+        public void run() {
+            if (stopping || !lastPhoneGuidingSent || !refreshOwnership()) return;
+            if (session != null && session.hasPhoneRoute()) session.rerender();
+            else if (isAaGuidanceActive()) {
+                aaRoute.invalidateOutput();
+                writeAaRoute();
+            }
+        }
+    };
+
     /** Broadcast active phone guidance lease to wrapped com.mnsoft.navi on io thread. */
     private void notifyNaviPhoneGuiding(boolean active) {
         notifyNaviPhoneGuiding(active, active ? lastPhoneBarLevel : 0);
@@ -2790,7 +2957,13 @@ public final class CoreService extends Service {
             lastPe00Bucket = Long.MIN_VALUE;
         }
         // 37: stock-navigation suppression lease changed (renewals are not logged).
-        if (active != lastPhoneGuidingSent) DriveLog.core(37, active ? 1 : 0, 0, 0, 0, 0, 0);
+        if (active != lastPhoneGuidingSent) {
+            DriveLog.core(37, active ? 1 : 0, 0, 0, 0, 0, 0);
+            if (io != null) {
+                io.removeCallbacks(repeatOutput);
+                if (active) io.postDelayed(repeatOutput, 1000L);
+            }
+        }
         lastPhoneGuidingSent = active;
         lastPhonePrioritySent = active && hudOpts.phoneFirst;
         lastPhoneBarLevel = active ? boundedBar : 0;
@@ -2801,6 +2974,8 @@ public final class CoreService extends Service {
             intent.putExtra("active", active);
             intent.putExtra("bar", active ? boundedBar : 0);
             intent.putExtra("priority", active && hudOpts.phoneFirst);
+            intent.putExtra("road", active && hudOpts.stockRoad);
+            intent.putExtra("build", versionCode);
             intent.putExtra("ts", t);
             sendBroadcast(intent);
         } catch (RuntimeException ignored) { }
@@ -3102,6 +3277,15 @@ public final class CoreService extends Service {
                 nextIoTag.set(Integer.valueOf(IO_TAG_CP_LANES));
                 try { deliverCarPlayFields(ticket, GuidanceParser.LANES, fields); }
                 finally { nextIoTag.remove(); }
+                return;
+            }
+            if (received == 4 && prefix[0]=='S' && prefix[1]=='R' && prefix[2]=='D' && prefix[3]=='1') {
+                if (!trusted && uid != stockLaneUid) return;
+                java.io.DataInputStream din = new java.io.DataInputStream(input);
+                din.readInt(); // consume "SRD1"
+                StockRoad at = StockRoad.read(din, din.readInt());
+                StockRoad last = stockRoad;
+                if (at != null && at.captureMs <= now() && (last == null || at.captureMs >= last.captureMs)) stockRoad = at;
                 return;
             }
             if (received == 4 && prefix[0]=='S' && prefix[1]=='L' && prefix[2]=='N' && prefix[3]=='1') {

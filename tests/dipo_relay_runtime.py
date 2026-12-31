@@ -14,7 +14,7 @@ STUBS = {
  'com/tcc/iap2/IIap2Listener.java': '''package com.tcc.iap2; public interface IIap2Listener {void connected(int c,String s);void disconnected(int c);void notify(int w,int a,int b,Iap2NotiMsg m);abstract class Stub implements IIap2Listener {}}''',
  'com/tcc/iap2/IIap2Service.java': '''package com.tcc.iap2; public interface IIap2Service {boolean Iap2SvcInit(IIap2Listener l,Iap2ListenerInfo i)throws android.os.RemoteException;boolean Iap2SvcTransportReadDone(byte[] b,int n)throws android.os.RemoteException;}''',
  'com/tcc/iap2/Iap2ListenerInfo.java': '''package com.tcc.iap2;public class Iap2ListenerInfo{public void onSetSupportType(int i){}public void onSetListenerName(String s){}}''',
- 'com/tcc/iap2/Iap2NotiMsg.java': '''package com.tcc.iap2;public class Iap2NotiMsg{public static final int OBJ_BLOB=11;public Iap2ObjGroup getItemGroup(){return new Iap2ObjGroup();}public static class Iap2ObjGroup{public int getItemCnt(){return 1;}public Iap2ObjItem getObjItem(int i){return new Iap2ObjItem();}}public static class Iap2ObjItem{public int getItemParamType(){return OBJ_BLOB;}public byte[] getItemByteArray(){return new byte[]{1};}}}''',
+ 'com/tcc/iap2/Iap2NotiMsg.java': '''package com.tcc.iap2;public class Iap2NotiMsg{public static final int OBJ_BLOB=11;public final Iap2ObjGroup items=new Iap2ObjGroup();public Iap2ObjGroup getItemGroup(){return items;}public static class Iap2ObjGroup{public final java.util.List<Integer> added=new java.util.ArrayList<Integer>();public void addObject(int id){added.add(id);}public int getItemCnt(){return 1;}public Iap2ObjItem getObjItem(int i){return new Iap2ObjItem();}}public static class Iap2ObjItem{public int getItemParamType(){return OBJ_BLOB;}public byte[] getItemByteArray(){return new byte[]{1};}}}''',
 }
 HARNESS = '''import kr.gen5w.dipo.RelayBridge;
 import com.daudio.app.dipo.telechips.CarPlayService;
@@ -299,8 +299,10 @@ public class DipoRelayRuntimeTest {
     check(RelayBridge.requestCarPlayRestartAndWait(0)==RelayBridge.RESTART_REQUESTED && owner.disconnects == 1, "missing stock method invokes disconnect exactly once, never claims applied");
    }else if(args[0].equals("lane-tap")){
     final java.util.List<byte[]> got = new java.util.ArrayList<byte[]>();
+    final java.util.List<Boolean> asked = new java.util.ArrayList<Boolean>();
     kr.gen5w.dipo.Iap2LaneTap tap = new kr.gen5w.dipo.Iap2LaneTap(new kr.gen5w.dipo.Iap2LaneTap.Sink() {
      public void onLaneMessage(byte[] raw) { got.add(raw); }
+     public void onLocationRequest(boolean start) { asked.add(start); }
     });
     byte[] laneMsg = new byte[]{0x40,0x40,0,18,0x52,0x04, 0,6,0,0,0,1, 0,6,0,1,0,7};
     byte[] otherMsg = new byte[]{0x40,0x40,0,6,0x52,0x02};
@@ -322,8 +324,13 @@ public class DipoRelayRuntimeTest {
     tap.feed(link1, link1.length);
     check(got.size() == 2, "SYN resets deduplication state");
     // End-to-end RelayBridge.fromCarPlay wireless vs wired isolation.
+    byte[] start = wrapIap2(0x40, 9, 0, 10, new byte[]{0x40,0x40,0,10,(byte)0xff,(byte)0xfa, 0,4,0,1});
+    byte[] stop = wrapIap2(0x40, 10, 0, 10, new byte[]{0x40,0x40,0,6,(byte)0xff,(byte)0xfc});
+    tap.feed(start, start.length); tap.feed(start, start.length); tap.feed(stop, stop.length);
+    check(asked.size() == 2 && asked.get(0) && !asked.get(1) && got.size() == 2, "location start and stop reported once each");
     RelayBridge.setLaneSinkForTest(new kr.gen5w.dipo.Iap2LaneTap.Sink() {
      public void onLaneMessage(byte[] raw) { got.add(raw); }
+     public void onLocationRequest(boolean start) { }
     });
     try {
      RelayBridge.bind(p);

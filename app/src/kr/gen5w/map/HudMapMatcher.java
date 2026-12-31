@@ -85,6 +85,9 @@ public final class HudMapMatcher {
             this.routeConfirmed = routeConfirmed;
         }
 
+        /** No junction, for a reason outside the matcher. */
+        public static MatchResult failed(String diag) { return fail(diag); }
+
         static MatchResult fail(String diag) {
             return new MatchResult(false, 0, 0, 0, null, diag, "", "", "", false, false,
                     ClusterIcon.NONE, Double.NaN, null, HafGuideCodes.NO_DATA, false);
@@ -113,12 +116,22 @@ public final class HudMapMatcher {
         return snapped.roadName != null ? snapped.roadName : "";
     }
 
+    public MatchResult match(VehiclePose rawPose, Maneuver maneuver, int effectiveIcon, long distanceMeters, long nowMs) {
+        return match(rawPose, maneuver, effectiveIcon, distanceMeters, nowMs, null, null);
+    }
+
+    /**
+     * @param stock the road the stock engine has the car on, found in {@code map}: the search starts there and nowhere
+     *        else; null = start from the roads near the pose
+     */
     public MatchResult match(
             VehiclePose rawPose,
             Maneuver maneuver,
             int effectiveIcon,
             long distanceMeters,
-            long nowMs) {
+            long nowMs,
+            RoadGraphSource map,
+            RoadGraphSource.EdgeMatch stock) {
         if ((effectiveIcon <= 0 && !ClusterIcon.isRoundabout(maneuver))
                 || distanceMeters < 0 || distanceMeters > MAX_MATCH_DIST_M) {
             return MatchResult.fail("out_of_range");
@@ -140,8 +153,9 @@ public final class HudMapMatcher {
         }
 
         VehiclePose pose = rawPose.extrapolate(nowMs);
-        List<RoadGraphSource.EdgeMatch> hits = active.snapCandidates(
-                pose, MAX_SNAP_DIST_M, MAX_SNAP_HEADING_DIFF_DEG, MAX_SNAP_CANDIDATES);
+        List<RoadGraphSource.EdgeMatch> hits = stock != null && map == active
+                ? java.util.Collections.singletonList(stock)
+                : active.snapCandidates(pose, MAX_SNAP_DIST_M, MAX_SNAP_HEADING_DIFF_DEG, MAX_SNAP_CANDIDATES);
         RoadGraphSource.EdgeMatch snapped = hits == null || hits.isEmpty() ? null : hits.get(0);
         if (snapped == null || snapped.confidence < 0.45f || snapped.crossTrackErrorM > MAX_SNAP_DIST_M) {
             return MatchResult.fail("snap_miss");

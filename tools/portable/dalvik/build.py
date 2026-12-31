@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[3]
 # Every input of the Dalvik artifacts. candidate.py refuses dalvik inputs whose
 # recorded digest differs: the 2026-11-19 vehicle run shipped a stale
 # libgen5whook.so (pre-fix -Xbootclasspath/a) for six releases.
-SOURCE_ROOTS = ("tools/portable/dalvik/hook.c", "tools/portable/dalvik/build.py", "tools/portable/dalvik/src",
+SOURCE_ROOTS = ("tools/portable/dalvik/hook.c", "tools/portable/dalvik/navi_position.c", "tools/portable/dalvik/build.py", "tools/portable/dalvik/src",
                 "tools/portable/dalvik/display",
                 "tools/portable/sha256.h",
                 "tests/portable_dalvik", "tools/portable/adapters/src", "tools/v039-relay/dipo-src",
@@ -46,6 +46,7 @@ def build(java_home, ndk, d8, stock_system, output, android_jar=None):
     javac = java_home / "bin" / ("javac" + suffix)
     subprocess.run([str(clang), "--target=armv7a-linux-androideabi19", "-shared", "-nostdlib", "-fPIC", "-O2",
         "-Wall", "-Wextra", "-Werror", str(ROOT / "tools/portable/dalvik/hook.c"),
+        str(ROOT / "tools/portable/dalvik/navi_position.c"),
         *map(str, sorted((ROOT / 'tools/portable/dalvik/display').glob('*.c'))),
         str(stock_system / "lib/libc.so"), str(stock_system / "lib/libdl.so"), "-Wl,--no-undefined",
         "-o", str(output / "libgen5whook.so")], check=True)

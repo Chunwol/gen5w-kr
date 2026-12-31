@@ -80,6 +80,16 @@ public final class MapFrameLatchTest {
         MapFrameLatch n = new MapFrameLatch();
         check("first frame of a maneuver may be a map frame", same(n.choose("c", p2, guide, null, 30), guide));
 
+        // A turn first announced at 50 m: the phone frame drawn until the map answers is no decision yet.
+        MapFrameLatch w = new MapFrameLatch();
+        check("phone frame while the map is asked", same(w.choose("w", p2, p2, null, 50, Double.NaN, false, true), p2));
+        check("its junction is still taken", same(w.choose("w", p2, guide, null, 46, 3.0, false, false), guide));
+        check("and held while the map is asked again", same(w.choose("w", p2, p2, null, 40, Double.NaN, false, true), guide));
+        MapFrameLatch x = new MapFrameLatch();
+        x.choose("x", p2, p2, null, 50, Double.NaN, false, true);
+        x.choose("x", p2, p2, null, 46, Double.NaN, false, false);
+        check("a map that found nothing keeps the phone frame", same(x.choose("x", p2, guide, null, 40, 3.0, false, false), p2));
+
         // A new maneuver, a far/near switch or a distance jump (a repeated turn with the same name) starts over.
         check("new maneuver key resets", same(r.choose("z", phone, f(13, 0x41, 12), null, 300), f(13, 0x41, 12)));
         MapFrameLatch j = new MapFrameLatch();

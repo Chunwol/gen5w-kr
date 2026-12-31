@@ -3,6 +3,7 @@ package kr.gen5w.core;
 import kr.gen5w.hud.Maneuver;
 import kr.gen5w.map.CameraBridge;
 import kr.gen5w.map.HafAipCameraReader;
+import kr.gen5w.map.StockRoad;
 import kr.gen5w.map.VehiclePose;
 
 /**
@@ -39,11 +40,13 @@ public final class MapLookHandover {
         public final long routeUpdatedMs;
         public final int routeIcon;
         public final boolean schoolZoneActive;
+        /** Where the stock engine had the car, null when it did not say. */
+        public final StockRoad stockRoad;
 
         Request(long seq, long epoch, long capturedMs, VehiclePose pose, boolean phoneGuiding,
                 boolean mapMatchEnabled, HudOptions opts, Maneuver routeManeuver,
                 long routeDistanceM, long routeUpdatedMs, int routeIcon,
-                boolean schoolZoneActive) {
+                boolean schoolZoneActive, StockRoad stockRoad) {
             this.seq = seq;
             this.epoch = epoch;
             this.capturedMs = capturedMs;
@@ -56,6 +59,7 @@ public final class MapLookHandover {
             this.routeUpdatedMs = routeUpdatedMs;
             this.routeIcon = routeIcon;
             this.schoolZoneActive = schoolZoneActive;
+            this.stockRoad = stockRoad;
         }
     }
 
@@ -111,6 +115,13 @@ public final class MapLookHandover {
     public Request tryStart(long nowMs, VehiclePose pose, boolean phoneGuiding, boolean mapMatchEnabled,
             HudOptions opts, Maneuver routeManeuver, long routeDistanceM, long routeUpdatedMs,
             int routeIcon, boolean schoolZoneActive) {
+        return tryStart(nowMs, pose, phoneGuiding, mapMatchEnabled, opts, routeManeuver, routeDistanceM, routeUpdatedMs,
+                routeIcon, schoolZoneActive, null);
+    }
+
+    public Request tryStart(long nowMs, VehiclePose pose, boolean phoneGuiding, boolean mapMatchEnabled,
+            HudOptions opts, Maneuver routeManeuver, long routeDistanceM, long routeUpdatedMs,
+            int routeIcon, boolean schoolZoneActive, StockRoad stockRoad) {
         if (inFlight || pose == null || opts == null) return null;
         long seq = nextSeq++;
         inFlight = true;
@@ -119,7 +130,7 @@ public final class MapLookHandover {
         inFlightStartedMs = nowMs;
         return new Request(seq, epoch, nowMs, pose, phoneGuiding, mapMatchEnabled, opts,
                 routeManeuver == null ? null : routeManeuver.copy(),
-                routeDistanceM, routeUpdatedMs, routeIcon, schoolZoneActive);
+                routeDistanceM, routeUpdatedMs, routeIcon, schoolZoneActive, stockRoad);
     }
 
     /**

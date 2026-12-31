@@ -153,6 +153,7 @@ public final class NaviAdapters {
 
   /** Full-value record of every stock cluster call (on change per method) for stock-vs-phone comparison. */
   static void rawLog(String method, Object... args) {
+    StockRoadForwarder.engineSeen();
     try {
       StringBuilder b = new StringBuilder();
       for (int i = 0; i < args.length; i++) { if (i > 0) b.append(' '); dumpValue(b, args[i], 0); }
@@ -519,6 +520,9 @@ public final class NaviAdapters {
                       intent.getLongExtra("ts", -1L),
                       intent.getIntExtra("bar", 0),
                       intent.getBooleanExtra("priority", false));
+                  boolean road = intent.getBooleanExtra("road", false) && isPhoneGuidingLocked();
+                  StockRoadForwarder.want(appContext,
+                      road ? intent.getLongExtra("ts", -1L) + LEASE_MS : 0L, intent.getIntExtra("build", 0));
                 }
                 if (intent != null && ACTION_CAMERA.equals(intent.getAction())) {
                   setCamera(

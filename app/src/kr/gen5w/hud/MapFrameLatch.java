@@ -75,10 +75,17 @@ public final class MapFrameLatch {
         return choose(key, base, mapped, mappedLanes, dist, errM, false);
     }
 
-    /** @param onRoute the phone's next maneuver confirmed this junction: it replaces (before LATE_CHANGE_M) a frame
-     *                held without that, also with the phone frame, and is itself replaced only by another confirmed one */
     public StockTurn.Frame choose(String key, StockTurn.Frame base, StockTurn.Frame mapped, byte[] mappedLanes, long dist,
                                   double errM, boolean onRoute) {
+        return choose(key, base, mapped, mappedLanes, dist, errM, onRoute, false);
+    }
+
+    /** @param onRoute the phone's next maneuver confirmed this junction: it replaces (before LATE_CHANGE_M) a frame
+     *                held without that, also with the phone frame, and is itself replaced only by another confirmed one
+     *  @param pending the map has not answered for this maneuver yet: the phone frame drawn meanwhile is no decision,
+     *                 so a turn first announced below LATE_CHANGE_M still gets its junction */
+    public StockTurn.Frame choose(String key, StockTurn.Frame base, StockTurn.Frame mapped, byte[] mappedLanes, long dist,
+                                  double errM, boolean onRoute, boolean pending) {
         if (base == null) { reset(); lanes = mappedLanes; return mapped; }
         if (this.key == null || !this.key.equals(key) || near != base.near
                 || (lastDist >= 0L && dist >= 0L && dist > lastDist + RESET_JUMP_M)) {
@@ -100,6 +107,10 @@ public final class MapFrameLatch {
                 lanes = heldLanes;
                 return held;
             }
+        }
+        if (pending) {
+            lanes = null;
+            return base;
         }
         if (mapped == null || sameFrame(mapped, base)) {
             baseShown = true;

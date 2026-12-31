@@ -37,7 +37,7 @@ python_tests="tests/unit_commands.py tests/source_revision.py tests/mkpkg_import
 python_tests="$python_tests tests/portable_display_crop.py tests/portable_candidate.py tests/release_package.py tests/test_audio_regions.py tests/hotspot_control.py tests/gpm_guard_builder.py tools/diagnostics/sync.py"
 have_jdk=0
 command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1 && have_jdk=1
-[ "$have_jdk" = 1 ] && python_tests="tests/portable_projection_consent.py tests/portable_display_coordinator.py tests/portable_display_bindings.py tests/portable_display_ui.py tests/portable_auto_launch.py tests/portable_display_probe.py tests/portable_gpm_display.py tests/portable_host_guard.py tests/portable_adapters.py tests/test_portable_dalvik.py tests/core_lifecycle.py tests/core_route_confirmation.py tests/core_recovery.py tests/dipo_relay_runtime.py tests/gpm_usb_guard_runtime.py $python_tests"
+[ "$have_jdk" = 1 ] && python_tests="tests/portable_projection_consent.py tests/portable_display_coordinator.py tests/portable_display_bindings.py tests/portable_display_ui.py tests/portable_auto_launch.py tests/portable_display_probe.py tests/portable_gpm_display.py tests/portable_host_guard.py tests/portable_adapters.py tests/stock_road.py tests/navi_trap_bar.py tests/test_portable_dalvik.py tests/core_lifecycle.py tests/core_route_confirmation.py tests/core_recovery.py tests/dipo_relay_runtime.py tests/gpm_usb_guard_runtime.py $python_tests"
 
 want python && ( bash tests/par.sh python3 $python_tests >"$out/py.out" 2>&1; echo $? >"$out/py.rc" ) &
 want java && ( bash tests/java.sh >"$out/jvm.out" 2>&1; echo $? >"$out/jvm.rc" ) &

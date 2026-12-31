@@ -69,7 +69,7 @@ public class CoreLifecycleTest {
         static final int UNDERPASS_ENTRY_LC=0x5b, UNDERPASS_ENTRY_R=0x5a, UNDERPASS_SIDE_L=0x55, UNDERPASS_SIDE_R=0x54;
         static final int IC_ENTER_C=0xa0, IC_ENTER_R=0xa1, IC_ENTER_L=0xa2, IC_EXIT_C=0xa3, IC_EXIT_R=0xa4, IC_EXIT_L=0xa5;
         static final int TOLL=0xb2, REST_AREA=0xb7, FERRY=0xb0, DROWSY_SHELTER=0xb6;
-        static int of(Maneuver m) { return -1; }
+        static int of(Maneuver m) { return m != null && m.type == 29 ? 0x63 : -1; }
         static boolean tunnelAhead(int icon, String a, String b) {
             return (icon == 0x41 || icon == 0xac || icon == 0x42 || icon == 0x47 || icon == 0x90 || icon == 0x91) && isTunnelText(a, b);
         }
@@ -197,7 +197,8 @@ public class CoreLifecycleTest {
     int matchedMapTunnel = -1, cpMapTunnel = -1, aaMapTunnel = -1, stubMapTunnel = -1;
     int cpStockIcon = ClusterIcon.NONE, aaStockIcon = ClusterIcon.NONE;
     int stubRoadFeatureIcon;
-    Maneuver resolveMapRoundabout(Maneuver maneuver, long meters) { return null; }
+    Maneuver stubRotary; boolean rotaryPending;
+    Maneuver resolveMapRoundabout(Maneuver maneuver, long meters) { return stubRotary; }
     // Pass-through stand-in: the real hold rules are covered by app/test/MapFrameLatchTest.
     static final class MapFrameLatch {
         byte[] lanes;
@@ -531,6 +532,17 @@ public class CoreLifecycleTest {
 
         // Map ATTR_TUNNEL governs PE_00 when confident; unmatched falls back to text.
         carplay.stubMapTunnel = 1;
+        // A roundabout without an exit angle: nothing is cleared while the map is still being asked.
+        int shownTurns = carplay.cluster.turns, clears = carplay.cluster.clears;
+        carplay.rotaryPending = true;
+        check(!carplay.tbt(null, 0, 0, 300) && carplay.cluster.turns == shownTurns && carplay.cluster.clears == clears,
+                "a pending roundabout keeps what is shown");
+        carplay.rotaryPending = false;
+        carplay.stubRotary = new Maneuver(); carplay.stubRotary.type = 29; carplay.stubRotary.drivingSide = 0; carplay.stubRotary.junctionType = 1; carplay.stubRotary.exitAngle = 90;
+        check(carplay.tbt(null, 0, 0, 300) && carplay.cluster.turns == shownTurns + 1,
+                "the resolved roundabout is drawn");
+        carplay.stubRotary = null;
+        check(carplay.tbt(null, 0, 0, 300) && carplay.cluster.clears == clears + 1, "one the map does not know is cleared");
         check(carplay.tbt(null, 0x41, 0, 300) && carplay.syncCarPlayTunnel(false, 300)
                 && carplay.cpTunnelWant && carplay.phoneTunnelSent,
                 "confident map ATTR_TUNNEL asserts PE_00 even without tunnel text");

@@ -11,9 +11,12 @@ import java.util.Arrays;
 public final class Iap2LaneTap {
     public interface Sink {
         void onLaneMessage(byte[] rawControlMessage);
+        /** The phone asked for the car's position, or no longer wants it (diagnostics only). */
+        void onLocationRequest(boolean start);
     }
 
     public static final int MSG_LANE_GUIDANCE_INFO = 0x5204;
+    public static final int MSG_LOCATION_START = 0xFFFA, MSG_LOCATION_STOP = 0xFFFC;
     private static final int MAX_BUF = 8192;
     private static final int MAX_PKT = 4096;
     private static final int HEADER_LEN = 9;
@@ -111,6 +114,8 @@ public final class Iap2LaneTap {
             int msgId = u16(data, pos + 4);
             if (msgId == MSG_LANE_GUIDANCE_INFO) {
                 sink.onLaneMessage(Arrays.copyOfRange(data, pos, pos + msgLen));
+            } else if (msgId == MSG_LOCATION_START || msgId == MSG_LOCATION_STOP) {
+                sink.onLocationRequest(msgId == MSG_LOCATION_START);
             }
             pos += msgLen;
         }

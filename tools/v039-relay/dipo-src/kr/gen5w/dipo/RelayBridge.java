@@ -67,6 +67,9 @@ public final class RelayBridge {
     private static volatile java.lang.reflect.Method laneEnqueue;
     private static volatile boolean laneEnqueueChecked;
     private static final Iap2LaneTap LANE_TAP = new Iap2LaneTap(new Iap2LaneTap.Sink() {
+        public void onLocationRequest(boolean start) {
+            log("path=cp5 event=phone-location request=" + (start ? "start" : "stop"));
+        }
         public void onLaneMessage(byte[] rawControlMessage) {
             Iap2LaneTap.Sink custom = laneSink;
             if (custom != null) {
@@ -283,6 +286,11 @@ public final class RelayBridge {
         }
         if (drop) log("path=dipo event=listener result=drop-notify what=" + what);
         return drop;
+    }
+
+    /** Identifies the wireless session whose phone link runs over Wi-Fi; -1 when there is none. */
+    public static long wirelessSession() {
+        synchronized (LOCK) { return present && !wired && !usb && requested ? generation : -1L; }
     }
 
     private static void log(String message) {
