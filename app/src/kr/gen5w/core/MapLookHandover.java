@@ -134,6 +134,30 @@ public final class MapLookHandover {
         return resultEpoch == epoch;
     }
 
+    /** How long a zone start or end from a look that was not applied is still acted on. */
+    public static final long LOST_PASS_KEEP_MS = 3000L;
+    private HafAipCameraReader.SchoolZonePass lostPass;
+    private long lostPassAtMs;
+
+    /**
+     * io: a look whose result is not applied may have crossed a zone start or end. The worker has already moved
+     * its previous position past that stretch, so no later look sees the crossing again.
+     */
+    public void keepLostPass(HafAipCameraReader.SchoolZonePass pass, long atMs) {
+        if (pass == null || !(pass.entryPassed || pass.exitPassed)) return;
+        lostPass = pass;
+        lostPassAtMs = atMs;
+    }
+
+    /** io: the crossing to act on now: this look's own, or else one kept from a look dropped just before. */
+    public HafAipCameraReader.SchoolZonePass passToApply(HafAipCameraReader.SchoolZonePass own, long nowMs) {
+        HafAipCameraReader.SchoolZonePass kept = lostPass;
+        lostPass = null;
+        if (own != null && (own.entryPassed || own.exitPassed)) return own;
+        if (kept != null && nowMs >= lostPassAtMs && nowMs - lostPassAtMs <= LOST_PASS_KEEP_MS) return kept;
+        return own;
+    }
+
     /** Remembers the camera currently shown on io so a subsequent slow look can keep its lease alive. */
     public void rememberCamera(HafAipCameraReader.Ahead ahead, float bearingDeg, long atMs, boolean rearHold) {
         if (ahead == null || ahead.camera == null) {

@@ -35,7 +35,9 @@ public class HafGuideCodesTest {
                 {0x42, 0x43, 1}, {0x54, 0x5b, 0}, {0x46, 0x48, 0}, {0x4c, 0x46, 0},
                 {0x48, 0x46, 0}, {0x48, 0x49, 1}, {0x43, 0x46, 0}, {0x42, 0x5b, 0}, {0x42, 0x58, 0}, {0x47, 0x41, 0},
                 {0x43, 0xac, 0}, {0x41, 0x46, 0}, {0x41, 0x43, 0}, {0x41, 0x42, 1}, {0x41, 0xb2, 1}, {0x42, 0xb2, 1},
-                {0x58, 0x57, 1}, {0x58, 0x51, 0}, {0x5b, 0x58, 0}, {0x55, 0x47, 0}};
+                {0x58, 0x57, 1}, {0x58, 0x51, 0}, {0x5b, 0x58, 0}, {0x55, 0x47, 0},
+                // Code review 2026-12-29: a code without a glyph or a ferry never stands in for the phone's turn.
+                {0x46, 0x08, 0}, {0x41, 0x08, 0}, {0x43, 0xb0, 0}, {0x41, 0xb0, 0}};
         for (int[] p : replacements) {
             eq("compatible 0x" + Integer.toHexString(p[0]) + "->0x" + Integer.toHexString(p[1]),
                     ClusterIcon.guideCompatible(p[0], p[1]) ? 1 : 0, p[2]);
@@ -46,6 +48,13 @@ public class HafGuideCodesTest {
         eq("phone already shows toll", StockTurn.tollBeforeManeuver(true, 300L, ClusterIcon.TOLL, 900L), -1L);
         eq("no toll", StockTurn.tollBeforeManeuver(false, 300L, 0x43, 900L), -1L);
         eq("idle phone", StockTurn.tollBeforeManeuver(true, 300L, 0, 900L), -1L);
+        // Car 2026-12-29 08:42: toll 910 m ahead, phone turn 542 m ahead. Every 10 m of toll distance rewrote all
+        // HUD channels although the toll was not drawn.
+        eq("toll behind the phone turn needs no redraw", (!StockTurn.tollRedrawNeeded(false, true, 910L, 0xad, 542L)) ? 1L : 0L, 1L);
+        eq("toll before the phone turn is redrawn", (StockTurn.tollRedrawNeeded(false, true, 300L, 0x43, 900L)) ? 1L : 0L, 1L);
+        eq("a drawn toll is redrawn when it ends", (StockTurn.tollRedrawNeeded(true, false, -1L, 0x43, 900L)) ? 1L : 0L, 1L);
+        eq("a drawn toll is redrawn when the turn gets nearer", (StockTurn.tollRedrawNeeded(true, true, 300L, 0x43, 310L)) ? 1L : 0L, 1L);
+        eq("no toll and none drawn needs no redraw", (!StockTurn.tollRedrawNeeded(false, false, -1L, 0x43, 900L)) ? 1L : 0L, 1L);
 
         // One link direction: frame header (flags 0x2000 = dir info), dir info with 3 records (v4 layout, fmt 41100).
         ByteBuffer b = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);

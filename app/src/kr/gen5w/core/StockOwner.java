@@ -250,6 +250,11 @@ public final class StockOwner {
                                 }
                             }
                         } catch (java.io.IOException ignored) { }
+                        catch (RuntimeException e) {
+                            // One bad client must not end the only thread that answers: the process would
+                            // live on with the socket bound and every owner query would wait out its timeout.
+                            kr.gen5w.diag.SafeDiagnostic.failure("core.owner.client", e);
+                        }
                         finally { closeAccepted(client); }
                     } catch (java.io.IOException e) {
                         kr.gen5w.diag.SafeDiagnostic.failure("core.owner.accept", e);

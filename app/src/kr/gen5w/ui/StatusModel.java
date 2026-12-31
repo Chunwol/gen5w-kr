@@ -189,6 +189,8 @@ public final class StatusModel {
     /** Last diagnosis save as the collector reported it, "<number>:<result>". */
     public String savedState() { return saved; }
     /** Last in-car removal, "<number>:<result>[:<package id>]". */
+    /** The removal record as the script wrote it; removedState() hides a finished one after a reinstall. */
+    public String removalRecord() { return removed; }
     public String removedState() { return portable && !portableDisabled && removed.matches("[0-9]+:done") ? "0:none" : removed; }
     public boolean apguardOff() { return apguardOff; }
     public boolean wiredOnly() { return wired; }

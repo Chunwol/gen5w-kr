@@ -60,6 +60,8 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
     private long aaApReadyAt = -1L;
     private boolean aaJoined;
     private String aaGaveUpFor;
+    /** The phone whose AA access point was last held back for a live CarPlay session (logged once per phone). */
+    private String aaSkippedFor;
     private String aaSppResentFor;
     static final String AP_STATIONS = "android.net.wifi.WIFI_AP_STATION_CONNECTED_CHANGED_ACTION";
     /** Stock PP WirelessAlertDialogActivity.putInitConnect: answer to the AA first-use popup. */
@@ -175,7 +177,7 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
             apGuard.observe(session.phase(), now());
             relay.tick();
             maintainRelay();
-            if (relay.aaApActive() && now() - aaPhonePolledAt >= AA_PHONE_POLL_MS) checkAaPhone(0L);
+            if (relay.aaApActive() && kr.gen5w.net.ApPresence.due(now(), aaPhonePolledAt, AA_PHONE_POLL_MS)) checkAaPhone(0L);
             logAlive();
             main.postDelayed(this, 1000L);
         }
@@ -731,8 +733,10 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                     // WirelessPhoneProjectionService.connectivityConnectPP, di() check) and a new AA
                     // row reads Auto=false while the first-use popup is up (car 12/20 16:33:35); our
                     // AP is only the precondition stock checks, so stock still makes the decision.
+                    // A second phone that became the Bluetooth candidate is not the phone of a live CarPlay session.
+                    final boolean ours = StockProjectionSession.concernsRelay(relay.carPlayOwned(), relay.hasCandidate(address));
                     if (StockProjectionSession.userDisabled(state) && !aaAutoOffOnly(state)) {
-                        if (relay.active()) relay.cancel(BtRelaySession.CancelReason.REQUESTED);
+                        if (relay.active() && ours) relay.cancel(BtRelaySession.CancelReason.REQUESTED);
                         if (state != null && state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO)
                             relay.stopAa("stock-setting-disabled");
                         return;
@@ -753,7 +757,13 @@ public final class WirelessBridge implements StockProjectionSession.Port, V039Re
                     if (state != null && (state.profileType == PhoneProjectionAccess.TYPE_ANDROID_AUTO
                             || unregisteredAaPhone(address, state.profileType))
                             && !state.otherActive && (state.connecting || state.active || state.result == StockProjectionSession.Result.INVOKED)) {
-                        relay.ensureAa(address, candidateGeneration);
+                        // Our relay bypasses stock PhoneProjection, so otherActive does not show a live CarPlay
+                        // session; the AA access point would replace its Wi-Fi and stop it after 120 s unused.
+                        if (!relay.carPlayOwned()) relay.ensureAa(address, candidateGeneration);
+                        else if (!address.equalsIgnoreCase(aaSkippedFor)) {
+                            aaSkippedFor = address;
+                            log("path=relay event=aa-ap decision=skip reason=carplay-session-live");
+                        }
                     } else if (state != null && state.profileType == PhoneProjectionAccess.TYPE_CARPLAY) {
                         relay.stopAa("carplay-owns-projection");
                     }

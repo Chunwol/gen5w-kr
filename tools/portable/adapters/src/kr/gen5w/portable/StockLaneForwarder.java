@@ -92,8 +92,10 @@ final class StockLaneForwarder {
   private static boolean sendFrame(byte[] frame, long captureMs) {
     LocalSocket socket = new LocalSocket();
     try {
-      socket.setSoTimeout(300);
+      // Connect first: on the car (Android 4.4) LocalSocket has no descriptor before connect() and
+      // setSoTimeout() throws "socket not created", so in the other order no frame was ever sent.
       socket.connect(new LocalSocketAddress(SOCKET));
+      socket.setSoTimeout(300);
       OutputStream out = socket.getOutputStream();
       byte[] pkt = new byte[16 + FRAME_LEN];
       pkt[0] = 'S'; pkt[1] = 'L'; pkt[2] = 'N'; pkt[3] = '1';

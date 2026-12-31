@@ -194,6 +194,25 @@ public final class MapLookHandoverTest {
                         && CpuShare.busyPercent("cpu0 1 0 1 100", "cpu  1 0 1 100 0 0 0") == -1
                         && CpuShare.busyPercent("cpu  9 0 9 900 0 0 0", "cpu  1 0 1 100 0 0 0") == -1);
 
+        {
+            // Code review 2026-12-29: a look dropped because the route state changed took a zone start with it.
+            MapLookHandover k = new MapLookHandover();
+            kr.gen5w.map.HafAipCameraReader.SchoolZonePass none = kr.gen5w.map.HafAipCameraReader.SchoolZonePass.NONE;
+            kr.gen5w.map.HafAipCameraReader.SchoolZonePass entry =
+                    new kr.gen5w.map.HafAipCameraReader.SchoolZonePass(true, 77, false, Integer.MIN_VALUE);
+            kr.gen5w.map.HafAipCameraReader.SchoolZonePass exit =
+                    new kr.gen5w.map.HafAipCameraReader.SchoolZonePass(false, Integer.MIN_VALUE, true, 78);
+            check("nothing kept: the look's own pass is used", k.passToApply(none, 1000L) == none);
+            k.keepLostPass(entry, 1000L);
+            check("a start crossed by a dropped look reaches the next look", k.passToApply(none, 2000L) == entry);
+            check("it is acted on once", k.passToApply(none, 2100L) == none);
+            k.keepLostPass(entry, 1000L);
+            check("the next look's own crossing wins", k.passToApply(exit, 2000L) == exit && k.passToApply(none, 2100L) == none);
+            k.keepLostPass(entry, 1000L);
+            check("an old one is not acted on", k.passToApply(none, 1000L + MapLookHandover.LOST_PASS_KEEP_MS + 1L) == none);
+            k.keepLostPass(none, 1000L);
+            check("a look without a crossing keeps nothing", k.passToApply(null, 1100L) == null);
+        }
         if (failures != 0) {
             System.out.println("== MapLookHandoverTest: " + failures + " failed");
             System.exit(1);

@@ -32,6 +32,25 @@ public final class SectionSpeedTest {
         s.tick(N, 0, 0, 0, 0, 0, R, 25);
         check("passing the paired end closes the section", !s.active() && s.frame(90) == null);
 
+        // Code review 2026-12-29: the tick that opens the section counted its distance with no time.
+        SectionSpeed e = new SectionSpeed();
+        e.tick(500, 0, 1, 2, 100, 300, R, 26);
+        e.tick(500, 0, 1, 2, 100, 30, R, 26);
+        e.elapse(1000); e.tick(N, 0, 0, 0, 0, 0, R, 26);
+        int worst = 0; boolean alarm = false;
+        for (int i = 0; i < 20; i++) {
+            e.elapse(1000); e.tick(N, 0, 0, 0, 0, 0, R, 26);
+            worst = Math.max(worst, e.averageKmh());
+            if (e.frame(93).overSpeedAlarm != 0) alarm = true;
+        }
+        check("average right after the start is not above the driven speed (worst " + worst + ")", worst <= 94 && !alarm);
+        SectionSpeed nan = new SectionSpeed();
+        nan.tick(500, 0, 1, 2, 100, 30, R, 26);
+        nan.elapse(1000); nan.tick(N, 0, 0, 0, 0, 0, R, 26);
+        nan.elapse(1000); nan.tick(N, 0, 0, 0, 0, 0, R, Double.NaN);
+        for (int i = 0; i < 3; i++) { nan.elapse(1000); nan.tick(N, 0, 0, 0, 0, 0, R, 26); }
+        check("a distance that is not a number is skipped (" + nan.averageKmh() + ")", nan.averageKmh() == 70);
+
         // Average = distance / time since the start, stops included.
         SectionSpeed a = new SectionSpeed();
         a.tick(900, 0, 1, 2, 80, 20, R, 0);

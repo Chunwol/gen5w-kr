@@ -1969,9 +1969,9 @@ public final class HafMapReader implements RoadGraphSource, Closeable {
                         int extCnt = (mw4 & 0x10) == 0 ? 0 : ((mw4 & 1) == 0 ? 1 : (((mw5 >>> 7) & 7) + 1));
                         int extSkip = extCnt * trafficCpCount * 8;
                         int nodeOff = 6 + extSkip;
-                        if (nodeOff + 4 > stride) continue;
-
-                        for (int si = 0; si < subCnt; si++) {
+                        // A record too short for its node id is left out; the walk still steps to the next record
+                        // (a bare continue here re-read this one). None in 2.2 million records of the car map.
+                        for (int si = 0; nodeOff + 4 <= stride && si < subCnt; si++) {
                             int sp = sub0 + si * stride;
                             if (sp + 6 > cur + step) break;
                             int sW0 = u16le(sec, sp);

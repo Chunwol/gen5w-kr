@@ -114,6 +114,10 @@ public class ApPresenceTest {
         p.stations(list(PHONE, PHONE_IP, OTHER, OTHER_IP), 2, 2000);
         check("phone re-joins quickly -> keep", !p.shouldDisconnect(true, 9000));
 
+        // Code review 2026-12-29: now - Long.MIN_VALUE overflowed, so the first periodic check never came.
+        check("a check that never ran is due", ApPresence.due(1000L, Long.MIN_VALUE, 5000L));
+        check("a check is due after its period", ApPresence.due(6000L, 1000L, 5000L));
+        check("a check is not due before its period", !ApPresence.due(5999L, 1000L, 5000L));
         if (fails > 0) { System.out.println("ApPresenceTest: " + fails + " failed"); System.exit(1); }
         System.out.println("ApPresenceTest: all passed");
     }

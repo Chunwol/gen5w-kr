@@ -42,6 +42,16 @@ public final class StockProjectionSession {
         return observation != null && observation.result == Result.INVOKED && observation.otherActive;
     }
 
+    /**
+     * Whether the stock state read for one phone is about the running relay. While DiPO runs our wireless
+     * CarPlay session, the Bluetooth candidate can become a second phone (a passenger's Android phone, a phone
+     * switched off in the stock list); its state must neither end that session nor start the AA access point
+     * over it.
+     */
+    public static boolean concernsRelay(boolean carPlayOwned, boolean relayPhoneInspected) {
+        return !carPlayOwned || relayPhoneInspected;
+    }
+
     /** True when a successful read shows the user turned wireless or auto-connect off for
      * this phone in the stock settings. No path may connect it on the user's behalf. */
     public static boolean userDisabled(Observation observation) {

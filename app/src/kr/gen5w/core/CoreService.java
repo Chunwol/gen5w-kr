@@ -190,6 +190,27 @@ public final class CoreService extends Service {
     private volatile HudMapMatcher mapMatcher;
     private volatile boolean mapMatchEnabled = true;
     private volatile boolean stockIdleLaneEnabled = true;
+    /**
+     * Stock idle lane frames never reached this service on the car before 0.3.193 (the forwarder set a socket
+     * timeout before connecting, which Android 4.4 refuses), so what the merger makes of real frames has never
+     * been seen. The 12-28/29 car log has frames with direction codes the merger does not know (0x09, 0x0c, 0x10,
+     * 0x12). Until its result is compared with the phone's own lanes the frames are logged, not drawn.
+     */
+    private static final boolean STOCK_IDLE_LANE_SHADOW = true;
+    private void logStockIdleLane(byte[] frame) {
+        if (!stockIdleLaneEnabled || frame == null || frame.length != StockIdleLaneMerger.FRAME_LEN) return;
+        int n = Math.min(frame[1] & 0xff, 8);
+        StringBuilder lanes = new StringBuilder(), dirs = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            lanes.append(Integer.toHexString(0x100 | (frame[2 + i] & 0xff)).substring(1));
+            if (i > 0) dirs.append(' ');
+            for (int s = 0; s < 3; s++) {
+                dirs.append(Integer.toHexString(0x100 | (frame[0x13 + 3 * i + s] & 0xff)).substring(1));
+            }
+        }
+        writeDebugLog("IDLELANE: n=" + (frame[1] & 0xff) + " lanes=" + lanes + " dirs=" + dirs
+                + " known=" + StockIdleLaneMerger.isValidStockIdleFrame(frame));
+    }
     private volatile boolean hafLaneEnabled = true;
     private byte[] lastMapMatchedLanes;
     private String matchedStockLabel = ""; // last applyMapMatch call, io thread only
@@ -287,6 +308,7 @@ public final class CoreService extends Service {
                     }
                 }
                 long tollMeters = StockTurn.tollBeforeManeuver(posTollWant, posTollDist, icon, meters);
+                cpTollIcon = icon; cpTollMeters = meters; cpTollDrawn = tollMeters >= 0L;
                 if (tollMeters >= 0L) {
                     maneuver = null;
                     secondIcon = icon;
@@ -866,6 +888,10 @@ public final class CoreService extends Service {
     /** Map toll plaza ahead of the car on the phone route (stock guide code -> 0xb2); io thread only. */
     private boolean posTollWant;
     private long posTollDist = -1L;
+    /** io thread: the phone turn of the last CarPlay turn write, and whether the toll was drawn instead of it. */
+    private int cpTollIcon;
+    private long cpTollMeters = -1L;
+    private boolean cpTollDrawn;
     private long posTollLogged = Long.MIN_VALUE;
     static final double POS_TOLL_START_M = 1000.0;
 
@@ -892,7 +918,10 @@ public final class CoreService extends Service {
             writeDebugLog("TOLL_POS: " + (want ? "dist=" + bucket + "m via=" + why : "clear why=" + why));
         }
         posTollLogged = bucket;
-        if (session != null && session.hasPhoneRoute()) session.rerender();
+        if (session != null && session.hasPhoneRoute()) {
+            // A toll behind the phone turn is not drawn: car 12/29 08:42 rewrote every channel per 10 m for it.
+            if (StockTurn.tollRedrawNeeded(cpTollDrawn, posTollWant, posTollDist, cpTollIcon, cpTollMeters)) session.rerender();
+        }
         else if (isAaGuidanceActive()) { aaRoute.invalidateOutput(); writeAaRoute(); }
     }
 
@@ -1014,17 +1043,27 @@ public final class CoreService extends Service {
         maintainTunnelPe00();
         io.postDelayed(this, 1000);
     }};
+    private static final long HUD_HEALTH_WRITE_MS = 3000L;
+    private String hudHealthOwner;
+    private long hudHealthAtMs = -1L;
     /** Fresh ownership observation only; this does not assert HUD delivery. */
     private void recordHudHealth() {
+        long atMs = android.os.SystemClock.elapsedRealtime();
+        String owner = ownerState == null ? "UNKNOWN" : ownerState;
+        // Each write is an fsync on the guidance thread. Only the settings screen reads the file and it accepts
+        // an observation up to 5 s old, so an unchanged owner is written every 3 s, not every second.
+        if (owner.equals(hudHealthOwner) && hudHealthAtMs >= 0L && atMs >= hudHealthAtMs
+                && atMs - hudHealthAtMs < HUD_HEALTH_WRITE_MS) return;
         android.util.AtomicFile target = new android.util.AtomicFile(
                 new java.io.File(getFilesDir(), "hud-health.status"));
         java.io.FileOutputStream out = null;
         try {
-            String status = (android.os.SystemClock.elapsedRealtime() / 1000) + " "
-                    + (ownerState == null ? "UNKNOWN" : ownerState) + "\n";
+            String status = (atMs / 1000) + " " + owner + "\n";
             out = target.startWrite();
             out.write(status.getBytes("US-ASCII"));
             target.finishWrite(out);
+            hudHealthOwner = owner;
+            hudHealthAtMs = atMs;
         } catch (java.io.IOException e) {
             boolean report=kr.gen5w.diag.SafeDiagnostic.failure("core.hud.heartbeat.write",e);
             if (out != null) target.failWrite(out);
@@ -1431,18 +1470,28 @@ public final class CoreService extends Service {
                     if (!safeArtist.isEmpty()) {
                         line += " - " + safeArtist;
                     }
-                    mediaOsdActive = true;
                     boolean cpActive = session != null && session.hasPhoneRoute();
-                    boolean aaActive = !cpActive && isAaGuidanceActive();
+                    // A CarPlay route owns the turn list: the title used to replace its arrow with a straight
+                    // one for three seconds.
+                    if (cpActive) return;
+                    mediaOsdActive = true;
+                    boolean aaActive = isAaGuidanceActive();
                     int icon = aaActive ? TurnFrame.effectiveIcon(aaRoute.icon(), aaRoute.distance()) : 0x41;
                     int second = (aaActive && aaRoute.distance() <= TurnFrame.farStraightThresholdMeters()) ? aaRoute.secondIcon() : 0;
                     cluster.updateTPTurnListNew(TurnFrame.encode(new int[]{icon, second}, line));
                     cluster.updateTPCrossroadName(crossroadName(line));
                     lastCrossroadSent = line;
                     writeDebugLog("MEDIA_OSD: shown");
-                    io.removeCallbacks(restoreNaviRunnable);
-                    io.postDelayed(restoreNaviRunnable, 3000);
-                } catch (Throwable e) { outputError(e); }
+                } catch (Throwable e) {
+                    outputError(e);
+                } finally {
+                    // Also after a failed write: without the restore the flag stayed set and held back every
+                    // later AA turn list.
+                    if (mediaOsdActive) {
+                        io.removeCallbacks(restoreNaviRunnable);
+                        io.postDelayed(restoreNaviRunnable, 3000);
+                    }
+                }
             }
         });
     }
@@ -2157,6 +2206,7 @@ public final class CoreService extends Service {
             shownCamera = null;
             resetZoneWithLog("no_pose");
             sectionTickMs = -1L;
+            sectionClockMs = t; sectionPoseLost = true;
             sendCameraFrame(null, Integer.MIN_VALUE);
             return;
         }
@@ -2239,7 +2289,9 @@ public final class CoreService extends Service {
             }
         }
         // A stop inside an enforcement section (traffic) keeps the section item, as the section is still open.
-        sectionClock(t);
+        // Without a position no road is counted, so that time is left out as well: counting it made the
+        // section average read low after an outage.
+        if (fresh) sectionClock(t); else { sectionClockMs = t; sectionPoseLost = true; }
         if (fresh && sectionSpeed.active() && opts.section) {
             hold = CameraFrame.inSchoolZone(sectionSpeed.frame(Math.round(pose.speedMps * 3.6f)), schoolActive);
             holdId = sectionSpeed.endId();
@@ -2426,7 +2478,10 @@ public final class CoreService extends Service {
             writeDebugLog("MAPWORK: ms=" + res.tookMs + (res.cpuMs < 0L ? "" : " cpu=" + res.cpuMs) + (res.hasRoadStats
                     ? " scans=" + res.scans + " loads=" + res.loads : ""));
         }
-        if (!mapLook.acceptResult(res.req.seq, res.req.epoch, stopping)) return;
+        if (!mapLook.acceptResult(res.req.seq, res.req.epoch, stopping)) {
+            if (!stopping) mapLook.keepLostPass(res.schoolPass, now());
+            return;
+        }
         if (res.error != null) {
             writeDebugLog("CAMERA_SHADOW: error=" + res.error);
             return;
@@ -2471,7 +2526,10 @@ public final class CoreService extends Service {
                 res.hasRoute, drivenDuringLookM);
 
         double movedM;
-        if (sectionTickMs >= 0 && t > sectionTickMs) {
+        if (sectionPoseLost && sectionClockMs >= 0 && t > sectionClockMs) {
+            // First position after an outage: only the time since the last tick is counted, so only that road.
+            movedM = currentPose.speedMps * Math.min(5000L, t - sectionClockMs) / 1000.0;
+        } else if (sectionTickMs >= 0 && t > sectionTickMs) {
             movedM = currentPose.speedMps * Math.min(10000L, t - sectionTickMs) / 1000.0;
         } else if (lastAppliedPose != null && lastAppliedPoseMs >= 0 && t > lastAppliedPoseMs
                 && t - lastAppliedPoseMs <= 10000L) {
@@ -2481,6 +2539,7 @@ public final class CoreService extends Service {
             movedM = 0.0;
         }
         sectionTickMs = t;
+        sectionPoseLost = false;
         lastAppliedPose = effectivePose;
         lastAppliedPoseMs = t;
         sectionClock(t);
@@ -2495,9 +2554,10 @@ public final class CoreService extends Service {
                 double rem = res.schoolAhead.distM - drivenDuringLookM;
                 if (rem >= 0.0) schoolM = rem;
             }
-            boolean entryPassed = opts.school && res.schoolPass != null && res.schoolPass.entryPassed;
-            int entryId = entryPassed ? res.schoolPass.entryId : Integer.MIN_VALUE;
-            boolean exitPassed = opts.school && res.schoolPass != null && res.schoolPass.exitPassed;
+            HafAipCameraReader.SchoolZonePass pass = mapLook.passToApply(res.schoolPass, t);
+            boolean entryPassed = opts.school && pass != null && pass.entryPassed;
+            int entryId = entryPassed ? pass.entryId : Integer.MIN_VALUE;
+            boolean exitPassed = opts.school && pass != null && pass.exitPassed;
             double bumpM = Double.NaN;
             if (opts.bump && res.bumpAhead != null && !turnedDuringLook) {
                 double rem = res.bumpAhead.distM - drivenDuringLookM;
@@ -2625,6 +2685,8 @@ public final class CoreService extends Service {
     }
 
     private long sectionClockMs = -1L;
+    /** The last tick had no position; see handleNoPoseOrStanding. */
+    private boolean sectionPoseLost;
 
     /** Wall time for the section average, stops included (the movement tick restarts after a stop). */
     private void sectionClock(long t) {
@@ -3057,6 +3119,10 @@ public final class CoreService extends Service {
                 }
                 final byte[] frame = new byte[StockIdleLaneMerger.FRAME_LEN];
                 din.readFully(frame);
+                if (STOCK_IDLE_LANE_SHADOW) {
+                    io.post(new IoJob("sln1", false) { public void run() { logStockIdleLane(frame); } });
+                    return;
+                }
                 if (!StockIdleLaneMerger.isValidStockIdleFrame(frame)) return;
                 io.post(new IoJob("sln1", false) {
                     public void run() {

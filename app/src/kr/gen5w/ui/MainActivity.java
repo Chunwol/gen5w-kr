@@ -647,7 +647,7 @@ public final class MainActivity extends Activity {
         final String boot = model.bootId();
         final long expires = SystemClock.elapsedRealtime() / 1000 + 30;
         final String token = saveToken;
-        final String rtoken = blocked ? null : removeToken;
+        final String rtoken = SwitchRequest.removeToSend(removeToken, model.removalRecord(), blocked);
         new Thread(new Runnable() {
             public void run() {
                 final boolean ok = requests.write(seq, dir, SystemClock.elapsedRealtime() / 1000, expires, boot, w, t, b, adb, token, rtoken);

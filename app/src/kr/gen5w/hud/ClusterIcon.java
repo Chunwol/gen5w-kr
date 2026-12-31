@@ -15,6 +15,8 @@ public final class ClusterIcon {
     /** 0xb0 is the stock FERRY glyph (iAP2 maneuver 15). The 0.3.123-0.3.126 builds called it TUNNEL and drew it
      * for tunnel mouths; the car showed a boat there (2026-12-10). No stock evidence names a tunnel glyph. */
     public static final int TOLL = 0xb2, REST_AREA = 0xb7, FERRY = 0xb0;
+    /** What the guide table gives for a code stock draws no glyph for. */
+    public static final int NO_GLYPH = 0x08;
     /** Stock RG 0x62 (npkg image map\\rg\\r1\\r1_98 reads "졸음쉼터") maps to 0xb6, not the rest-area 0xb7. */
     public static final int DROWSY_SHELTER = 0xb6;
 
@@ -70,6 +72,9 @@ public final class ClusterIcon {
      * just before the junction drew a U-turn (0x48) for 219 m.
      */
     public static boolean guideCompatible(int phone, int map) {
+        // 0x08 is the table's default for codes without a glyph (stock tunnel codes 0x2c/0x2d) and draws nothing;
+        // the ferry glyph is a maneuver of its own (the phone's own ferry is kept before this is asked).
+        if (map == NO_GLYPH || map == FERRY) return false;
         if (isUturn(phone) != isUturn(map)) return false;
         if (phone == UNPROTECTED_LEFT && map != UNPROTECTED_LEFT) return false;
         int phoneSide = turnSide(phone), mapSide = turnSide(map);
